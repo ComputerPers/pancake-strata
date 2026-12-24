@@ -55672,6 +55672,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_MTP_DROP_TAIL",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/mtp.cpp",
+     "line": 3186,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "",
+   "first_date": "",
+   "since": null,
+   "last_commit": "",
+   "last_date": "",
+   "status": "opt-in",
+   "owner": "core",
+   "note": "MTP draft chain, host loop only (--spec-min-p or STRATA_MTP_CONF_TAU above 0): the step's token that fails the continuation rule is not sent to the verifier. Unset or 0: off. The verifier checks every draft. As in upstream PR #7936.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_MTP_DUAL_STREAM",
    "backends": [
     "cuda"
@@ -55932,6 +55965,39 @@
    "status": "opt-in",
    "owner": "program",
    "note": "[auto] documented for users (docs/MULTI_GPU.md:226)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_MTP_MIN_CUM_P",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/mtp.cpp",
+     "line": 3187,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "number",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "",
+   "first_date": "",
+   "since": null,
+   "last_commit": "",
+   "last_date": "",
+   "status": "opt-in",
+   "owner": "core",
+   "note": "MTP draft chain, host loop only: also stop when the product of the step probabilities is below this value (e.g. 0.3), on top of --spec-min-p (STRATA_MTP_CONF_TAU replaces the per-step rule instead). Unset or 0: off. As in upstream PR #7936.",
    "retire_after": "",
    "retired_in": ""
   },

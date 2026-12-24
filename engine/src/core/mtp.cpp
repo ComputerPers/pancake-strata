@@ -3180,7 +3180,14 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
             if (chain_rule_) return chain_rule_(prev_j, p_prev);
             return strata::spec::mtp_continue_draft(p_prev, min_p, eff_tau, cum_p);
         };
-        for (int j = 1; j < max_steps && keep_going(j - 1, pj); ++j) {
+        // Opt-in, both default off (upstream PR #7936). STRATA_MTP_MIN_CUM_P=x: the chain also stops when the product of
+        // the step probabilities is below x, on top of the rule above (STRATA_MTP_CONF_TAU replaces min_p instead).
+        // STRATA_MTP_DROP_TAIL=1: the step's token that fails the rule is not counted. The verifier checks every draft.
+        static const bool drop_tail = [] { const char* v = std::getenv("STRATA_MTP_DROP_TAIL"); return v && std::atoi(v) != 0; }();
+        static const float min_cum_p = [] { const char* v = std::getenv("STRATA_MTP_MIN_CUM_P"); return v ? (float) std::atof(v) : 0.0f; }();
+        float floor_p = pj;   // the product of p_0..p_j (cum_p is only kept by mtp_continue_draft)
+        for (int j = 1; j < max_steps && keep_going(j - 1, pj) &&
+                        (chain_rule_ || min_cum_p <= 0.0f || floor_p >= min_cum_p); ++j) {
             if (dt) cudaEventRecord(g_dt.eb[j], cs_);
             tl = Clock::now();
             if (cudaGraphLaunch(cp ? step_exec_c_[tier][j] : step_exec_[tier][j], cs_) != cudaSuccess) {
@@ -3197,6 +3204,10 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
             drafts[j] = ((volatile int32_t*) h_out_)[j];
             pj = ((volatile float*) h_prob_)[j];
             if (probs) probs[j] = pj;
+            floor_p *= pj;
+            if (drop_tail && ((eff_tau > 0.0f ? cum_p * pj < eff_tau : pj < min_p) ||
+                              (min_cum_p > 0.0f && floor_p < min_cum_p)))
+                break;   // n stays j: the loop after this one clears drafts[j] and probs[j]
             ++n;
         }
         if (chain_rule_ && n >= max_steps) (void) chain_rule_(n - 1, pj);   // the last step of a full chain
