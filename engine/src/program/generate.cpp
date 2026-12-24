@@ -6032,10 +6032,17 @@ int main(int argc, char** argv) {
     strata::core::qsa_set_kv_int8(o.kv == "int8" || o.kv == "fp8");
 #else
     if (o.kv != "fp16" && o.kv != "bf16" && o.kv != "int8" && o.kv != "q4_0" && o.kv != "k8v4") {
-        std::fprintf(stderr, "strata generate: --kv must be fp16, bf16, int8, q4_0 or k8v4\n");
+        std::fprintf(stderr, "strata generate: --kv must be fp16, bf16, int8, q4_0 or k8v4%s\n",
+#if defined(STRATA_KV_FP8_OFF)
+                     o.kv == "fp8" ? " (--kv fp8 is not compiled into this build: cmake -DSTRATA_KV_FP8_BUILD=ON adds it; the default leaves it out of the q4_lite build for gfx1100/1101/1102)" :
+#endif
+                     "");
         return 2;
     }
     strata::core::qsa_set_kv_int8(o.kv == "int8");
+#endif
+#if defined(STRATA_KV_FP8_OFF)
+    std::fprintf(stderr, "strata generate: kv fp8 route off in this build (RDNA3 has no FP8 matrix cores; cmake -DSTRATA_KV_FP8_BUILD=ON compiles it in)\n");
 #endif
     const strata::memory::KvFormat selected_kv =
         strata::memory::kv_format(o.kv).value_or(o.kv == "fp8" ? strata::memory::KvFormat::Int8
