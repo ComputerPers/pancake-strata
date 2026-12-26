@@ -5,6 +5,14 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
 ## 0. STATE NOW (box clock 2026-12-08 about 03:00; the box clock = local EET after the reboot of 2026-12-07; every time in this file is box clock; the older state-note headers '12-08 hh:mm' from 00:00 on ran 3-4 h ahead of the real clock, T-2329, T-2351)
 
+**STATE 2026-12-27, port onto upstream v0.2.41 (this block comes first; numbers are one RX 7900 XT, 5950X, Qwen4-35B-A3B UD-IQ4_XS unless stated).**
+- `main` is upstream v0.2.41 plus the opt-in ported features and the restored install tiers (fork PR #29).
+- `STRATA_NH_Q4K` (branch `q4k-down-fused`, not merged): Q4_K down on the fused gfx11 prompt kernel. Prefill on vs off: 4K 4732 vs 3221, 16K 5233 vs 3728, 32K 5591 vs 3874 tok/s; decode 177.9 vs 180.1. Gating follows android-imdad/Carnelian `3f5d75803` (Imdad Ismail). Answer quality not measured yet; do not merge before it is.
+- Screened with no gain: 30 other prompt and decode settings, and `STRATA_MTP_CONF_TAU` (`pancake-docs/research/proposals-2026-12-25.md`).
+- Open upstream PRs from this port: #11390-#11393, #11419, #11478, #11480, #11481, #11483.
+- Not done: quality runs for `STRATA_NH_Q4K` and #11480 / #11481 / #11483; CPU experiments E1, E2 (`pancake-docs/research/cpu-role-2026-12-24.md`); Flash-Next tests of the THP fix and ECAP.
+- Research reports: `pancake-docs/research/` (AMD forks, engines survey, CPU role, lost in port, ranked proposals).
+
 **STATE 2026-12-12, docs pass 6 and pass 7 (upstream pull-request series of 2026-12-12: 21 PRs recorded in pass 6, 13 more in pass 7, 34 in all; this block comes first and adds to the STATE blocks below it, which stay valid for every measured result; NO measurement was made in either pass, so NO new ledger rows; all PRs are on Niko1221/Strata unless stated).**
 - **Owner order: split our big PR #9016 into themed PRs, no re-measuring, numbers taken from the ledger with their base.** 34 PRs OPENED 2026-12-12 (21 in pass 6, then 13 more in pass 7, listed after #9510); the three that were drafts (#9505, #9509, #9510) are ready for review since pass 7, like the other 31:
   - #9476 [Engine] draft-policy probe fix (STRATA_DRAFT_PROBE_FULL / STRATA_DRAFT_GUESS_NO1).
