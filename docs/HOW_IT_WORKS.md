@@ -68,6 +68,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
+- Q4_K output projection on the gfx11 F16 expert kernel: the gating follows
+  [android-imdad/Carnelian](https://github.com/android-imdad/Carnelian) (commit `3f5d75803`) by Imdad Ismail.
 
 ## License
 

@@ -3706,12 +3706,20 @@ bool q6k_hip_requested() {
     return strata::core::rdna23_rx7900xt() && !strata::core::rdna23_exact();
 }
 #endif
+#if defined(__HIPCC__)
+// STRATA_NH_Q4K=0 keeps a Q4_K down off the gfx11 F16 expert kernel (the gating is from android-imdad/Carnelian, 3f5d75803, by Imdad Ismail).
+inline bool nh_q4k_enabled() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_NH_Q4K"); return v == nullptr || v[0] != '0'; }();
+    return on;
+}
+#endif
 bool d_covered_on(int t, const DevInfo& d) {
 #if defined(__HIPCC__)
     if (t == T_Q5_0) return d.w12 ? q50_on(d) : q50_on(d) && f16::requested();   // gfx1151 has no int8 kernel for Q5_0 down (the F16 prompt set must be on); gfx12 has only the int8 one
     if (t == T_Q8_0 && !d.w12 && (f16::requested() || q8d_f16_default(d) || (d.g11_wmma && strata::core::rdna23_rx7900xt() && (q8gu_hip_requested() || q6k_hip_requested())))) return true;
     if (t == T_Q8_0 && d.w12 && (q8d_hip_requested() || q8gu_hip_requested() || q6k_hip_requested())) return true;   // (behind an i-quant gate/up with Q8D, a Q8_0 one with Q8GU, a Q6_K one with Q6K: native_supported)
     if (t == T_Q6_K && d.g11_wmma && !d.w12 && D_ROWS_K % 256 == 0 && strata::core::rdna23_rx7900xt() && q6k_hip_requested()) return true;
+    if (t == T_Q4_K && D_ROWS_K % 256 == 0 && nh_q4k_enabled()) return d.g11_wmma && !d.w12 && h11p_wanted();   // gfx11 WMMA (STRATA_PF_F16=2): Q4_K down (q4_lite)
     if (t == T_TQK7 || t == T_TQ2_T) return tq_hip_device(d);   // STRATA_PF_FUSED_TQ=1 on gfx12, gfx1151 by fused_tq_hip.hpp (behind a trellis gate/up only: native_supported)
     if (t == T_NVFP4) return d.g11_wmma && !d.w12 && h11p_wanted();   // gfx11 WMMA (STRATA_PF_F16=2): behind an NVFP4 gate/up only (native_supported)
     if (d.w12 && r9700_fused_moe_on() && r9700_d_ok(t)) return true;
@@ -4415,7 +4423,7 @@ bool h11p_takes_pair(int gu_type, int d_type) {
                        gu_type == T_IQ3_XXS || gu_type == T_IQ3_S || gu_type == T_IQ4_XS ||
                        gu_type == T_Q2_0 || gu_type == T_Q4_K || gu_type == T_Q5_K;
     const bool d_ok = d_type == T_Q2_0 || d_type == T_IQ4_NL || d_type == T_Q5_0 || d_type == T_Q5_1 || d_type == T_Q8_0 ||
-                      ((d_type == T_Q5_K || d_type == T_Q6_K) && D_ROWS_K % 256 == 0);
+                      (((d_type == T_Q4_K && nh_q4k_enabled()) || d_type == T_Q5_K || d_type == T_Q6_K) && D_ROWS_K % 256 == 0);
     return gu_ok && d_ok;
 #else
     (void) gu_type; (void) d_type;
