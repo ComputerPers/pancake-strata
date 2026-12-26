@@ -294,7 +294,7 @@ machine then swaps or stalls, raise it. Re-check after a ROCm update.
 
 | Switch | Default | Effect |
 | --- | --- | --- |
-| `STRATA_SH_STREAM=1` | Off on Windows RX 6000 (`#10466`) and most HIP cards; on for Linux RX 6000 and gfx1151 | Shared-expert fork on its own stream. Output is identical; speed goes both ways by PC. `./setup.sh --calibrate` measures both `0` and `1` and writes the winner (`STRATA_SH_STREAM=0` or `=1`) to the config's `"env"` so an architecture preset does not override it. |
+| `STRATA_SH_STREAM=1` | Off on Windows RX 6000 (`#10466`) and most HIP cards; on for Linux RX 6000 and gfx1151, and with [`STRATA_HIP_LEVELS`](#independent-programs-side-by-side-strata_hip_levels) | Shared-expert fork on its own stream. Output is identical; speed goes both ways by PC. `./setup.sh --calibrate` measures both `0` and `1` and writes the winner (`STRATA_SH_STREAM=0` or `=1`) to the config's `"env"` so an architecture preset does not override it. |
 | `STRATA_MTP_SIDE_STREAM` | Off on HIP, on for gfx103x | `=0` turns it off on gfx103x, `=1` creates it on another HIP card |
 | `STRATA_DENSE_MMQ=1` | No effect since 0.2.16 | The engine has no MMQ kernels any more, so the dense prompt projections always run as dequantize + hipBLAS. Before 0.2.16 this switched them to int8 MMQ kernels. The engine says so at start-up when the setting is on. |
 | `STRATA_HIP_ADAPT_KERNEL_COPY=1` | Off | Adaptive-tier swaps copied by a kernel instead of the SDMA engine; a workaround for a gfx1030 hang with MMQ prompts and adaptive swaps (untested by the reporter) |
@@ -741,6 +741,35 @@ card, or a machine with another GPU visible to strata, prints one refusal line a
 
 Like the CUDA Q4_OPT build it changes the answers in the last bits: the router on the logits picks the same experts as the full
 softmax, but its weights are within fp32 rounding of it, so greedy text can diverge after some tokens.
+
+### Independent programs side by side (`STRATA_HIP_LEVELS`)
+
+A verify window is a graph of about 900 GPU programs. In a chain each one starts about 2 µs after the one before has ended, and the
+small ones leave most of the card idle. The engine can put work that does not depend on each other on branches (the shared expert,
+`STRATA_SH_STREAM=1`; the mixers' gates, the QSA indexer and queries, `STRATA_SIDE_MIXER=2`), but ROCm spreads a graph with branches
+over several hardware queues with signals between them, which costs more than it gains (see
+[above](#switches-for-shared-expert-and-draft-streams)).
+
+With two settings of the ROCm runtime, `DEBUG_HIP_FORCE_GRAPH_QUEUES=1` and `DEBUG_HIP_FORCE_ASYNC_QUEUE=1`, such a graph stays on one
+hardware queue and its independent programs start together. The engine sets both before HIP starts, turns the two branch switches on and
+links every graph to fit the runtime's rule (`engine/include/strata/core/hip_levels.hpp`). The programs, their inputs and the text stay
+the same.
+
+| `STRATA_HIP_LEVELS` | Effect |
+| --- | --- |
+| unset | On for the Qwen4-35B-A3B build on gfx1100 under Linux |
+| `0` | Off: the chain, as before |
+| `1` | On for any card and model under Linux. ROCm 6.3 to 7.2 only: other versions do not have the second setting, and the branches stay off |
+
+> **Measured on:** RX 7900 XTX 24 GB, ROCm 7.2.1, engine 0.2.44, Qwen4-35B-A3B Q3_K_XL (ISTA GSQ-RCO), greedy, 400 tokens, median of 4 runs.
+> The text was the same with and without it in every run.
+
+| Decode, tok/s | Off | On |
+| --- | ---: | ---: |
+| Code prompt | 214.7 | 234.1 (+9%) |
+| Prose prompt | 196.8 | 214.6 (+9%) |
+| Code prompt, `STRATA_XTX_Q4=1` | 221.3 | 239.7 (+8%) |
+| Prose prompt, `STRATA_XTX_Q4=1` | 203.6 | 220.5 (+8%) |
 
 ## gfx906 (Instinct MI50 / MI60, Radeon VII): wave64, built from source
 

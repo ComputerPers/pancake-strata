@@ -26947,6 +26947,44 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_HIP_LEVELS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 4482,
+     "backend": "cuda-hip",
+     "fn": "value"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 5065,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:297",
+    "docs/AMD_HIP.md:755",
+    "docs/AMD_HIP.md:768"
+   ],
+   "status": "rollback",
+   "owner": "",
+   "note": "HIP, Linux: a window's independent programs side by side on one hardware queue. On for the Qwen4-35B-A3B build on gfx1100 (ROCm 6.3 to 7.2); 0 = the chain, 1 = on for other cards and models.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_HIP_MAPPED_COHERENT",
    "backends": [
     "cuda-hip",

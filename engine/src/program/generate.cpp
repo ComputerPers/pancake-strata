@@ -44,6 +44,7 @@
 #endif
 #include "strata/core/page_cache_drop.hpp"
 #include "strata/core/gfx11_extra.hpp"
+#include "strata/core/hip_levels.hpp"
 #include "strata/core/rdna23_opt.hpp"
 #include "strata/core/gfx12_chunk.hpp"
 #include "strata/core/nv_chunk.hpp"
@@ -4813,6 +4814,19 @@ int main(int argc, char** argv) {
 #endif
         }
     }
+#if !defined(_WIN32)
+    {   // Independent programs of a window side by side on one hardware queue (hip_levels.hpp).  The runtime reads its two settings when it starts, so the
+        // card is looked up in the KFD topology.  Measured with Qwen4-35B-A3B on an RX 7900 XTX; elsewhere STRATA_HIP_LEVELS=1 asks for it.
+        bool measured = false;
+#if defined(STRATA_Q4_OPT)
+        if (!strata::core::gfx11_defaults_disabled(strata::qwen_defaults_026()))
+            for (const auto& n : strata::core::kfd_quiet::read_topology("/sys/class/kfd/kfd/topology/nodes"))
+                measured = measured || (n.simds > 0 && n.gfx == 110000);
+#endif
+        if (strata::core::hip_levels::wanted(::strata::program::RuntimeConfig::value("STRATA_HIP_LEVELS"), measured))
+            strata::core::hip_levels::set_runtime_settings();
+    }
+#endif
     prime_hw_queues(argc, argv);
 #endif
     Options o;
@@ -5405,6 +5419,20 @@ int main(int argc, char** argv) {
             if (!o.suffix_draft_set) {   // STRATA_SUFFIX_DRAFT: the engine's own default, also what launch_default_env sets on Windows gfx12 (#10781)
                 if (const char* sd = std::getenv("STRATA_SUFFIX_DRAFT")) o.suffix_draft = std::max(0, std::atoi(sd));
             }
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(_WIN32)
+            {   // the recorder's branches, where they run side by side (hip_levels.hpp): the shared expert, and the mixers' work that reads only their input
+#if defined(STRATA_Q4_OPT)
+                const bool measured = strata::kernels::gfx_arch_is(ad.gcnArchName, "gfx1100");
+#else
+                const bool measured = false;
+#endif
+                if (strata::core::hip_levels::branches_pay(::strata::program::RuntimeConfig::value("STRATA_HIP_LEVELS"), measured)) {
+                    setenv("STRATA_SH_STREAM", "1", 0);
+                    setenv("STRATA_SIDE_MIXER", "2", 0);
+                    std::fprintf(stderr, "strata: independent programs of a window run side by side on one hardware queue (STRATA_HIP_LEVELS=0 turns it off)\n");
+                }
+            }
+#endif
 #if defined(_WIN32)
             const bool win_host = true;
 #else
