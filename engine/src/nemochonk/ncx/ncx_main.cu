@@ -990,21 +990,31 @@ struct Engine {
             for (auto& l : L) {
                 if (l.mixer != 2) continue;
                 Dsa& d = l.dsa;
-                uint8_t *nkc = nullptr, *nvc = nullptr;
-                bf16* nikc = nullptr;
-                CK(cudaMalloc(&nkc, (size_t)new_cap * kv_rb));
-                CK(cudaMalloc(&nvc, (size_t)new_cap * kv_rb));
-                CK(cudaMalloc(&nikc, (size_t)new_cap * ik_rb));
-                if (pos > 0 && d.kc && d.vc && d.ikc) {
-                    CK(cudaMemcpyAsync(nkc, d.kc, (size_t)pos * kv_rb, cudaMemcpyDeviceToDevice, st));
-                    CK(cudaMemcpyAsync(nvc, d.vc, (size_t)pos * kv_rb, cudaMemcpyDeviceToDevice, st));
-                    CK(cudaMemcpyAsync(nikc, d.ikc, (size_t)pos * ik_rb, cudaMemcpyDeviceToDevice, st));
-                    CK(cudaStreamSynchronize(st));
+                if (pos == 0) {
+                    if (d.kc) CK(cudaFree(d.kc));
+                    if (d.vc) CK(cudaFree(d.vc));
+                    if (d.ikc) CK(cudaFree(d.ikc));
+                    d.kc = nullptr; d.vc = nullptr; d.ikc = nullptr;
+                    CK(cudaMalloc(&d.kc, (size_t)new_cap * kv_rb));
+                    CK(cudaMalloc(&d.vc, (size_t)new_cap * kv_rb));
+                    CK(cudaMalloc(&d.ikc, (size_t)new_cap * ik_rb));
+                } else {
+                    uint8_t *nkc = nullptr, *nvc = nullptr;
+                    bf16* nikc = nullptr;
+                    CK(cudaMalloc(&nkc, (size_t)new_cap * kv_rb));
+                    CK(cudaMalloc(&nvc, (size_t)new_cap * kv_rb));
+                    CK(cudaMalloc(&nikc, (size_t)new_cap * ik_rb));
+                    if (d.kc && d.vc && d.ikc) {
+                        CK(cudaMemcpyAsync(nkc, d.kc, (size_t)pos * kv_rb, cudaMemcpyDeviceToDevice, st));
+                        CK(cudaMemcpyAsync(nvc, d.vc, (size_t)pos * kv_rb, cudaMemcpyDeviceToDevice, st));
+                        CK(cudaMemcpyAsync(nikc, d.ikc, (size_t)pos * ik_rb, cudaMemcpyDeviceToDevice, st));
+                        CK(cudaStreamSynchronize(st));
+                    }
+                    if (d.kc) CK(cudaFree(d.kc));
+                    if (d.vc) CK(cudaFree(d.vc));
+                    if (d.ikc) CK(cudaFree(d.ikc));
+                    d.kc = nkc; d.vc = nvc; d.ikc = nikc;
                 }
-                if (d.kc) CK(cudaFree(d.kc));
-                if (d.vc) CK(cudaFree(d.vc));
-                if (d.ikc) CK(cudaFree(d.ikc));
-                d.kc = nkc; d.vc = nvc; d.ikc = nikc;
             }
             kv_cap_ctx = new_cap;
             std::fprintf(stderr, "[kv] dynamic HIP KV grown to %d tokens (%.2f MiB)\n",
@@ -2378,13 +2388,23 @@ void Engine::setup_experts() {
     size_t reserve = (size_t)(base_reserve_gib * 1073741824.0) + post_alloc_reserve;
     size_t ekv_hold = 0;
 #if defined(STRATA_USE_HIP)
-    // When HIP elastic KV is active, reserve room for KV growth so the expert pool never steals 100% of VRAM and OOMs kv_ensure().
+    // When HIP elastic or dynamic KV is active, reserve room for KV growth so the expert pool never steals 100% of VRAM and OOMs kv_ensure().
     if (elastic_kv && !ekv.empty()) {
         size_t ekv_res = 0;
         for (const auto& b : ekv) ekv_res += b.reserved_bytes();
         const size_t free_est = std::min(budget_total > used_now ? budget_total - used_now : 0, fb);
         const size_t max_ekv_hold = free_est > reserve + (512ull << 20) ? (free_est - reserve - (512ull << 20)) : 0;
         ekv_hold = std::min(ekv_res, max_ekv_hold);
+        reserve += ekv_hold;
+    } else if (hip_dyn_kv && max_ctx > kv_cap_ctx) {
+        size_t n_dsa = 0;
+        for (const auto& l : L) if (l.mixer == 2) ++n_dsa;
+        const size_t row_bytes = 2 * nc_kv_row_bytes(ATT_HD, kv_type) + (size_t)IDX_HD * sizeof(bf16);
+        // Reserve net growth from kv_cap_ctx -> max_ctx plus 1 layer's penultimate buffer (<= max_ctx/2) for copy-before-free overlap.
+        const size_t dyn_res = (n_dsa * (size_t)(max_ctx - kv_cap_ctx) + (size_t)((max_ctx + 1) / 2)) * row_bytes;
+        const size_t free_est = std::min(budget_total > used_now ? budget_total - used_now : 0, fb);
+        const size_t max_ekv_hold = free_est > reserve + (512ull << 20) ? (free_est - reserve - (512ull << 20)) : 0;
+        ekv_hold = std::min(dyn_res, max_ekv_hold);
         reserve += ekv_hold;
     }
 #endif
