@@ -2,6 +2,8 @@
 // against the column-split kernels + the norm kernel (variant 0, the default before it):
 // y, its FP16 bits and the final state must be BITWISE equal, over chunk lengths around the 8-token staging and a
 // long one, from a nonzero state.  Synthetic inputs in the model's ranges (unit q/k rows, log-decay gates < 0).
+#include "strata/core/geometry.hpp"
+#include "strata/kernels/gfx_arch.hpp"
 #include "strata/prefill/kernels.hpp"
 
 #include <cuda_runtime.h>
@@ -15,7 +17,8 @@
 #include <vector>
 
 namespace {
-constexpr int S = 128, HK = 16, HV = 48, C = 10240;
+constexpr auto kG = strata::core::kCompiledGeometry;
+constexpr int S = kG.ssm_state_size, HK = kG.ssm_k_heads, HV = kG.ssm_v_heads, C = kG.ssm_conv_channels;
 void ck(cudaError_t e, const char* w) {
     if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
 }
@@ -40,11 +43,16 @@ int main() {
 #else
     unsetenv("STRATA_GDN_CHUNKED");
 #endif
+    int gpu = 0;
+    cudaDeviceProp prop{};
+    ck(cudaGetDevice(&gpu), "device");
+    ck(cudaGetDeviceProperties(&prop, gpu), "device");
+    const bool gfx1100 = strata::kernels::gfx_arch_is(prop.gcnArchName, "gfx1100");   // variant 7, its own program, runs there only
     std::mt19937 rng(11);
     std::normal_distribution<float> nd(0.f, 1.f);
     std::uniform_real_distribution<float> ud(0.f, 1.f);
     int failures = 0;
-    const int64_t lens[] = {1, 7, 8, 9, 17, 100, 2048, 2051};
+    const int64_t lens[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 17, 100, 2048, 2051};
     for (const int64_t T : lens) {
         std::vector<float> h((size_t) T * C), gate((size_t) T * HV), beta((size_t) T * HV), z((size_t) T * HV * S),
             gamma(S), state((size_t) S * HV * S);
@@ -69,7 +77,8 @@ int main() {
         const float* dgm = dev(gamma);
         std::vector<float> y_ref, st_ref;
         std::vector<uint16_t> y16_ref;
-        for (int variant : {0, 3, 1, 4, 5}) {
+        for (int variant : {0, 3, 1, 4, 5, 7}) {
+            if (variant == 7 && !gfx1100) continue;
             float* dst = dev(state);
             float* dy = nullptr;
             uint16_t* dy16 = nullptr;
@@ -96,14 +105,15 @@ int main() {
             }
             cudaFree(dst); cudaFree(dy); cudaFree(dy16);
         }
-        // timing at the long lengths: variant 0 vs 1
+        // timing at the long lengths
         if (T >= 2048) {
             float* dst = dev(state);
             float* dy = nullptr;
             uint16_t* dy16 = nullptr;
             ck(cudaMalloc(&dy, (size_t) T * HV * S * 4), "malloc");
             ck(cudaMalloc(&dy16, (size_t) T * HV * S * 2), "malloc");
-            for (int variant : {0, 1}) {
+            for (int variant : {0, 1, 5, 7}) {
+                if (variant == 7 && !gfx1100) continue;
                 cudaEvent_t a, b;
                 cudaEventCreate(&a); cudaEventCreate(&b);
                 strata::prefill::gdn_recurrence_variant(variant, dst, dh, dg, db, dz, dgm, 1e-6f, dy, dy16, T, nullptr);

@@ -46,7 +46,7 @@ inline std::vector<std::pair<std::string, std::string>> gfx11_discrete_exact_env
     t = {
         // Prompt (bitwise-exact)
         {"STRATA_GDN_HEAD", "1"},
-        {"STRATA_GDN_PP", "2"},
+        {"STRATA_GDN_PP", strata::kernels::gfx_arch_is(gcn_arch, "gfx1100") ? "3" : "2"},     // 3: recurrence and norm in one program (gfx1100 only)
         {"STRATA_GDN_CONVL2", "1"},
         {"STRATA_GDN_NOY", "1"},
         {"STRATA_CVEC_FUSE", "1"},

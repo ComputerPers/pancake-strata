@@ -64,7 +64,7 @@ int main() {
 #endif
         CHECK(wm.size() == 14);
         CHECK(has_kv(ex_lin, "STRATA_GDN_HEAD", "1"));
-        CHECK(has_kv(ex_lin, "STRATA_GDN_PP", "2"));
+        CHECK(has_kv(ex_lin, "STRATA_GDN_PP", strata::kernels::gfx_arch_is(g, "gfx1100") ? "3" : "2"));
         CHECK(has_kv(ex_lin, "STRATA_ATTN_V3", "1"));
         CHECK(has_kv(ex_lin, "STRATA_SELECT_LONG", "1"));
         CHECK(has_kv(ex_lin, "STRATA_EXPERT_V2", "1"));

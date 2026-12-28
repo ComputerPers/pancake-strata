@@ -3764,6 +3764,7 @@ __global__ void __launch_bounds__(S) gdn_out_norm_loop_kernel(const float* __res
         }
     }
 }
+#include "gdn_rec_gfx1100.cuh"
 // STRATA_GDN_CHUNKED=1 on the gfx11 matrix cores: the recurrence in chunks of 16 tokens (the WY form of the CUDA
 // chunked path above), FP16 operands and FP32 accumulation, the output norm fused.  Per value head, gamma_t the
 // gate's sum from the chunk's start to t (inclusive; the code's sg) and S0 the state before the chunk:
@@ -7153,16 +7154,27 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
         check("gdn_recurrence (quad pp)");
         return;
     }
+    if (variant == 7) {   // diagnostics: the gfx1100 program
+        if (with_out && gdn_rec_gfx1100_ok(y, T))
+            gdn_rec_gfx1100_kernel<<<HV, 384, 0, (cudaStream_t) stream>>>(state, h, gate, beta, z, gamma, eps, y, y16, ld16, (int) T);
+        check("gdn_recurrence (gfx1100)");
+        return;
+    }
     if (variant == 1) {
         if (T > 0) {
             static const int pp = [] { const char* v = std::getenv("STRATA_GDN_PP"); return v ? std::atoi(v) : 0; }();
-            if (pp == 2)
+            static const bool noy = [] { const char* v = std::getenv("STRATA_GDN_NOY"); return v && std::atoi(v) != 0; }();
+            if (pp == 3 && with_out && noy && gdn_rec_gfx1100_ok(y, T)) {   // recurrence and norm in one program; y is its scratch
+                gdn_rec_gfx1100_kernel<<<HV, 384, 0, (cudaStream_t) stream>>>(state, h, gate, beta, z, gamma, eps, y, y16, ld16, (int) T);
+                check("gdn_recurrence (gfx1100)");
+                return;
+            }
+            if (pp >= 2)
                 gdn_rec_quad2c_kernel<<<HV * (S / C2CB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
             else if (pp)
                 gdn_rec_quad_pp_kernel<<<HV * (S / QCB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
             else
                 gdn_rec_quad_kernel<<<HV * (S / QCB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
-            static const bool noy = [] { const char* v = std::getenv("STRATA_GDN_NOY"); return v && std::atoi(v) != 0; }();
             if (with_out && noy)
                 gdn_out_norm_loop_kernel<false><<<(unsigned) std::min<int64_t>(T * HV, 4096), S, 0, (cudaStream_t) stream>>>(
                     z, gamma, eps, y, y16, T * HV, ld16);
