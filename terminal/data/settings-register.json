@@ -100664,6 +100664,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_SELECT_PICK",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/select_pf_gfx1100.cuh",
+     "line": 436,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "on",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:334"
+   ],
+   "status": "rollback",
+   "owner": "",
+   "note": "gfx1100: 0 = a prompt's block selection with the scorer and top-k programs instead of qsa_block_pick (the same cells as the FP32 scorer, faster).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_SELECT_SIMT",
    "backends": [
     "cuda-hip",
