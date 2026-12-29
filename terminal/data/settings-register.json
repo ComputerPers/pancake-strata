@@ -64518,6 +64518,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_MTP_LOOKUP_HOLD",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 35204,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md"
+   ],
+   "first_commit": "",
+   "first_date": "",
+   "since": null,
+   "last_commit": "",
+   "last_date": "",
+   "status": "opt-in",
+   "owner": "core",
+   "note": "=1: serve's one-request loop computes only the MTP's first draft when the draft policy is about to take a lookup window for every width the MTP's window could have; the rest of the chain is computed later if the lookup is not taken. Drafts only, every token is verified. Not with STRATA_SPEC_PROB=1, STRATA_MTP_SLIM=1, --batch direct slots or a learning stretch of --draft-costs. Unset or 0: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_MTP_MULTI_COPY",
    "backends": [
     "cuda-hip"
@@ -76830,7 +76865,7 @@
    "reads": [
     {
      "file": "engine/src/program/generate.cpp",
-     "line": 36189,
+     "line": 36210,
      "backend": "cuda-hip",
      "fn": "value"
     }

@@ -201,6 +201,15 @@ public:
     /// pad_cap > 0 (learning, a deterministic proposal): a window may be longer than the proposal, up to pad_cap drafts, its extra rows filler
     /// that the verifier will most likely reject; only a learning stretch asks for one (see explore below).
     Pick choose(int t_mtp, int lookup_k, int match, int pad_cap = 0) const;
+    /// What choose() would answer now, without counting the offer (choose() counts declined offers and a learning stretch's forced sizes).
+    /// In a learning stretch the answer is "no lookup": its picks depend on those counts.
+    Pick peek(int t_mtp, int lookup_k, int match) const {
+        if (learning_ && !fixed_) return {};
+        const auto declined = declined_;
+        const Pick p = choose(t_mtp, lookup_k, match);
+        declined_ = declined;
+        return p;
+    }
     /// After the round: the window it used, the drafts accepted, and the round's time (verify + commit + draft).
     void observe(bool lookup, int t, int accepted, int match, double round_ms);
     /// The round of a window run for its size's sake (Pick::pad > 0): its time goes to the learner and the cost of that size, its outcome to no statistic.

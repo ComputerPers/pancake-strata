@@ -197,6 +197,17 @@ public:
     bool draft_long(int T, const int32_t* tokens, int64_t p, int a, int32_t* drafts, std::string& err,
                     float* probs = nullptr, float min_p = 0.0f, int* n_drafts = nullptr, DraftResult* result = nullptr);
 
+    /// STRATA_MTP_LOOKUP_HOLD (one request at a time): the next draft() stops after draft 0 when that draft is `tok`, and held() is then
+    /// true: drafts 1.. are not computed until resume_held() asks for them.  Any other draft 0 gives the whole chain, as without the call.
+    /// Holds for one draft() call only.  Not under STRATA_SPEC_PROB=1, the conditional graph, the draft timers or on Metal (the whole chain
+    /// runs and held() stays false).
+    void hold_next(int32_t tok) { hold_tok_ = tok; }
+    bool held() const { return held_.on; }
+    /// The rest of the held chain: the same step graphs, stop rule and rows as draft() would have run, written to drafts[1..] / probs[1..].
+    /// (Under set_chain_rule the rule decides with what it knows now.)
+    /// Nothing else may have used the drafter since the draft() that held it.
+    bool resume_held(int32_t* drafts, std::string& err, float* probs = nullptr);
+
     /// The first round: one cell (`cell`) from `R_row` (device) and `token` -> T-1 drafts.
     /// STRATA_SPEC_COST: called after each draft step with (index, probability) instead of the `min_p` test; false ends the chain.
     /// Also called once for the last step of a chain that reached its length (so the rule sees every draft). Empty: min_p decides.
@@ -362,6 +373,16 @@ private:
     float *h_gate_ = nullptr, *m_gate_ = nullptr, *d_cum_ = nullptr;
     bool cond_disabled_ = false;
     mutable bool cs_busy_ = false;
+    // hold_next: the token to hold on (-1: none), and what resume_held needs to go on from draft 0
+    struct HeldChain {
+        bool on = false, coupled = false;
+        int tier = 0, max_steps = 0;
+        float min_p = 0.0f, tau = 0.0f, p0 = 0.0f;
+        int32_t ple_prev[2] = {0, 0};
+    };
+    int32_t hold_tok_ = -1;
+    HeldChain held_;
+    void wait_out(int j) const;          ///< spins until draft j is in h_out_ (or the stream has ended)
     // STRATA_MTP_2TIER_VOCAB=1 (opt-in): per-slot 2-tier base/full draft-vocab controller (0 extra VRAM)
     MtpVocabTierState vocab_tier_;
     bool dhead_packed_in_place_ = false;
