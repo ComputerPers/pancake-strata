@@ -22,6 +22,7 @@
 #include "strata/core/r9700_q4_draft.hpp"
 #include "strata/core/kqp_amd.hpp"
 #include "strata/core/kqp_switches.hpp"
+#include "strata/core/pcie_cap.hpp"
 #include "strata/core/peer_experts.hpp"
 #include "strata/core/p2p_safe.hpp"
 #include "strata/core/pending_cuda_error.hpp"
@@ -1631,7 +1632,13 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     // the GPU plan: counts(4) | start(cap+1) | dst(cap) | tok(cap) | pad | ptr(cap u64) | ptr2(cap u64) | start2(cap+1)
     // | pad | dst2(staging_blobs_ u64)
     {
-        staging_blobs_ = (strata::core::kqp_spill_enabled() && strata::core::kqp_spill_exact()) ? 64 : kStagingBlobs;
+        staging_blobs_ = (strata::core::kqp_spill_enabled() && strata::core::kqp_spill_exact())
+                             ? 64
+                             : strata::core::pcie_staging_env(kStagingBlobs);
+        if (staging_blobs_ != kStagingBlobs)
+            std::fprintf(stderr, "strata verify: %lld PCIe staging slots per layer (%lld for each half of a split window), %.1f MiB of VRAM\n",
+                         (long long) staging_blobs_, (long long) staging_blobs_ / 2,
+                         (double) (staging_blobs_ * strata::kernels::cpu::expert_layout().max_blob) / 1048576.0);
         const int64_t cap = (int64_t) (T * K);
         const int64_t i32 = 4 + (cap + 1) + cap + cap;
         const int64_t ptr_off = (i32 + 1) & ~1ll;

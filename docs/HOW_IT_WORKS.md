@@ -67,6 +67,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - Built with parts of [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) (MIT). Ideas from
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
+- More PCIe slots per layer (`STRATA_PCIE_STAGING`, 16 by default): that the 16 slots send misses to the CPU was shown by
+  "Expert Tiering on Unified Memory" ([arXiv 2612.15161](https://arxiv.org/abs/2612.15161), code: uma-moe, MIT). Idea only, no code was copied.
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
 
 ## License

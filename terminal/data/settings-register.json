@@ -68874,6 +68874,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_PCIE_CAP_STATS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 21275,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1352"
+   ],
+   "status": "research",
+   "owner": "program",
+   "note": "[reviewed] Prints per layer how many misses a window had, how many went over PCIe and how many the staging slots or a missing page lock left to the CPU.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_PCIE_COLD_PREFILL",
    "backends": [
     "cuda-hip"
@@ -69234,6 +69264,37 @@
    "status": "opt-in",
    "owner": "",
    "note": "Verify side stream for PCIe transfers (#10461)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PCIE_STAGING",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/pcie_cap.hpp",
+     "line": 24,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1352",
+    "docs/HOW_IT_WORKS.md:70"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "[reviewed] PCIe staging slots per layer (default 16, half of it for each half of a split window, at most 64): how many missed experts the GPU may read over PCIe in one window; not measured yet.",
    "retire_after": "",
    "retired_in": ""
   },

@@ -6067,6 +6067,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         static const bool pcie_min1 = [] { const char* v = std::getenv("STRATA_PCIE_MIN1"); return v && std::atoi(v) != 0; }();
         if (pcie_min1 && pcie_ok && m < 1 && nmiss >= 2) m = 1;
         int miss_rank = 0, groups = 0, entries = 0, fetches = 0;
+        int cap_over = 0, cap_unpinned = 0;   // STRATA_PCIE_CAP_STATS: chosen for PCIe, but left to the CPU
         GpuPlanSink& P = *d.plan;
         const uint8_t* dma_src[64];
         int64_t pcie_i0[64];
@@ -6142,7 +6143,11 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                                 dma_src[fetches] = src;
                                 pcie_i0[fetches] = i0;
                                 ++fetches;
+                            } else {
+                                ++cap_unpinned;
                             }
+                        } else if (d.cap_stats != nullptr && (fetch_on ? pick[q] : miss_rank >= nmiss - m)) {
+                            ++(d.src->pcie_pinned(d.layers, e) ? cap_over : cap_unpinned);
                         }
                         ++miss_rank;
                     }
@@ -6154,7 +6159,11 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                             dma_src[fetches] = src;
                             pcie_i0[fetches] = i0;
                             ++fetches;
+                        } else {
+                            ++cap_unpinned;
                         }
+                    } else if (d.cap_stats != nullptr && (fetch_on ? pick[q] : miss_rank >= nmiss - m)) {
+                        ++(d.src->pcie_pinned(d.layers, e) ? cap_over : cap_unpinned);
                     }
                     ++miss_rank;
                 }
@@ -6172,6 +6181,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 }
             ++groups;
         }
+        if (d.cap_stats != nullptr)   // (a layer without any pinned expert has no PCIe share at all: its misses count as not pinned)
+            d.cap_stats->add(d.layers, nmiss, fetches, cap_over, !pcie_ok && (d.pcie_num > 0 || d.pcie_model.on) ? nmiss : cap_unpinned, P.staging_cap);
         P.start[groups] = entries;
         const uint64_t bb = lay.blob_bytes(d.layers);
         for (int q = 0; q < fetches; ++q) {       // the PCIe groups: staging slot q, entries after the VRAM ones
