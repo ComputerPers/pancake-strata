@@ -97,6 +97,9 @@ class ThinkEosBanTests(unittest.TestCase):
             return json.loads(r.read().decode())["choices"][0]
 
     def test_off_by_default_preserves_existing_behavior(self):
+        # #9245: think_eos_ban is now True by default; explicit False disables the retry.
+        self.assertTrue(self.svc.think_eos_ban)
+        self.svc.think_eos_ban = False
         self.svc.reasoning_close_retry = False           # #1053 is on by default now: this case is think_eos_ban alone
         c = self.chat()
         self.assertEqual(len(self.engine.prompts), 1)
