@@ -680,6 +680,20 @@ DraftPolicy::Pick DraftPolicy::rank(int t_mtp, int lookup_k, int match) const {
     return p;
 }
 
+DraftPolicy::Pick DraftPolicy::rank_any(int t_mtp, int lookup_k, int match) const {
+    const Pick p = rank(t_mtp, lookup_k, match);
+    if (!p.lookup) return p;
+    for (int t = std::clamp(t_mtp, 1, max_t_) - 1; t >= 1; --t) {
+        const Pick q = rank(t, lookup_k, match);
+        if (!q.lookup || q.t != p.t) {
+            Pick mtp;
+            mtp.t = std::clamp(t_mtp, 1, max_t_);
+            return mtp;
+        }
+    }
+    return p;
+}
+
 bool DraftPolicy::explore_ok() const {
     const double age = busy_age_ < 0.0 ? 0.0 : busy_age_;
     if (age <= CostLearner::kFreshS) return true;     // a fresh round: it counts on every machine

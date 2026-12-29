@@ -34141,10 +34141,13 @@ int main(int argc, char** argv) {
             }
 #endif
             size_t sfx_kept = 0;   // STRATA_SUFFIX_KEEP: the conversation's earlier tokens in the index
+            double sfx_keep_ms = 0.0;   // ... and the host time it took to bring the index to this request
             // (the SAM index has its own copy on the GPU; the schema and series proposers read the whole history as this request's)
             if (sfx_on && sfx_keep.on() && !sfx.sam_mode() && !sfx.draft_copy_enabled() && !sfx.series_counter_enabled()) {
                 policy.reset_lookup_ema();
+                const Clock::time_point tk0 = Clock::now();
                 sfx_kept = sfx_keep.begin(sfx, ids, o.turn_token);
+                sfx_keep_ms = std::chrono::duration<double, std::milli>(Clock::now() - tk0).count();
             } else if (sfx_on) {
                 sfx.reset();
                 policy.reset_lookup_ema();
@@ -36255,19 +36258,24 @@ int main(int argc, char** argv) {
                 }
             }
             // STRATA_MTP_LOOKUP_SKIP / _FULL (opt-in, spec/window_rule.hpp): the suffix match is long and the policy takes the lookup window, so the MTP
-            // chain drafted for that window would be thrown away.  Deterministic proposals of this loop only.
+            // chain drafted for that window would be thrown away.  Deterministic proposals of this loop only.  (The tree windows, which take raw SAM
+            // matches out of the policy's hands, need DFlash2 or the MTP tree: neither is on here.)
             const bool mls_ok = use_mtp && !req_df2 && draft_on && o.suffix_draft > 0 && !spans && !gated_proposal && !srv_mtp_tree &&
                                 !trace_nopick && !active_mtp().prob();
             const int mls_min = mls_ok && S_mtp > 2 ? strata::spec::mtp_lookup_skip_min() : 0;   // a chain of one draft has nothing to cut
             const int mls_full = mls_ok ? strata::spec::mtp_lookup_skip_full_min() : 0;
             int mls_T = 0, mls_match = 0;       // the lookup window chosen for the next round before its draft (0 = none)
             int64_t mls_cut = 0, mls_none = 0;  // rounds whose chain ended after the first draft, rounds that drafted nothing
+            int64_t mls_late = 0;               // their windows that the policy no longer took once the round before them was counted
+            auto mls_lookup = [&]() -> int {    // the proposal's length as the policy may see it (the match: sfx_cached_match)
+                const int k = sfx_propose_once(S_look - 1);
+                return srv_sfx_raw_max_t > 0 && sfx_cached_src == 1 ? std::min(k, std::max(0, srv_sfx_raw_max_t - 1)) : k;
+            };
             auto mls_pick = [&](int min_match) -> bool {
                 if (min_match <= 0 || dc_learning) return false;
-                int k = sfx_propose_once(S_look - 1);
-                if (srv_sfx_raw_max_t > 0 && sfx_cached_src == 1) k = std::min(k, std::max(0, srv_sfx_raw_max_t - 1));
+                const int k = mls_lookup();
                 if (!strata::spec::skip_draft_for_lookup(true, min_match, k, sfx_cached_match)) return false;
-                const auto pk = policy.rank(S_mtp, k, sfx_cached_match);
+                const auto pk = policy.rank_any(S_mtp, k, sfx_cached_match);   // the MTP window's own length is not known yet
                 if (!pk.lookup || pk.t < 2) return false;
                 mls_T = pk.t;
                 mls_match = sfx_cached_match;
@@ -36369,7 +36377,9 @@ int main(int argc, char** argv) {
                 }
 #endif
                 if (mls_T > 0) {   // the MTP draft was cut or skipped for this window
-                    (void) sfx_propose_once(S_look - 1);   // sbuf: the proposal it was chosen for (cached)
+                    const int k = mls_lookup();   // sbuf: the proposal it was chosen for (cached)
+                    const auto pk = policy.rank_any(S_mtp, k, mls_match);   // the last round's outcome and time are counted now
+                    if (pk.lookup && pk.t >= 2) mls_T = pk.t; else ++mls_late;
                     policy.note_taken(mls_match);
                     dfr_lookup = true; dfr_T = mls_T; dfr_match = mls_match;
                     mls_T = 0;
@@ -37756,11 +37766,13 @@ int main(int argc, char** argv) {
                                  dt_adapt_wait / w, dt_adapt_join / w, (double) ((ajob ? a_swapped : adapt_nswaps) - dt_sw0) / w);
                 }
                 if (sfx_keep.on())
-                    std::fprintf(stderr, "strata decode lookup index: %zu tokens kept from earlier requests of this conversation, %zu in all\n",
-                                 sfx_kept, sfx.size());
+                    std::fprintf(stderr, "strata decode lookup index: %zu tokens kept from earlier requests of this conversation, %zu in all, %.1f ms to set up, "
+                                         "%.1f MiB for the remembered conversations\n",
+                                 sfx_kept, sfx.size(), sfx_keep_ms, (double) sfx_keep.bytes() / (1024.0 * 1024.0));
                 if (!pl_ran && (mls_min > 0 || mls_full > 0))
-                    std::fprintf(stderr, "strata decode MTP lookup skip: of %lld windows %lld cut the chain after its first draft, %lld drafted nothing\n",
-                                 (long long) dec_windows, (long long) mls_cut, (long long) mls_none);
+                    std::fprintf(stderr, "strata decode MTP lookup skip: of %lld windows %lld cut the chain after its first draft, %lld drafted nothing; "
+                                         "%lld of these lookup windows were a close call the policy had dropped by the time they ran\n",
+                                 (long long) dec_windows, (long long) mls_cut, (long long) mls_none, (long long) mls_late);
                 if (aov)
                     std::fprintf(stderr, "strata decode adapt overlap: %lld windows took swaps still landing, a layer waited %.2f ms in all so far\n",
                                  (long long) aov_flips, ver.ms_gate);

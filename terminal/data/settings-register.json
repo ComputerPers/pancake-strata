@@ -17258,7 +17258,7 @@
    ],
    "status": "opt-in",
    "owner": "kernels/cuda",
-   "note": "1 = verify windows of 7 and 8 rows, and the halves of a 16-row window, run the GDN a/b projection (gdn_ab_multi and the fused gdn_conv_ab_multi) with exact instances (off: the 8-row instance with row tests). Bitwise the same outputs (gdn_parity_ab_multi_exact). Off by default; not measured yet.",
+   "note": "1 = verify windows of 7 and 8 rows, and the halves of a 16-row window, run the GDN a/b projection (gdn_ab_multi and the fused gdn_conv_ab_multi) with exact instances (off: the 8-row instance with row tests). Written to be bitwise the same; the test gdn_parity_ab_multi_exact has not run on a card yet, and the CUDA build is not compiled yet. Off by default; not measured yet.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -62686,7 +62686,7 @@
    ],
    "status": "opt-in",
    "owner": "kernels/cuda",
-   "note": "HIP except gfx906, needs STRATA_MMVF_ROWS=1: 1 = a verify window of 2 to 8 rows runs the BF16 rows kernel with an instance of its own size (off: 4 or 8 rows). Bitwise the same outputs (mmvf_rows_exact_parity). Off by default; not measured yet.",
+   "note": "HIP except gfx906, needs STRATA_MMVF_ROWS=1: 1 = a verify window of 2 to 8 rows runs the BF16 rows kernel with an instance of its own size (off: 4 or 8 rows). Written to be bitwise the same; the test mmvf_rows_exact_parity has not run on a card yet. Off by default; not measured yet.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -64603,7 +64603,7 @@
    ],
    "status": "opt-in",
    "owner": "spec",
-   "note": "Match length in tokens (0 or unset: off): when the prompt-lookup match is at least this long and the draft policy takes the lookup window, the MTP chain for that window ends after its first draft, which must still agree with the lookup. Serial serve loop, deterministic proposals; not on Metal. Verified as always. Not measured yet.",
+   "note": "Match length in tokens (0 or unset: off): when the prompt-lookup match is at least this long and the draft policy takes the lookup window, the MTP chain for that window ends after its first draft, which must still agree with the lookup. The windows can differ from a run without it (chosen before the last round is counted, and costs learned from round times): compare with STRATA_SPEC_FIXED=1 on both sides. Serial serve loop, deterministic proposals; not on Metal. Verified as always. Not measured yet.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -105812,7 +105812,7 @@
    ],
    "status": "opt-in",
    "owner": "spec",
-   "note": "Conversations remembered (0 or unset: off): the serial serve loop's prompt-lookup index keeps a conversation's earlier text (dropped reasoning, regenerated replies) from one request to the next. Never across conversations. The index takes twice the RAM. Not with STRATA_DRAFT_COPY, STRATA_SPEC_SERIES_COUNTER or the SAM index. A repeated prompt is drafted from its earlier reply: do not benchmark repeated prompts with it. Verified as always. Not measured yet.",
+   "note": "Conversations remembered (0 or unset: off): the serial serve loop's prompt-lookup index keeps a conversation's earlier text (dropped reasoning, regenerated replies) from one request to the next. Never across conversations. The index takes twice the RAM, plus up to 16 bytes per context token for each remembered conversation; a switch of conversation fills the index again on the host. Not with STRATA_DRAFT_COPY, STRATA_SPEC_SERIES_COUNTER or the SAM index. A repeated prompt is drafted from its earlier reply: do not benchmark repeated prompts with it. Verified as always. Not measured yet.",
    "retire_after": "",
    "retired_in": ""
   },

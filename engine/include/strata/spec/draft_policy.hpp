@@ -204,6 +204,9 @@ public:
     /// What choose() takes on the costs and rates measured so far, with nothing counted: no learning stretch and no re-probe after declines.
     /// For a caller that asks before it knows whether the window will run (STRATA_MTP_LOOKUP_SKIP).
     Pick rank(int t_mtp, int lookup_k, int match) const;
+    /// rank() before the MTP window's length is known (it is 1 to t_mtp tokens; --spec-min-p and the cost rule read the drafts' probabilities):
+    /// a lookup window only when rank() takes that same window against every one of these lengths.
+    Pick rank_any(int t_mtp, int lookup_k, int match) const;
     /// A lookup window that rank() took runs: the bucket's count of declined offers starts again, as in choose().
     void note_taken(int match) const { declined_[(size_t) bucket(match)] = 0; }
     /// After the round: the window it used, the drafts accepted, and the round's time (verify + commit + draft).

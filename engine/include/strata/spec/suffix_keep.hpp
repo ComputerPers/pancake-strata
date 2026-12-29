@@ -10,6 +10,13 @@
 // remembered (tokens in RAM; the index is rebuilt from them when a request switches), and an index that would hold more than `spare` tokens beside the
 // request's own prompt starts again from that prompt.  Drafts only: the verifier decides every token, so the output does not depend on any of this.
 //
+// Only the tokens stay from one request to the next.  set_prompt_len() starts the index's other per-request state again, as reset() does: the shadow copies
+// and their cue scanners, the raw guard, the 8-gram index, the series counter.  forget_match() does the same for the last match and the copy cursor.
+//
+// Cost beside the index (which the caller makes twice as large): bytes() of token copies, at most 16 bytes per context token and conversation.  A
+// follow-up adds only its new tokens.  A switch to another remembered conversation empties the index and adds that conversation's tokens again, at most two
+// context lengths, on the host before the prompt is read; without the switch every request adds its whole prompt.
+//
 // Header only, no device types.  Index: spec::SuffixDrafter, or anything with reset(), append(ptr, n), size(), history(), forget_match(), set_prompt_len().
 #pragma once
 
@@ -25,6 +32,12 @@ public:
     /// `conversations`: how many are remembered (0 = off); `spare`: the most tokens an index may hold beside the request's prompt.
     SuffixKeep(int conversations, size_t spare) : max_((size_t) std::max(0, conversations)), spare_(spare) {}
     bool on() const { return max_ > 0; }
+    /// The RAM of the remembered conversations' tokens, beside the index.
+    size_t bytes() const {
+        size_t n = 0;
+        for (const Conv& c : conv_) n += (c.seq.capacity() + c.text.capacity()) * sizeof(int32_t);
+        return n;
+    }
 
     /// A request starts: `sfx` gets its prompt, after what the index already holds of this conversation.  Returns the kept tokens that are not part
     /// of the prompt's common start (0: the index holds this prompt only, as without the switch).
@@ -67,7 +80,7 @@ public:
         sfx.set_prompt_len(sfx.size());
         Conv& c = conv_[best];
         c.seq = ids;
-        c.text.clear();
+        c.text = {};   // the index holds it now: give the memory back
         c.used = ++clock_;
         active_ = best;
         base_ = sfx.size();

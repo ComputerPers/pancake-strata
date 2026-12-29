@@ -2,6 +2,7 @@
 #include "strata/spec/suffix_drafter.hpp"
 #include "strata/spec/suffix_keep.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -91,6 +92,34 @@ int main() {
         reply(other, run(7000, 400));
         std::swap(s, other);                 // STRATA_PIPED_LOOKUP: the batch slot took the index
         check(k.begin(s, a2, kTurn) == 0 && s.size() == a2.size(), "an exchanged index: its text is not taken for the conversation's");
+    }
+    {   // what reset() clears beside the tokens is cleared for a follow-up too: the kept index drafts as a new one filled with the same tokens
+        const auto fresh_state = [](SuffixDrafter& d) { d.set_raw_guard(true); d.set_long8_index(true); };
+        SuffixDrafter s(3, 64, 8192), n(3, 64, 8192);
+        fresh_state(s); fresh_state(n);
+        SuffixKeep k(1, 4096);
+        k.begin(s, a1, kTurn);
+        reply(s, think); reply(s, answer);
+        reply(s, run(3000, 10));             // the reasoning again: a proposal, which is then rejected
+        std::vector<int32_t> x(4), y(4);
+        const int got = s.propose(4, x.data());
+        s.observe(4, 0);
+        check(got > 0 && s.raw_guard_cooldown() > 0, "a rejected proposal: the raw guard cools down");
+        check(k.begin(s, a2, kTurn) > 0 && s.raw_guard_cooldown() == 0 && s.last_match() == 0 && s.last_source() == 0,
+              "a follow-up: the raw guard and the last match start again");
+        const std::vector<int32_t> held = s.history();
+        n.append(held.data(), held.size());
+        n.set_prompt_len(held.size());
+        bool same = true;
+        for (const Ids& text : {run(3000, 12), run(1005, 9), run(4003, 14), run(8000, 5), run(100, 20)})
+            for (int64_t t : text) {
+                s.append((int32_t) t); n.append((int32_t) t);
+                const int ks = s.propose(4, x.data()), kn = n.propose(4, y.data());
+                same = same && ks == kn && std::equal(x.begin(), x.begin() + ks, y.begin()) && s.last_match() == n.last_match() && s.last_source() == n.last_source();
+                s.observe(ks, ks / 2); n.observe(kn, kn / 2);
+            }
+        check(same, "... and every later proposal is that of a new index with the same tokens");
+        check(k.bytes() > 0 && k.bytes() <= 16 * 4096, "the remembered tokens' RAM is counted");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;
