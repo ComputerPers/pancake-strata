@@ -1,0 +1,56 @@
+{
+ "about": "The fixed case set of tools/perf_guard.py and its limits. Changing corpus, passes or cases changes the case set id, and every baseline has to be recorded again. The noise and machine sections can change without that.",
+ "corpus": "bench/corpus/src",
+ "starts": 2,
+ "min_starts": 2,
+ "passes": 2,
+ "cases": [
+  {"id": "short", "what": "a short question: first token and a short reply",
+   "prompt": ["Write a Python function that merges two sorted lists into one sorted list, with a docstring and one example."],
+   "max_tokens": 256, "metrics": ["ttft_s", "decode_tps"]},
+  {"id": "code", "what": "long decode of new code",
+   "prompt": ["Write a Python class for an LRU cache with TTL, with tests."],
+   "max_tokens": 600, "metrics": ["decode_tps"]},
+  {"id": "explain", "what": "long decode of prose (few drafts accepted)",
+   "prompt": ["Explain step by step how a B-tree splits a node, with an example."],
+   "max_tokens": 600, "metrics": ["decode_tps"]},
+  {"id": "edit", "what": "a file is printed again with a small change (many drafts accepted, prompt lookup)",
+   "prompt": ["Here is a C++ file:\n\n```cpp\n", {"file": "core/overlap_main.cpp", "chars": 8737},
+              "\n```\n\nRename the variable `experts` to `n_experts` and print the complete changed file in one code block, nothing else."],
+   "max_tokens": 1000, "metrics": ["decode_tps"]},
+  {"id": "prompt-4k", "what": "a cold prompt of about 4,096 tokens",
+   "prompt": ["Read this C++ source.\n\n", {"file": "core/mtp.cpp", "chars": 12600}, "\n\nIn one sentence, what does this file do?"],
+   "max_tokens": 48, "metrics": ["prompt_tps", "ttft_s"]},
+  {"id": "prompt-16k", "what": "a cold prompt of about 16,384 tokens",
+   "prompt": ["Read this C++ source.\n\n", {"file": "core/mtp.cpp", "chars": 51000}, "\n\nIn one sentence, what does this file do?"],
+   "max_tokens": 48, "metrics": ["prompt_tps", "ttft_s"]},
+  {"id": "prompt-32k", "what": "a cold prompt of about 32,768 tokens",
+   "prompt": ["Read this C++ source.\n\n", {"file": "core/mtp.cpp", "chars": 102500}, "\n\nIn one sentence, what does this file do?"],
+   "max_tokens": 48, "metrics": ["prompt_tps", "ttft_s"]},
+  {"id": "resume", "what": "a coding agent's next turn after another conversation used the engine: what the conversation cache keeps",
+   "turns": [
+    {"prompt": ["Read this C++ source.\n\n", {"file": "core/layer.cpp", "chars": 24000}, "\n\nName the three most important functions in it, one line each."], "max_tokens": 160},
+    {"prompt": ["Here is one more file.\n\n", {"file": "spec/draft_policy.cpp", "chars": 6000}, "\n\nHow does it relate to the first one? Two sentences."], "max_tokens": 96}],
+   "interleave": {"prompt": ["Give this conversation a title of at most six words.\n\n", {"file": "spec/disco.cpp", "chars": 9000}], "max_tokens": 24},
+   "metrics": ["ttft_s", "reused_pct"]}
+ ],
+ "noise": {
+  "about": "prior_sd: the spread between engine starts (percent, reused_pct in points) that is assumed before a baseline has enough starts, worth prior_df starts. From four starts of Qwen4-35B UD-IQ4_XS on an RX 7900 XT, 2026-12-27: 4K prompt 0.7 %, 16K 0.1 %, 32K 0.1 %, long decode 0.1 %. min_band: the smallest loss that stops a port, in percent (min_band_abs: in the metric's own unit). weak_band: a limit wider than this is reported as weak.",
+  "prior_df": 4,
+  "prior_sd": {"decode_tps": 1.0, "prompt_tps": 0.6, "ttft_s": 1.5, "reused_pct": 0.5, "vram_mib": 0.5, "ram_mib": 0.7},
+  "min_band": {"decode_tps": 2.0, "prompt_tps": 1.0, "ttft_s": 3.0, "reused_pct": 1.0, "vram_mib": 0.5, "ram_mib": 1.0},
+  "min_band_abs": {"ttft_s": 0.01, "vram_mib": 64, "ram_mib": 256},
+  "weak_band": 8.0
+ },
+ "machine": {
+  "about": "What a quiet machine is. low_clock_pct: median clock of the busy cores in percent of the CPU's maximum. foreign_cores: CPU used by other programs. gpu_before_mib, cpu_before_pct: before the engine starts. swap_mib: swapped during the measured passes. cached_tokens: reused tokens in a case that must be cold.",
+  "low_clock_pct": 50,
+  "busy_core_pct": 80,
+  "foreign_cores": 1.5,
+  "gpu_before_mib": 1500,
+  "gpu_before_pct": 10,
+  "cpu_before_pct": 10,
+  "swap_mib": 64,
+  "cached_tokens": 256
+ }
+}
