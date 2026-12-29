@@ -259,6 +259,8 @@ int main(int argc, char** argv) {
         check(cudaStreamCreate(&st2), "dsm st2");
         if (dsm_cc_maj < 9) {
             std::printf("  %-34s SKIP (requires sm_90+, got sm_%d0)\n", "wide64 bf16_tc_dsm_ks+graph", dsm_cc_maj);
+        } else if (STRATA_VERIFY_MAX_T < 64) {          // this block calls with up to 64 rows: only a wide-64 build takes them
+            std::printf("  %-34s SKIP (this build's windows hold %d rows)\n", "wide64 bf16_tc_dsm_ks+graph", STRATA_VERIFY_MAX_T);
         } else {
         struct WideShape { int ni, no; };
         const WideShape wshapes[] = {{2048, 256}, {2048, 512}, {2048, 128}, {8192, 256}};
