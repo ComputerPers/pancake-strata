@@ -23,7 +23,7 @@
 namespace pairs1100 {
 constexpr int HEADS = 8, DIM = 256;                          // the query heads of a KV head; a head's dimensions
 constexpr int LIST = (129 + 3) * 16, LIST_BYTES = LIST * 4;  // a query's cells: 129 batches of sixteen, and the three more that a wave asks for ahead
-constexpr uint32_t GONE = 16;                                // in a cell's place in the list: its page is not resident, so it gets no weight.  Places are multiples of
+constexpr uint32_t GONE = 16;                                // in a cell's place in the list: its page is not resident, so its p and scales are 0.  Places are multiples of
                                                              // 256; a load 16 bytes into the first page is still aligned and inside the pool, and its result is not used
 struct Layout { int64_t width, rows, total; };               // the parts of the scratch memory, in bytes
 inline Layout layout(int64_t nq) {
@@ -83,7 +83,7 @@ __global__ void __launch_bounds__(256) pairs_rows_gfx1100_kernel(const int32_t* 
     uint32_t* const rows = reinterpret_cast<uint32_t*>(a.scratch + a.l.rows) + (size_t) q * LIST;
     for (int i = threadIdx.x; i < LIST; i += 256) {
         const int c = (i & ~15) + ((i & 15) >> 1) + (i & 1) * 8;
-        int page = 0, cell = 0;                              // past the end: some cell, whose p will be 0
+        int page = 0, cell = 0;                              // past the end: some cell, whose p and scales will be 0
         if (c < w) { cell = ids[(size_t) q * cap + c]; page = table[cell >> 2]; }
         rows[i] = page < 0 ? GONE : (uint32_t) (page * 8 + (cell & 3)) * DIM;
     }
@@ -191,6 +191,7 @@ __global__ void __launch_bounds__(64) pairs_attn_gfx1100_kernel(pairs1100::Args 
             const bool there = (int) (b * 16 + j) < w && !gone;
 #pragma unroll
             for (int h = 0; h < 8; ++h) x[h] = there ? x[h] : -INFINITY;
+            vc = there ? vc : H2{0, 0};                      // (they are some other row's: if one is not finite, 0 times it is no 0)
         }
         lds_barrier();                                // the last batch's halves have been read
 #pragma unroll

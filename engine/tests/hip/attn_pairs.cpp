@@ -4,7 +4,7 @@
 //
 // Checks: the error against FP64 is no larger than the general program's, or not much; a query's bits do not depend on the queries around it; nothing is
 // written behind a row or behind the scratch memory.  Cases: 0 to 2,051 cells a query, 1 to 1,001 queries, flat and very peaked weights, a growing maximum,
-// pages that are not resident (their cells get no weight), values far below 1.
+// pages that are not resident (their cells get no weight), scales that are NaN where no cell is, values far below 1.
 // --off: STRATA_PA_PAIRS unset.  The scratch memory that the prompt path now always passes must then change nothing: the general program's bits, all of them.
 //
 //   hip_attn_pairs [--off] [--time]     exit 0: passed; 1: failed; 77: not a gfx1100 card, or a build for another shape than Qwen4-35B-A3B's
@@ -74,6 +74,8 @@ int run(const Case& c, bool time, bool off) {
     }
     std::vector<int32_t> table((size_t) pages), ids((size_t) (nq * CAP), 0), steps((size_t) (nq * k::kStepCount), 0);
     for (int64_t i = 0; i < pages; ++i) table[(size_t) i] = c.holes && rng() % 5 == 0 ? -1 : (int32_t) (pages - 1 - i);
+    if (c.context % 4 == 0)      // then the last page, the first one in memory, has no cell: whatever is read there for a missing cell must not count, not even a NaN
+        for (int64_t i = 0; i < KV * 4 * 4; ++i) key_scale[(size_t) i] = value_scale[(size_t) i] = 0x7e00;
     const int edge[] = {2051, 0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 2050};
     for (int64_t t = 0; t < nq; ++t) {
         const int64_t some = c.context < 2060 || nq < 64 ? edge[t % 14] : 2048 + t % 4, w = std::min(some, c.context);

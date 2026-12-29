@@ -395,8 +395,12 @@ Every token of a prompt reads its own cells, up to 2,051 of them. The general ma
 and uses half of what a gfx11 matrix instruction can do. With this switch the two halves of a wave serve two queries.
 
 It runs on gfx1100 with `--kv int8`, in the engine built for Qwen4-35B-A3B (16 query heads, 2 KV heads), where
-`STRATA_HIP_WMMA=1` and `STRATA_PA_FAST=1` hold; both are defaults on that card. Everywhere else the general program runs. The
-engine prints one line that says if it is on.
+`STRATA_HIP_WMMA=1` and `STRATA_PA_FAST=1` hold. The engine sets both itself when it starts on a discrete gfx1100, and names them
+in its start-up lines. A value you set wins, and `STRATA_GFX11_WMMA_DEFAULTS=0`, `STRATA_GFX11_DEFAULTS=0` and
+`STRATA_DEFAULTS=026` turn these defaults off; then set both to 1 yourself. Everywhere else the general program runs.
+
+With the first prompt that takes this path the engine prints `STRATA_PA_PAIRS: the prompt attention for two queries at a time on`.
+Without that line the switch did nothing.
 
 The sums are added in another order, so the output bits differ from the general program's. Both use one FP16 number each for
 q and p.
@@ -429,6 +433,8 @@ cmake --build build-hip --target hip_attn_pairs hip_prompt_attn_wmma
   python3 -c 'import json; json.dump({"requests": json.load(open("set.json"))["items"]}, open("kl/ref/index.json", "w"))'
   python3 $T/quant_quality.py pcompare kl/ref kl/base kl/again kl/pairs      # KL of the first token after each prompt, all tokens
   ```
+
+  First look for the line above in `kl/pairs/rows.tsv.engine.log`. Without it, `pairs` is only one more run of the default.
 
   The KL of `pairs` should be no larger than that of `base`, give or take the difference between `base` and `again`. For the
   verdict use `gate` with a text from `gen-neutral` ("inconclusive" is not a pass). Do not use `check` on this `set.json`: the default

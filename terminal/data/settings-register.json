@@ -68632,7 +68632,7 @@
    "reads": [
     {
      "file": "engine/src/kernels/cuda/attn_pf_gfx1100.cuh",
-     "line": 276,
+     "line": 277,
      "backend": "hip",
      "fn": "getenv"
     }
@@ -68648,8 +68648,9 @@
    "doc_mentions": [
     "docs/AMD_HIP.md:338",
     "docs/AMD_HIP.md:392",
-    "docs/AMD_HIP.md:421",
-    "docs/AMD_HIP.md:428",
+    "docs/AMD_HIP.md:402",
+    "docs/AMD_HIP.md:425",
+    "docs/AMD_HIP.md:432",
     "docs/HOW_IT_WORKS.md:71"
    ],
    "status": "opt-in",
