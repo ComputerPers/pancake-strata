@@ -48414,6 +48414,38 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_IQ256_GEMM",
+   "backends": [
+    "cpu"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cpu/native_expert.cpp",
+     "line": 287,
+     "backend": "cpu",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1368",
+    "docs/DETAILS.md:1760",
+    "docs/HOW_IT_WORKS.md:69"
+   ],
+   "status": "opt-in",
+   "owner": "",
+   "note": "From N tokens on: IQ4_XS / IQ2_XS CPU expert rows as a packed GEMM on AVX2 CPUs (iq_avx2_gemm.inl), the same bits.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_IQ3S_GATHER",
    "backends": [
     "cuda-hip"

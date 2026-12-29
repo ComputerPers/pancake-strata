@@ -66,7 +66,9 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [eddoursul/Strata](https://github.com/eddoursul/Strata)). Their licenses apply to the model files.
 - Built with parts of [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) (MIT). Ideas from
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
-  [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
+  [HyperQwen](https://github.com/syv-ai/HyperQwen); repacking the CPU experts' rows for many tokens (`STRATA_IQ256_GEMM`)
+  is an idea of [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) (MIT), with none of its code. More in the
+  [details](DETAILS.md#credits-and-licenses).
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
 
 ## License

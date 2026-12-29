@@ -282,6 +282,12 @@ bool iq512_supported(int type) noexcept {
     return type == 16 || type == 17 || type == 18 || type == 21 || type == 22;
 }
 
+bool iq256_gemm_supported(int type) noexcept { return type == 17 || type == 23; }
+int iq256_gemm_min() noexcept {
+    static const int v = [] { const char* e = std::getenv("STRATA_IQ256_GEMM"); return e ? std::max(0, std::atoi(e)) : 0; }();
+    return v;
+}
+
 bool iq256_supported(int type) noexcept {
     return type == 16 || type == 17 || type == 18 || type == 21 || type == 22 || type == 23;
 }
@@ -802,12 +808,20 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
     // it, as before (its rows would round differently).  Each kernel only for the formats it implements: falling
     // through an empty switch would leave ff unwritten instead of falling back to ggml-cpu.
     static const bool cpu512 = cpu_vnni_ok();
+    static const int gemm_min = iq256_gemm_min();
+    const bool gemm = gemm_min > 0 && nt >= gemm_min && avx2 && !cpu512 && f.tail_off == 0 && iq256_gemm_supported(f.gu_type);
+    (void) gemm;   // (x86 only)
     if (nt >= mt_min && (iq512_supported(f.gu_type) || (!cpu512 && iq256_supported(f.gu_type)))) {
         if (singleton_iq) {
 #if defined(__x86_64__) || defined(_M_X64)
             if (avx512 && flavour_avx2() &&
                 (f.gu_type == 18 || f.gu_type == 21 || f.gu_type == 22) && iq512_reference_ok(f.gu_type)) {
                 iq512_reference_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
+                return;
+            }
+            // STRATA_IQ256_GEMM: the packed rows, ggml's one-token bits as well, and for IQ4_XS too
+            if (gemm && flavour_avx2() && !flavour_avx512()) {
+                iq256_gemm_gu_rows(f.gu_type, true, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
                 return;
             }
             if (avx2 && flavour_avx2() && !flavour_avx512() && f.tail_off == 0 && iq256x_supported(f.gu_type)) {
@@ -821,6 +835,12 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
                 iq512_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
                 return;
             }
+#if defined(__x86_64__) || defined(_M_X64)
+            if (gemm) {   // the same bits as iq256_gu_rows
+                iq256_gemm_gu_rows(f.gu_type, false, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
+                return;
+            }
+#endif
             if (avx2 && iq256_supported(f.gu_type)) {
                 iq256_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
                 return;
@@ -1052,6 +1072,15 @@ void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* 
         }
     }
     static const bool avx2_iq_down = cpu_avx2_ok() && std::getenv("STRATA_NO_IQ256") == nullptr;
+#if defined(__x86_64__) || defined(_M_X64)
+    // STRATA_IQ256_GEMM: IQ4_XS and IQ2_XS down rows decoded once for all the tokens (IQ4_XS has no such rows below), the same bits
+    static const int gemm_min = iq256_gemm_min();
+    if (gemm_min > 0 && avx2_iq_down && nt >= 2 && nt >= gemm_min && f.tail_off == 0 && !cpu_vnni_ok() &&
+        flavour_avx2() && !flavour_avx512() && iq256_gemm_supported(f.d_type)) {
+        iq256_gemm_rows(f.d_type, true, blob + f.down_off, f.d_row, n, hq, nt, out, r0, r1);
+        return;
+    }
+#endif
     if (avx2_iq_down && nt >= 2 && f.tail_off == 0 &&
         (Arithmetic == NativeArithmetic::Default || (flavour_avx2() && !flavour_avx512())) &&
         iq256x_supported(f.d_type)) {

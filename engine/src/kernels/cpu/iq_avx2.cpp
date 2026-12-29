@@ -373,6 +373,8 @@ namespace vnni {
 
 bool vnni_on() { return STRATA_AVXVNNI && cpu_avxvnni_ok(); }
 
+#include "iq_avx2_gemm.inl"   // namespace gemm: IQ4_XS / IQ2_XS rows as a packed GEMM (STRATA_IQ256_GEMM)
+
 }  // namespace
 
 // ggml's quantize_row_q8_K_ref (ggml-quants.c), which is also what ggml-cpu runs on x86 (no SIMD version there),
@@ -572,6 +574,20 @@ void iq256x_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void
 #endif
     if (g) plain::dot_type<true, true>(type, nt, w, row_bytes, n, act, out, r0, r1);
     else plain::dot_type<false, true>(type, nt, w, row_bytes, n, act, out, r0, r1);
+}
+
+void iq256_gemm_gu_rows(int type, bool ggml_order, const uint8_t* blob, size_t gu_row, size_t up_off, int n,
+                        const void* const* act, int nt, float* const* ff, int r0, int r1) {
+    if (nt <= 0 || r1 <= r0) return;
+    if (type == 17) (ggml_order ? gemm::gu_rows<17, true> : gemm::gu_rows<17, false>)(blob, gu_row, up_off, n, act, nt, ff, r0, r1);
+    else if (type == 23) (ggml_order ? gemm::gu_rows<23, true> : gemm::gu_rows<23, false>)(blob, gu_row, up_off, n, act, nt, ff, r0, r1);
+}
+
+void iq256_gemm_rows(int type, bool ggml_order, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
+                     float* const* out, int r0, int r1) {
+    if (nt <= 0 || r1 <= r0) return;
+    if (type == 17) (ggml_order ? gemm::dot_rows<17, true> : gemm::dot_rows<17, false>)(w, row_bytes, n, act, nt, out, r0, r1);
+    else if (type == 23) (ggml_order ? gemm::dot_rows<23, true> : gemm::dot_rows<23, false>)(w, row_bytes, n, act, nt, out, r0, r1);
 }
 
 void iq4nl256_down_rows_v(int variant, const uint8_t* w, size_t row_bytes, int n, const void* const* hq, int nt,
