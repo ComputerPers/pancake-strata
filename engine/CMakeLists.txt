@@ -397,6 +397,10 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(ink_elastic_sec4_test PRIVATE include src/inkling2)
   add_test(NAME ink_elastic_sec4_test COMMAND ink_elastic_sec4_test)
   set_tests_properties(ink_elastic_sec4_test PROPERTIES TIMEOUT 60)
+  # STRATA_INK_LOOKUP: the n-gram index and the cool-off of the Inkling prompt lookup
+  add_executable(ink_lookup_test tests/core/ink_lookup_test.cpp)
+  target_include_directories(ink_lookup_test PRIVATE src/inkling2)
+  add_test(NAME ink_lookup_test COMMAND ink_lookup_test)
   # STRATA_INK_DEC_FUSE: the host rules of the fused decode kernels
   add_executable(ink_hip_decfuse_test tests/core/ink_hip_decfuse_test.cpp)
   target_include_directories(ink_hip_decfuse_test PRIVATE src/inkling2/hip)
