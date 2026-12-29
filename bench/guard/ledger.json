@@ -24,6 +24,82 @@
    "files": {
     "bench/pancake/profile-qwen4-gfx1100.json": null
    },
+   "settings": {
+    "bench/pancake/profile-qwen4-gfx1100.json": {
+     "base": {
+      "--vram-reserve-mib": "1024",
+      "--kv": "int8",
+      "--prefill": "8192",
+      "--lookup-max-t": "16",
+      "--lookup-sizes": "10,12,16",
+      "qwen4_mtp_spec": "4",
+      "STRATA_SH_STREAM": "1",
+      "STRATA_SIDE_MIXER": "2",
+      "STRATA_GDN_BV8": "2",
+      "STRATA_MULTI_BLOCK_ARGMAX": "1",
+      "STRATA_GDN_FUSE": "1",
+      "STRATA_GDN_CHUNKED": "2",
+      "STRATA_HIP_WMMA": "1",
+      "STRATA_PA_FAST": "1",
+      "STRATA_SELECT_WMMA": "1",
+      "STRATA_SELECT_F16": "1",
+      "STRATA_PF_F16": "2",
+      "STRATA_PF_DM16": "1",
+      "STRATA_PF_HCDOWN": "1",
+      "STRATA_PF_FUSED": "1",
+      "STRATA_ATTN_V3": "1",
+      "STRATA_QSA_SPLIT_ATTN": "1",
+      "STRATA_SELECT_LONG": "1",
+      "STRATA_SELECT_LONG_AT": "16384",
+      "STRATA_FUSE_HEAD_GR": "1",
+      "STRATA_VERIFY_QDEDUP": "1",
+      "STRATA_Q8_INPLACE": "1",
+      "STRATA_HC_Q8": "1",
+      "STRATA_GR_DOWN_RPW": "1",
+      "STRATA_GR_Q32_G": "1",
+      "STRATA_GDN_SPLIT": "8",
+      "STRATA_SUFFIX_V2": "1",
+      "STRATA_SUFFIX_SHADOW": "1",
+      "STRATA_RDNA23": "1",
+      "STRATA_PREFILL_CPU_SHARE": "0",
+      "STRATA_KV_AUTO_RESIDENT": "0",
+      "STRATA_SPEC_COST": "0",
+      "STRATA_HIPBLASLT_TUNING": "gfx1100-hipblaslt-100500-q4.txt"
+     },
+     "pancake": {
+      "--grammar": "on"
+     },
+     "features/gdn-ab-hip": {
+      "STRATA_GDN_AB_HIP": "1"
+     },
+     "features/q6-min-cols": {
+      "STRATA_Q6_PACKED_MIN_COLS": "5"
+     },
+     "features/grammar": {
+      "--grammar": "on"
+     },
+     "features/adapt-args": {
+      "--adapt-every": "1",
+      "--adapt-swaps": "32"
+     },
+     "features/swaps-auto": {
+      "STRATA_ADAPT_SWAPS_AUTO": "1",
+      "--adapt-every": "1",
+      "--adapt-swaps": "32"
+     },
+     "features/kmiss": {
+      "STRATA_ADAPT_KMISS": "2,4",
+      "--adapt-every": "1",
+      "--adapt-swaps": "32"
+     },
+     "features/prompt-tail": {
+      "STRATA_PROMPT_TAIL": "1",
+      "STRATA_PROMPT_TAIL_W": "64",
+      "--adapt-every": "1",
+      "--adapt-swaps": "32"
+     }
+    }
+   },
    "gain": [
     {
      "text": "4K prompt 2426 to 3505 tok/s",
@@ -134,6 +210,43 @@
    "files": {
     "terminal/data/install-tiers.json": null,
     "terminal/strata_control/install_tiers.py": null
+   },
+   "settings": {
+    "terminal/data/install-tiers.json": {
+     "engines/qwen4/tiers/exact": {
+      "STRATA_SH_STREAM": "1",
+      "STRATA_SIDE_MIXER": "2",
+      "--prefill": "8192",
+      "STRATA_HIPBLASLT_TUNING": "gfx1100-hipblaslt-100500-q4.txt"
+     },
+     "engines/qwen4/tiers/balanced": {
+      "STRATA_PF_HCDOWN": "1",
+      "STRATA_SH_STREAM": "1",
+      "STRATA_SIDE_MIXER": "2",
+      "STRATA_HIP_QUEUE_PRIME": "nn",
+      "STRATA_EXP_MODE": "8",
+      "STRATA_VERIFY_QDEDUP": "1",
+      "STRATA_GR_Q8_DOWN_MODE": "1",
+      "STRATA_GR_Q8_PFS": "0",
+      "STRATA_QFUSE_HC_LOCAL": "0",
+      "--prefill": "8192",
+      "STRATA_HIPBLASLT_TUNING": "gfx1100-hipblaslt-100500-q4.txt"
+     },
+     "engines/qwen4/tiers/max": {
+      "STRATA_PF_HCDOWN": "1",
+      "STRATA_GDN_CHUNKED": "1",
+      "STRATA_SH_STREAM": "1",
+      "STRATA_SIDE_MIXER": "2",
+      "STRATA_HIP_QUEUE_PRIME": "nn",
+      "STRATA_EXP_MODE": "8",
+      "STRATA_VERIFY_QDEDUP": "1",
+      "STRATA_GR_Q8_DOWN_MODE": "1",
+      "STRATA_GR_Q8_PFS": "0",
+      "STRATA_QFUSE_HC_LOCAL": "0",
+      "--prefill": "8192",
+      "STRATA_HIPBLASLT_TUNING": "gfx1100-hipblaslt-100500-q4.txt"
+     }
+    }
    },
    "where": {
     "terminal/data/install-tiers.json": [

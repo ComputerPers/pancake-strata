@@ -2,13 +2,13 @@
 """The performance guard: does this build still have the speed, the memory use and the replies of the last accepted one?
 
     python tools/perf_guard.py check                                 # no GPU: every feature of the ledger is still in the tree
-    python tools/perf_guard.py run --model NAME --exe build/strata   # check, measure, compare with the baseline
+    python tools/perf_guard.py run --model NAME --exe build/strata   # check, measure, compare with the baseline; also for another checkout's engine
     python tools/perf_guard.py compare RESULT [RESULT ...]           # compare again; several results of one binary are pooled
     python tools/perf_guard.py baseline RESULT --why "port 0.2.45"   # accept a result as the new baseline
     python tools/perf_guard.py ledger                                # the features, their gains and the cases that protect them
 
-Exit code: 0 pass; 1 a loss, a changed reply or a lost feature; 2 no verdict (no baseline, other hardware, a busy machine, starts that
-disagree). A port is merged on 0 only. NAME comes from bench/guard/local.json, which is not tracked (bench/guard/local.example.json).
+Exit code: 0 pass; 1 a loss, a changed reply or a lost feature; 2 no verdict (no baseline, another machine or driver, a busy machine,
+starts that disagree). A port is merged on 0 only. NAME comes from bench/guard/local.json, which is not tracked (bench/guard/local.example.json).
 The cases, the limits and the ledger are in bench/guard/; bench/guard/README.md says how to keep them.
 
 Reuses terminal/tools/strata_bench.py (requests, timings, machine facts) and tools/settings_register.py (what the engine reads).
@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -63,6 +64,9 @@ class Machine:
         self.proc, self.sys, self.gpu = Path(proc), Path(sys_), gpu
         self.max_mhz = max(filter(None, (self._int(p) for p in self.sys.glob("devices/system/cpu/cpu[0-9]*/cpufreq/cpuinfo_max_freq"))), default=0) / 1000 or None
         self.clock_files = {int(p.parent.parent.name[3:]): p for p in self.sys.glob("devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq")}
+        self.gpu_dev = Path(gpu.dev) if getattr(gpu, "dev", None) else None      # amdgpu's folder of the card; None for any other driver
+        self.gpu_pdev = os.path.basename(os.path.realpath(self.gpu_dev)) if self.gpu_dev else None
+        self.kfd_id = self._kfd_id() if self.gpu_dev else None
         self.cpu_temp = next((h / "temp1_input" for h in sorted(self.sys.glob("class/hwmon/hwmon*")) if self._text(h / "name") in ("k10temp", "coretemp", "zenpower")), None)
 
     @staticmethod
@@ -100,8 +104,8 @@ class Machine:
                 out[cpu] = v / 1000
         return out
 
-    def tree(self, roots) -> tuple[int, int]:
-        """(CPU ticks, private and shared memory in MiB) of these processes and everything they started."""
+    def tree(self, roots) -> tuple[int, int, set]:
+        """(CPU ticks, private and shared memory in MiB, process ids) of these processes and everything they started."""
         parent, ticks = {}, {}
         for d in self.proc.iterdir():
             if d.name.isdigit():
@@ -119,7 +123,7 @@ class Machine:
             for line in (self._text(self.proc / str(p) / "status") or "").splitlines():
                 if line.startswith(("RssAnon:", "RssShmem:")):       # not RssFile: how much of the pack is cached is the kernel's choice
                     kib += int(line.split()[1])
-        return sum(ticks.get(p, 0) for p in own), kib // 1024
+        return sum(ticks.get(p, 0) for p in own), kib // 1024, own
 
     def swapped_pages(self) -> int:
         return sum(int(x.split()[1]) for x in (self._text(self.proc / "vmstat") or "").splitlines() if x.startswith(("pswpin ", "pswpout ")))
@@ -130,7 +134,49 @@ class Machine:
         except Exception:                                            # noqa: BLE001 - a reading must not end a run
             r = {}
         used = r.get("mem_used")
-        return {"vram_mib": None if used is None else used >> 20, "gpu_pct": r.get("util"), "gpu_temp": r.get("temp"), "gpu_w": r.get("power")}
+        return {"vram_mib": None if used is None else used >> 20, "gpu_pct": r.get("util"), "gpu_temp": r.get("temp"), "gpu_w": r.get("power"),
+                "gpu_cap_w": r.get("power_limit"), "gpu_mhz": self._gpu_mhz()}
+
+    def _gpu_mhz(self) -> float | None:
+        v = next((self._int(p) for p in sorted(self.gpu_dev.glob("hwmon/hwmon*/freq1_input"))), None) if self.gpu_dev else None
+        return v / 1e6 if v else None                                # 0: the card is asleep between two kernels
+
+    def gpu_perf_level(self) -> str | None:
+        return self._text(self.gpu_dev / "power_dpm_force_performance_level") if self.gpu_dev else None
+
+    def _kfd_id(self) -> str | None:
+        """The number under which the compute driver lists this card (/sys/class/kfd/kfd/proc/PID/vram_NUMBER)."""
+        minor = re.search(r"renderD(\d+)", str(self.gpu_dev))
+        for node in self.sys.glob("class/kfd/kfd/topology/nodes/*"):
+            if minor and re.search(rf"^drm_render_minor {minor[1]}$", self._text(node / "properties") or "", re.M):
+                return self._text(node / "gpu_id")
+        return None
+
+    def gpu_clients(self, own: set) -> tuple[float | None, dict]:
+        """(VRAM in MiB of our own processes, {client: ns of work on the card} of all others). Only with amdgpu, from /proc/PID/fdinfo and the
+        compute driver's list. The work of other users' programs cannot be read; their memory still shows in the total of the card."""
+        if not self.gpu_pdev:
+            return None, {}
+        mine, others = {}, {}
+        for d in self.proc.iterdir():
+            if not d.name.isdigit():
+                continue
+            try:
+                fds = [f for f in os.listdir(d / "fd") if os.readlink(d / "fd" / f).startswith("/dev/dri/")]
+            except OSError:                                          # another user's process, or one that has just ended
+                continue
+            for f in fds:
+                info = dict(x.split(":", 1) for x in (self._text(d / "fdinfo" / f) or "").splitlines() if ":" in x)
+                if (info.get("drm-pdev") or "").strip() != self.gpu_pdev:
+                    continue
+                client = (info.get("drm-client-id") or "").strip()
+                if int(d.name) in own:
+                    mine[client] = int((info.get("drm-memory-vram") or "0").split()[0]) / 1024
+                else:
+                    others[client] = sum(int(v.split()[0]) for k, v in info.items() if k.startswith("drm-engine-") and v.strip().endswith("ns"))
+        kfd = [v for p in own if (v := self._int(self.sys / "class/kfd/kfd/proc" / str(p) / f"vram_{self.kfd_id}")) is not None]
+        vram = max(sum(mine.values()), sum(kfd) / 2 ** 20)
+        return vram or None, {c: v for c, v in others.items() if c not in mine}
 
     def cpu_busy_pct(self, seconds: float = 2.0) -> float | None:
         a = self.cpu_times().get("all")
@@ -148,7 +194,8 @@ class Monitor(threading.Thread):
         self.label, self.samples, self._end = None, [], threading.Event()
 
     def run(self):
-        cpu, own = self.m.cpu_times(), self.m.tree(self.roots)[0]
+        cpu, (own, _, pids) = self.m.cpu_times(), self.m.tree(self.roots)
+        work, t = self.m.gpu_clients(pids)[1], time.monotonic()
         while not self._end.is_set():
             label, clocks = self.label, {}
             for _ in range(4):                                       # the highest of four readings: a core that sleeps for a moment reads as the lowest clock
@@ -156,10 +203,13 @@ class Monitor(threading.Thread):
                     break
                 for c, mhz in self.m.clocks().items():
                     clocks[c] = max(mhz, clocks.get(c, 0))
-            cpu2, (own2, ram) = self.m.cpu_times(), self.m.tree(self.roots)
-            self.samples.append({"label": label if label == self.label else None, "ram_mib": ram, **self._cpu(cpu, cpu2, own, own2, clocks), **self.m.gpu_now(),
+            cpu2, (own2, ram, pids) = self.m.cpu_times(), self.m.tree(self.roots)
+            gpu, (own_vram, work2), t2 = self.m.gpu_now(), self.m.gpu_clients(pids), time.monotonic()
+            self.samples.append({"label": label if label == self.label else None, "ram_mib": ram, **self._cpu(cpu, cpu2, own, own2, clocks), **gpu,
+                                 "own_vram_mib": own_vram, "foreign_vram_mib": None if None in (own_vram, gpu["vram_mib"]) else gpu["vram_mib"] - own_vram,
+                                 "foreign_gpu_pct": sum(max(0, v - work.get(c, v)) for c, v in work2.items()) / 1e7 / (t2 - t) if self.m.gpu_pdev else None,
                                  "cpu_temp": (self.m._int(self.m.cpu_temp) or 0) / 1000 or None if self.m.cpu_temp else None})
-            cpu, own = cpu2, own2
+            cpu, own, work, t = cpu2, own2, work2, t2
 
     def _cpu(self, a: dict, b: dict, own_a: int, own_b: int, clocks: dict) -> dict:
         share = {c: (b[c][0] - a[c][0]) / (b[c][1] - a[c][1]) for c in b if c in a and b[c][1] > a[c][1]}
@@ -181,22 +231,42 @@ def summarize(samples: list[dict], cases: list[str]) -> dict:
         return [r[k] for r in rows if r.get(k) is not None]
     inside = [s for s in samples if s["label"]]
     out = {"samples": len(inside), "per_case": {}}
-    for k, name in (("vram_mib", "vram_peak_mib"), ("ram_mib", "ram_peak_mib"), ("gpu_temp", "gpu_temp_max"), ("gpu_w", "gpu_w_max"), ("cpu_temp", "cpu_temp_max")):
+    for k, name in (("vram_mib", "vram_peak_mib"), ("own_vram_mib", "own_vram_peak_mib"), ("ram_mib", "ram_peak_mib"), ("gpu_temp", "gpu_temp_max"), ("gpu_w", "gpu_w_max"), ("cpu_temp", "cpu_temp_max")):
         v = col(inside, k)
         out[name] = round(max(v), 1) if v else None
     f = col(inside, "foreign_cores")
     out["foreign_cores"] = round(statistics.median(f), 2) if f else None
+    v, w, caps = col(inside, "foreign_vram_mib"), col(inside, "foreign_gpu_pct"), col(inside, "gpu_cap_w")
+    # the second highest: the card and our processes are not read at the same instant, so one sample can be off while the engine allocates
+    out["foreign_vram_mib"] = [round(min(v)), round(sorted(v)[-2])] if len(v) > 1 else None
+    out["foreign_gpu_pct"] = round(statistics.fmean(w), 1) if w else None
+    out["gpu_cap_w"] = [min(caps), max(caps)] if caps else None
     for c in cases:
         rows = [s for s in inside if s["label"] == c]
         clock = col(rows, "clock_mhz")
-        gpu = col(rows, "gpu_pct")
+        gpu, mhz = col(rows, "gpu_pct"), col(rows, "gpu_mhz")
         out["per_case"][c] = {"clock_mhz": round(statistics.median(clock)) if clock else None, "clock_samples": len(clock),
-                              "busy_cores": max(col(rows, "busy_cores"), default=0), "gpu_pct": round(statistics.median(gpu)) if gpu else None}
+                              "busy_cores": max(col(rows, "busy_cores"), default=0), "gpu_pct": round(statistics.median(gpu)) if gpu else None,
+                              "gpu_mhz": round(statistics.median(mhz)) if mhz else None}
     return out
 
 
-def machine_flags(summary: dict, policy: dict, max_mhz: float | None, swap_mib: float, start: int) -> list[dict]:
+def machine_flags(summary: dict, policy: dict, max_mhz: float | None, swap_mib: float, start: int, vram_before: float | None = None, cap_w: float | None = None) -> list[dict]:
+    """`vram_before`: VRAM in use before the engine started; `cap_w`: the power limit of the card at the beginning of the run."""
     flags = []
+    gpu = []
+    if summary["foreign_vram_mib"]:
+        low, high = summary["foreign_vram_mib"]
+        if high - low > policy["foreign_vram_mib"]:
+            gpu.append(f"the VRAM of other programs grew from {low} to {high} MiB")
+        elif vram_before is not None and high - vram_before > policy["foreign_vram_start_mib"]:
+            gpu.append(f"other programs had {vram_before:.0f} MiB of VRAM before the start and {high} MiB during the run")
+    if summary["foreign_gpu_pct"] is not None and summary["foreign_gpu_pct"] > policy["foreign_gpu_pct"]:
+        gpu.append(f"other programs kept the card busy for {summary['foreign_gpu_pct']} % of the time")
+    if gpu:
+        flags.append({"kind": "foreign-gpu", "detail": f"start {start}: " + "; ".join(gpu)})
+    if summary["gpu_cap_w"] and set(summary["gpu_cap_w"]) != {cap_w if cap_w is not None else summary["gpu_cap_w"][0]}:
+        flags.append({"kind": "gpu-power-limit", "detail": f"start {start}: the power limit of the card changed during the run ({cap_w} W at the beginning, then {summary['gpu_cap_w']})"})
     if max_mhz:
         low = {c: v for c, v in summary["per_case"].items()
                if v["clock_mhz"] and v["clock_samples"] >= 2 and v["clock_mhz"] < max_mhz * policy["low_clock_pct"] / 100}
@@ -212,7 +282,7 @@ def machine_flags(summary: dict, policy: dict, max_mhz: float | None, swap_mib: 
 
 def not_quiet(machine: Machine, policy: dict) -> list[str]:
     """Why a measurement should not start now."""
-    out, g, cpu = [], machine.gpu_now(), machine.cpu_busy_pct()
+    out, cpu, g = [], machine.cpu_busy_pct(), machine.gpu_now()
     if g["vram_mib"] is not None and g["vram_mib"] > policy["gpu_before_mib"]:
         out.append(f"{g['vram_mib']} MiB of VRAM are in use (limit {policy['gpu_before_mib']}): another engine or program is on the GPU")
     if g["gpu_pct"] is not None and g["gpu_pct"] > policy["gpu_before_pct"]:
@@ -322,12 +392,39 @@ def server_env(local: dict) -> dict:
     return {**{k: v for k, v in os.environ.items() if not k.startswith("STRATA_")}, **(local.get("env") or {}), "PYTHONDONTWRITEBYTECODE": "1"}
 
 
-def start(cfg_path: Path, local: dict, port: int, log_path: Path):
-    cmd = [local.get("python") or sys.executable, str(TERMINAL / "serve" / "server.py"), "--engine", "strata", "--config", str(cfg_path), "--port", str(port)]
+def built_from(exe: str) -> Path | None:
+    """The source tree of an engine: what its CMake build folder says, else the checkout that the file lies in."""
+    exe = Path(exe).expanduser().resolve()
+    for d in exe.parents:
+        m = re.search(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$", Machine._text(d / "CMakeCache.txt") or "", re.M)
+        if m:
+            return Path(m[1]).resolve().parent                       # the project is TREE/engine
+    return next((d for d in exe.parents if (d / "terminal" / "serve" / "server.py").is_file()), None)
+
+
+def tree_under_test(exe: str, given: str | None) -> Path:
+    """The checkout that is checked, whose server is started and whose commit is recorded. It must be the one of the engine: the guard often
+    runs from another checkout than the port."""
+    built = built_from(exe)
+    if given:
+        tree = Path(given).expanduser().resolve()
+        if built and built != tree and built.is_dir():
+            raise Stop(core.NO_VERDICT, f"--tree is {tree}, but the engine was built from {built}")
+    elif not built:
+        raise Stop(core.NO_VERDICT, f"cannot tell which source tree {exe} was built from: give it with --tree")
+    else:
+        tree = built
+    if not (tree / "terminal" / "serve" / "server.py").is_file():
+        raise Stop(core.NO_VERDICT, f"there is no terminal/serve/server.py in {tree}, the source tree of the engine: give another one with --tree")
+    return tree
+
+
+def start(tree: Path, cfg_path: Path, local: dict, port: int, log_path: Path):
+    cmd = [local.get("python") or sys.executable, str(tree / "terminal" / "serve" / "server.py"), "--engine", "strata", "--config", str(cfg_path), "--port", str(port)]
     if local.get("no_swap") and shutil.which("systemd-run"):         # as bench/pancake/compare.py: the engine must not be swapped out
         cmd = ["systemd-run", "--user", "--scope", "--quiet", "-p", "MemorySwapMax=0", *cmd]
     with open(log_path, "w", encoding="utf-8", errors="replace") as f:
-        return subprocess.Popen(cmd, cwd=TERMINAL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True, env=server_env(local))
+        return subprocess.Popen(cmd, cwd=tree / "terminal", stdout=f, stderr=subprocess.STDOUT, start_new_session=True, env=server_env(local))
 
 
 def stop(proc) -> None:
@@ -381,13 +478,13 @@ def rocm_version(cfg: dict) -> str | None:
     return None
 
 
-def git(*args) -> str | None:
-    r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+def git(tree: Path, *args) -> str | None:
+    r = subprocess.run(["git", "-C", str(tree), *args], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else None
 
 
 # ------------------------------------------------------------------------------------------------ run
-def measure(a, cases: dict, ledger: dict, say) -> tuple[dict, Path]:
+def measure(a, tree: Path, cases: dict, ledger: dict, say) -> tuple[dict, Path]:
     B = bench()
     local, model, cfg_path = local_config(a.local, a.model, a.config)
     port = a.port or local.get("port") or 11460
@@ -400,6 +497,7 @@ def measure(a, cases: dict, ledger: dict, say) -> tuple[dict, Path]:
     policy = cases["machine"]
     ids = [c["id"] for c in cases["cases"]]
     say(f"{model}: {a.starts} engine starts, each one discarded pass and {cases['passes']} measured passes over {', '.join(ids)}")
+    say(f"source tree of the engine: {tree} at {git(tree, 'rev-parse', '--short=10', 'HEAD')}")
     if a.dry_run:
         for line in core.config_changes({"config": B.config_view(base_cfg)}, {"config": B.config_view(cfg)}):
             say("  " + line)
@@ -415,7 +513,7 @@ def measure(a, cases: dict, ledger: dict, say) -> tuple[dict, Path]:
     out.mkdir(parents=True)
     doc = {"schema": core.SCHEMA, "kind": "result", "model": model, "date": datetime.date.today().isoformat(), "case_set": core.case_set_id(cases),
            "machine": {}, "build": {}, "config": config_facts(cfg, local), "starts": [], "flags": [{"kind": "busy", "detail": b} for b in busy]}
-    result = out / "result.json"
+    result, cap = out / "result.json", machine.gpu_now()["gpu_cap_w"]
 
     def ask(messages, max_tokens):
         r = B.chat(url, key, messages, max_tokens)
@@ -424,8 +522,10 @@ def measure(a, cases: dict, ledger: dict, say) -> tuple[dict, Path]:
     for n in range(1, a.starts + 1):
         cfg["log"] = str(out / f"engine-{n}.log")
         core.dump_json(out / "config.json", cfg)
-        before, t0 = machine.gpu_now()["vram_mib"], time.monotonic()
-        proc = start(out / "config.json", local, port, out / f"server-{n}.log")
+        if n > 1:
+            doc["flags"] += [{"kind": "busy", "detail": f"before start {n}: {b}"} for b in not_quiet(machine, policy)]
+        before, t0, at = machine.gpu_now()["vram_mib"], time.monotonic(), datetime.datetime.now(datetime.timezone.utc)
+        proc = start(tree, out / "config.json", local, port, out / f"server-{n}.log")
         mon = None
         try:
             if not B.wait_ready(url, key, proc, a.ready_timeout, say):
@@ -443,7 +543,7 @@ def measure(a, cases: dict, ledger: dict, say) -> tuple[dict, Path]:
             mon.stop()
             swap_mib = (machine.swapped_pages() - swapped) * os.sysconf("SC_PAGE_SIZE") / 2 ** 20
             if n == 1:
-                doc["machine"], doc["build"] = facts(B.collect_machine(url, key, cfg), machine, cfg)
+                doc["machine"], doc["build"] = facts(B.collect_machine(url, key, cfg), machine, cfg, tree)
         finally:
             if mon is not None and mon.is_alive():
                 mon.stop()
@@ -451,10 +551,13 @@ def measure(a, cases: dict, ledger: dict, say) -> tuple[dict, Path]:
         log = Path(cfg["log"]).read_text(encoding="utf-8", errors="replace") if Path(cfg["log"]).is_file() else ""
         summary = summarize(mon.samples, ids)
         on, lost = core.features_in_log(ledger, cfg, log)
-        peak = summary["vram_peak_mib"]
-        doc["starts"].append({"start": n, "load_s": round(load_s, 1), "vram_mib": None if peak is None else peak - (before or 0), "ram_mib": summary["ram_peak_mib"],
+        # the engine's own VRAM where the driver tells it, else what the card has more than before the start; never one and then the other
+        peak, own = summary["vram_peak_mib"], summary["own_vram_peak_mib"]
+        source = doc["machine"].setdefault("vram_source", "engine" if own is not None else "card")
+        vram = own if source == "engine" else None if peak is None else peak - (before or 0)
+        doc["starts"].append({"start": n, "at": at.isoformat(timespec="seconds"), "load_s": round(load_s, 1), "vram_mib": vram, "ram_mib": summary["ram_peak_mib"],
                               "features": on, "lost": lost, "monitor": summary, "passes": passes})
-        doc["flags"] += machine_flags(summary, policy, machine.max_mhz, swap_mib, n) + cached_flags(passes, cases, policy["cached_tokens"], n)
+        doc["flags"] += machine_flags(summary, policy, machine.max_mhz, swap_mib, n, before, cap) + cached_flags(passes, cases, policy["cached_tokens"], n)
         core.dump_json(result, doc)
         settle(machine, before)
     return doc, result
@@ -465,12 +568,14 @@ def _short(cases: dict, case: str, r: dict) -> str:
     return f"{r[metric]} {core.METRICS[metric][1]}"
 
 
-def facts(m: dict, machine: Machine, cfg: dict) -> tuple[dict, dict]:
+def facts(m: dict, machine: Machine, cfg: dict, tree: Path) -> tuple[dict, dict]:
     keep = {k: m.get(k) for k in ("gpu", "gpu_vram_mib", "gpu_driver", "cuda", "cpu", "cpu_cores", "cpu_threads", "ram_gib", "os")}
-    build = {"exe": Path(cfg["exe"]).name, "exe_sha256": file_sha(cfg["exe"]), "commit": git("rev-parse", "--short=10", "HEAD"),
-             "uncommitted": bool(git("status", "--porcelain", "--untracked-files=no")), "engine_version": m.get("engine_version"),
-             "strata_version": m.get("strata_version"), "engine_build": m.get("engine_build"), "quant": m.get("quant"), "context": m.get("context")}
-    return {**keep, "rocm": rocm_version(cfg), "cpu_max_mhz": machine.max_mhz, "governor": machine.governor()}, no_paths(build)
+    version = re.search(r"project\(strata VERSION ([\d.]+)", Machine._text(tree / "engine" / "CMakeLists.txt") or "")
+    build = {"exe": Path(cfg["exe"]).name, "exe_sha256": file_sha(cfg["exe"]), "commit": git(tree, "rev-parse", "--short=10", "HEAD"),
+             "uncommitted": bool(git(tree, "status", "--porcelain", "--untracked-files=no")), "engine_version": m.get("engine_version"),
+             "strata_version": version.group(1) if version else None, "engine_build": m.get("engine_build"), "quant": m.get("quant"), "context": m.get("context")}
+    return {**keep, "rocm": rocm_version(cfg), "cpu_max_mhz": machine.max_mhz, "governor": machine.governor(),
+            "gpu_power_limit_w": machine.gpu_now()["gpu_cap_w"], "gpu_perf_level": machine.gpu_perf_level()}, no_paths(build)
 
 
 def settle(machine: Machine, before: int | None, seconds: float = 60) -> None:
@@ -484,7 +589,7 @@ def settle(machine: Machine, before: int | None, seconds: float = 60) -> None:
 def cmd_check(a, cases: dict, ledger: dict, say) -> int:
     tree = Path(getattr(a, "tree", None) or ROOT).resolve()
     scan = core.scan_tree(tree)
-    problems, notes = core.check_ledger(ledger, cases, tree, scan)
+    problems, notes = core.check_ledger(ledger, cases, tree, scan, core.feature_ids(Path(a.ledger).with_name(core.FEATURE_IDS.name)))
     more, skipped = core.fork_only(ledger, tree, getattr(a, "upstream", None) or ledger["upstream_base"], scan)
     problems += more
     if skipped:
@@ -500,11 +605,14 @@ def cmd_check(a, cases: dict, ledger: dict, say) -> int:
 
 
 def cmd_run(a, cases: dict, ledger: dict, say) -> int:
+    local, _, cfg_path = local_config(a.local, a.model, a.config)
+    exe = a.exe or local.get("exe") or core.load_json(cfg_path).get("exe")
+    a.tree = tree_under_test(exe or "", a.tree)
     static = core.PASS if a.skip_check else cmd_check(a, cases, ledger, lambda *_: None)
     if static != core.PASS and not a.dry_run:
         print("a feature is missing from the tree: fix that before the GPU time is spent (--skip-check measures all the same)")
         return static
-    doc, result = measure(a, cases, ledger, say)
+    doc, result = measure(a, a.tree, cases, ledger, say)
     say(f"result: {result}")
     return verdict([doc], None, cases, tuple(a.accept_flag))
 
@@ -533,15 +641,15 @@ def cmd_baseline(a, cases: dict, ledger: dict, say) -> int:
     old = core.load_json(path) if path.is_file() else None
     if a.add and old is None:
         raise Stop(core.NO_VERDICT, f"there is no {path.name} to add to")
+    if old and not a.add:
+        print(core.render(core.compare(old, doc, cases, accept=tuple(a.accept_flag))))
     try:
-        new = core.make_baseline(doc, cases, a.why, old, add=a.add, accept=tuple(a.accept_flag))
+        new = core.make_baseline(doc, cases, a.why, old, add=a.add, accept=tuple(a.accept_flag), accept_loss=a.accept_loss)
     except ValueError as e:
         raise Stop(core.NO_VERDICT, f"not recorded: {e}")
     words = core.private_words(new, [Path.home().name, getpass.getuser(), socket.gethostname(), platform.node()])
     if words:
         raise Stop(core.NO_VERDICT, "not recorded: the file would contain names or paths of this machine: " + ", ".join(sorted(set(words))))
-    if old and not a.add:
-        print(core.render(core.compare(old, doc, cases, accept=tuple(a.accept_flag))))
     path.parent.mkdir(parents=True, exist_ok=True)
     core.dump_json(path, new)
     wide = [f"{k} ({v['limit']} %, its starts spread by {v['spread_sd']})" for k, v in new["noise"].items() if v["limit"] > cases["noise"]["weak_band"]]
@@ -552,7 +660,10 @@ def cmd_baseline(a, cases: dict, ledger: dict, say) -> int:
 
 
 def cmd_ledger(a, cases: dict, ledger: dict, say) -> int:
-    print(core.ledger_table(ledger))
+    if a.settings:
+        print(json.dumps({rel: core.profile_settings(ROOT / rel) for rel in ledger["profiles"]}, indent=1))
+    else:
+        print(core.ledger_table(ledger))
     return core.PASS
 
 
@@ -561,7 +672,8 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--cases", type=Path, default=core.CASES, help=argparse.SUPPRESS)
     ap.add_argument("--ledger", type=Path, default=core.LEDGER, help=argparse.SUPPRESS)
     sub = ap.add_subparsers(dest="command", required=True)
-    flag = {"action": "append", "default": [], "metavar": "KIND", "help": "a machine flag (low-clock, foreign-cpu, swap, busy) that you have looked at and accept"}
+    flag = {"action": "append", "default": [], "metavar": "KIND", "help": "something you have looked at and accept: a machine flag (low-clock, foreign-cpu, foreign-gpu, swap, busy), a changed fact of the machine "
+            "(" + ", ".join(core.ENVIRONMENT) + "), or replies"}
 
     p = sub.add_parser("check", help="the feature ledger against the source tree (no GPU)")
     p.add_argument("--tree", help="another checkout to look at, such as the worktree of a port (default: this one)")
@@ -572,6 +684,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--model", help="a model of bench/guard/local.json")
     p.add_argument("--config", help="a server config file instead (--model then names the baseline)")
     p.add_argument("--exe", help="the engine to test (default: the one of the config)")
+    p.add_argument("--tree", help="the source tree of that engine (default: read from its CMake build folder)")
+    p.add_argument("--upstream", metavar="REF", help="as for check")
     p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE", help="change one setting for this run; --set=--flag=VALUE for an engine argument")
     p.add_argument("--unset", action="append", default=[], metavar="NAME", help="take one setting out for this run")
     p.add_argument("--starts", type=int, help="engine starts (default: cases.json)")
@@ -595,10 +709,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("results", nargs="+")
     p.add_argument("--why", required=True, help="the reason, kept in the file")
     p.add_argument("--add", action="store_true", help="add the starts to the present baseline (the same binary and config): the noise is known better")
+    p.add_argument("--accept-loss", action="store_true", help="record it although it does not pass against the present baseline; --why says who accepted that")
     p.add_argument("--accept-flag", **flag)
     p.set_defaults(fn=cmd_baseline)
 
     p = sub.add_parser("ledger", help="print the features, their gains and their cases")
+    p.add_argument("--settings", action="store_true", help="print what the shipped speed profiles set now, in the form of the ledger's `settings`")
     p.set_defaults(fn=cmd_ledger)
     return ap
 

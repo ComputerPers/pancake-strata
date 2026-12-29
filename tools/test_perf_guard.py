@@ -42,7 +42,7 @@ def result(starts=2, *, change=None, spread=(0.0, 0.0, 0.0, 0.0), hashes="same",
            "config": {"args": ["--prefill", "8192"], "env": {"STRATA_SH_STREAM": "1"}}, "starts": []}
     doc.update(over)
     for s in range(starts):
-        f = 1 + spread[s]
+        f = 1 + spread[s % len(spread)]
         passes = [{"pass": p, "cases": {c["id"]: {**{k: v * (f if k.endswith("tps") else 1) * (change or {}).get((c["id"], k), 1) for k, v in VALUES.items()},
                                                  "hash": f"{c['id']}{p}" + (f"-{s}" if hashes == "differ" else "")} for c in CASES["cases"]}}
                   for p in range(1, CASES["passes"] + 1)]
@@ -100,6 +100,11 @@ class Band(unittest.TestCase):
         self.assertLess(rate(0.0), 0.01)
         self.assertGreater(rate(-0.06), 0.95)
 
+    def test_another_day(self):
+        """A small loss against a baseline of another day does not decide; the same loss against a run of the same day does."""
+        for loss, other_day, want in ((0.97, True, "DAY"), (0.97, False, "REGRESSION"), (0.90, True, "REGRESSION"), (0.99, True, "ok")):
+            self.assertEqual(core.judge([180.0] * 3, [180.0 * loss] * 2, "decode_tps", NOISE, other_day=other_day)["status"], want, (loss, other_day))
+
     def test_missing_values(self):
         self.assertIsNone(core.noise_band([], 2, "decode_tps", NOISE))
         self.assertIsNone(core.judge([100, 100], [], "decode_tps", NOISE))
@@ -121,24 +126,115 @@ class Verdict(unittest.TestCase):
     def test_more_memory_fails(self):
         self.assertEqual(compare(result(3), result(2, change={("run", "vram_mib"): 1.05}))["code"], core.FAIL)
 
-    def test_changed_reply_fails(self):
-        cand = result(2)
-        for s in cand["starts"]:
-            s["passes"][0]["cases"]["code"]["hash"] = "other"
-        r = compare(result(2), cand)
-        self.assertEqual(r["code"], core.FAIL)
-        self.assertIn("code pass 1", r["fail"][0])
+    @staticmethod
+    def with_replies(doc, *cells, start=None, reply="other"):
+        for n, s in enumerate(doc["starts"]):
+            for case, p in cells if start in (None, n) else ():
+                s["passes"][p - 1]["cases"][case]["hash"] = reply
+        return doc
 
-    def test_reply_that_changes_in_one_start_is_undecided(self):
-        cand = result(2)
-        cand["starts"][1]["passes"][0]["cases"]["code"]["hash"] = "other"
-        self.assertEqual(compare(result(2), cand)["code"], core.NO_VERDICT)
+    TWO = (("code", 1), ("edit", 2))
+
+    def test_changed_replies_fail(self):
+        r = compare(result(3), self.with_replies(result(2), *self.TWO))
+        self.assertEqual(r["code"], core.FAIL)
+        self.assertIn("code pass 1, edit pass 2", r["fail"][0])
+
+    def test_changed_replies_can_be_accepted(self):
+        r = compare(result(3), self.with_replies(result(2), *self.TWO), accept=("replies",))
+        self.assertEqual(r["code"], core.PASS)
+        self.assertTrue(any("accept-flag: replies" in n for n in r["notes"]))
+
+    def test_too_little_to_say_that_replies_changed(self):
+        for base, cand in ((result(3), self.with_replies(result(2), ("code", 1))),                      # one reply
+                           (result(2), self.with_replies(result(2), *self.TWO)),                        # two baseline starts
+                           (result(3), self.with_replies(result(2), *self.TWO, start=1))):              # one start gives the old replies
+            r = compare(base, cand)
+            self.assertEqual((r["code"], r["fail"]), (core.NO_VERDICT, []))
 
     def test_model_whose_replies_differ_from_start_to_start(self):
         r = compare(result(3, hashes="differ"), result(2, hashes="differ"))
         self.assertEqual(r["code"], core.PASS)
         self.assertEqual(len(r["output"]["unstable"]), len(CASES["cases"]) * CASES["passes"])
-        self.assertTrue(any("no reply could be checked" in n for n in r["notes"]))
+        base = self.with_replies(result(3), ("explain", 1), ("explain", 2), start=0, reply="its own")                     # its starts agree in all but two replies
+        self.assertEqual(compare(base, self.with_replies(result(2), *self.TWO))["code"], core.PASS)      # two others differ: no more than its own
+        cells = [(c["id"], p) for c in CASES["cases"] for p in (1, 2)]
+        r = compare(base, self.with_replies(result(2), *cells))
+        self.assertEqual((r["code"], r["fail"]), (core.NO_VERDICT, []))
+        self.assertIn("at most 0%", r["undecided"][0])
+
+    def test_the_same_engine_rarely_fails_on_its_replies(self):
+        """Replies that each have two forms, picked by chance in every start: the same engine fails in under 1 % of the runs, whatever number of
+        replies does that."""
+        rng, cells = random.Random(3), [(c["id"], p) for c in CASES["cases"] for p in (1, 2)]
+
+        def starts(n, vary, share):
+            doc = result(n)
+            for i in range(n):
+                self.with_replies(doc, *[c for c in cells[:vary] if rng.random() > share], start=i)
+            return doc
+        for n in (3, 4):
+            for vary in (1, 2, 16):
+                for share in (0.8, 0.5):
+                    fails = sum(core.output_check(starts(n, vary, share), starts(2, vary, share))["verdict"] == "fail" for _ in range(400))
+                    self.assertLess(fails / 400, 0.015, (n, vary, share))
+
+    def test_a_missing_value_is_no_pass(self):
+        gap = result(2)
+        for p in gap["starts"][1]["passes"]:
+            for r in p["cases"].values():
+                r["decode_tps"] = None
+        r = compare(result(3), gap)
+        self.assertEqual(r["code"], core.NO_VERDICT)
+        self.assertIn("code decode_tps: no value in 1 of 2 starts of the candidate", " ".join(r["undecided"]))
+        blind = result(3)
+        for s in blind["starts"]:
+            s["vram_mib"] = None
+        r = compare(blind, result(2, change={("run", "vram_mib"): 2}))
+        self.assertEqual(r["code"], core.NO_VERDICT)
+        self.assertIn("run vram_mib: no value in 3 of 3 starts of the baseline", r["undecided"])
+        cand = result(2)
+        for s in cand["starts"]:
+            s["vram_mib"] = None
+        r = compare(blind, cand)                                     # a machine where it cannot be read at all
+        self.assertEqual(r["code"], core.PASS)
+        self.assertTrue(any("vram_mib: not read on this machine" in n for n in r["notes"]))
+
+    def test_a_changed_machine_is_no_verdict(self):
+        """A new driver can hide a loss or cause one."""
+        for key, value in (("rocm", "10.3.0"), ("gpu_driver", "6.17"), ("os", "Linux 9"), ("gpu_power_limit_w", 200.0)):
+            for factor in (1, 0.5):
+                cand = self.with_replies(result(2, change={("code", "decode_tps"): factor}), *self.TWO)
+                cand["machine"][key] = value
+                r = compare(result(3), cand)
+                self.assertEqual((r["code"], r["fail"]), (core.NO_VERDICT, []), key)
+        self.assertEqual(compare(result(3), cand, accept=("gpu_power_limit_w",))["code"], core.FAIL)
+        with self.assertRaises(ValueError):
+            core.merge([result(2), cand])
+        cand = result(2)
+        base = result(3)
+        base["machine"]["ram_gib"], cand["machine"]["ram_gib"] = 62.7, 62.6
+        self.assertEqual(compare(base, cand)["code"], core.PASS)
+
+    def test_a_small_loss_on_another_day(self):
+        day = lambda doc, d: [s.update(at=f"2026-12-{d:02d}T23:30:00+00:00") for s in doc["starts"]] and doc     # noqa: E731
+        slow = {("prompt-16k", "prompt_tps"): 0.975}
+        r = compare(day(result(3), 20), day(result(2, change=slow), 27))
+        self.assertEqual((r["code"], r["fail"]), (core.NO_VERDICT, []))
+        self.assertIn("another day can do it too", r["undecided"][0])
+        self.assertEqual(compare(day(result(3), 27), day(result(2, change=slow), 27))["code"], core.FAIL)
+
+    def test_a_disturbed_run_to_compare_with(self):
+        flag = [{"kind": "foreign-gpu", "detail": "x"}]
+        self.assertEqual(compare(result(3, flags=flag), result(2))["code"], core.NO_VERDICT)
+        self.assertEqual(compare(result(3, flags=flag, kind="baseline"), result(2))["code"], core.PASS)      # accepted when it was recorded
+
+    def test_the_gpu_clock_is_shown_beside_a_loss(self):
+        base, cand = result(3), result(2, change={("code", "decode_tps"): 0.5})
+        for doc, mhz in ((base, 2400), (cand, 1200)):
+            for s in doc["starts"]:
+                s["monitor"] = {"per_case": {"code": {"gpu_mhz": mhz}}}
+        self.assertIn("GPU clock 2400 -> 1200 MHz", compare(base, cand)["fail"][0])
 
     def test_other_prompt_length_fails(self):
         cand = result(2)
@@ -199,16 +295,46 @@ class Verdict(unittest.TestCase):
 
 
 class Baseline(unittest.TestCase):
-    def test_replaced_baseline_stays_in_the_history(self):
-        first = core.make_baseline(result(3), CASES, "v0.2.44")
+    @staticmethod
+    def at(factor, starts=3):
+        return result(starts, change={("code", "decode_tps"): factor})
+
+    def test_small_losses_add_up(self):
+        first = core.make_baseline(self.at(1), CASES, "v0.2.44")
         self.assertEqual(first["noise"]["code decode_tps"]["mean"], 180.0)
-        slower = {("code", "decode_tps"): 0.985}
-        second = core.make_baseline(result(3, change=slower), CASES, "v0.2.45", first)
-        third = core.make_baseline(result(3, change={("code", "decode_tps"): 0.97}), CASES, "v0.2.46", second)
+        second = core.make_baseline(self.at(0.98), CASES, "v0.2.45", first)
+        third = core.make_baseline(self.at(0.965), CASES, "v0.2.46", second)
         self.assertEqual([h["why"] for h in third["history"]], ["v0.2.44", "v0.2.45"])
-        r = compare(third, result(2, change={("code", "decode_tps"): 0.96}))
-        self.assertEqual(r["code"], core.PASS)                       # each step was inside the limit
-        self.assertTrue(any("against the best earlier baseline" in n and "v0.2.44" in n for n in r["notes"]))
+        r = compare(third, self.at(0.95, 2))                         # each step was inside the limit
+        self.assertEqual((r["code"], r["fail"]), (core.NO_VERDICT, []))
+        self.assertIn("-5.0 % against the best earlier baseline (2026-12-29, abc: v0.2.44)", r["undecided"][0])
+        with self.assertRaisesRegex(ValueError, "added up"):
+            core.make_baseline(self.at(0.95), CASES, "v0.2.47", third)
+        fourth = core.make_baseline(self.at(0.95), CASES, "v0.2.47, accepted", third, accept_loss=True)
+        self.assertEqual(fourth["accepted"]["metrics"], ["code decode_tps"])
+        self.assertEqual(compare(fourth, self.at(0.95, 2))["code"], core.PASS)        # accepted once: older baselines do not count any more
+        fifth = core.make_baseline(self.at(0.95), CASES, "v0.2.48", fourth)
+        self.assertEqual((compare(fifth, self.at(0.95, 2))["code"], "accepted" in fifth), (core.PASS, False))
+
+    def test_a_loss_does_not_become_the_baseline(self):
+        old = core.make_baseline(result(3), CASES, "v0.2.44")
+        with self.assertRaisesRegex(ValueError, "does not pass"):
+            core.make_baseline(self.at(0.5), CASES, "port 0.2.45", old)
+        new = core.make_baseline(self.at(0.5), CASES, "accepted by the owner: a fix costs it", old, accept_loss=True)
+        self.assertIn("code decode_tps: -50.0 %", new["accepted"]["what"][0])
+        core.make_baseline(self.at(1.2), CASES, "faster", old)
+
+    def test_the_old_engine_on_a_changed_machine(self):
+        """After a driver update the old engine is recorded again without more ado; the port is not."""
+        old = core.make_baseline(result(3), CASES, "v0.2.44")
+        moved = self.at(0.9)
+        moved["machine"]["gpu_driver"] = "6.17"
+        new = core.make_baseline(moved, CASES, "driver 6.17", old)
+        self.assertNotIn("accepted", new)
+        self.assertEqual(compare(new, {**self.at(0.9, 2), "machine": moved["machine"]})["code"], core.PASS)      # the old driver's numbers do not count
+        moved["build"]["exe_sha256"] = "b" * 64
+        with self.assertRaisesRegex(ValueError, "baseline's own engine"):
+            core.make_baseline(moved, CASES, "port 0.2.45", old)
 
     def test_add_starts(self):
         base = core.make_baseline(result(2), CASES, "first")
@@ -221,7 +347,9 @@ class Baseline(unittest.TestCase):
         lost["starts"][0]["lost"] = ["x"]
         gap = result(2)
         gap["starts"][0]["passes"][0]["cases"]["code"]["decode_tps"] = None
-        for doc, why in ((flagged, "ok"), (lost, "ok"), (gap, "ok"), (result(1), "ok"), (result(2, case_set="old"), "ok"), (result(2), " ")):
+        blind = result(2)
+        blind["starts"][0]["vram_mib"] = None
+        for doc, why in ((flagged, "ok"), (lost, "ok"), (gap, "ok"), (blind, "ok"), (result(1), "ok"), (result(2, case_set="old"), "ok"), (result(2), " ")):
             with self.assertRaises(ValueError):
                 core.make_baseline(doc, CASES, why)
         core.make_baseline(flagged, CASES, "a machine that cannot clock higher", accept=("low-clock",))
@@ -252,6 +380,19 @@ class CaseSet(unittest.TestCase):
         self.assertEqual(core.case_set_id(c), SET_ID)
         c["cases"][0]["max_tokens"] += 1
         self.assertNotEqual(core.case_set_id(c), SET_ID)
+
+    def test_line_ends_do_not_change_the_hashes(self):
+        """A Windows checkout may have CRLF."""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name in {p["file"] for c in CASES["cases"] for p in core._parts(c) if isinstance(p, dict)}:
+                to = root / CASES["corpus"] / name
+                to.parent.mkdir(parents=True, exist_ok=True)
+                to.write_bytes((core.ROOT / CASES["corpus"] / name).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+            self.assertEqual(core.case_set_id(CASES, root), SET_ID)
+            (root / "a").write_bytes(b"1\n2\n")
+            (root / "b").write_bytes(b"1\r\n2\r\n")
+            self.assertEqual(core.file_sha(root / "a"), core.file_sha(root / "b"))
 
 
 def tiny_tree(root: Path, engine: str, register: dict):
@@ -316,12 +457,49 @@ class LedgerCheck(unittest.TestCase):
                 problems, _ = core.check_ledger({"features": [{**self.ENTRY, "files": files}]}, CASES, root)
                 self.assertEqual(bool(problems), words is not None)
                 self.assertIn(words or "", " ".join(problems))
+
+    def test_profiles(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            tiny_tree(root, self.ENGINE, {"STRATA_FAST": "opt-in"})
             core.dump_json(root / "profile.json", {"env": {"STRATA_FAST": "1", "STRATA_NEW": "1"}, "args": {"--turbo": "1"}, "tiers": [{"args": ["--deep", "3"]}]})
             problems, _ = core.check_ledger({"features": [self.ENTRY], "profiles": ["profile.json", "none.json"]}, CASES, root)
-            self.assertEqual(len(problems), 3)
-            self.assertIn("STRATA_NEW", problems[0])
-            self.assertIn("--deep", problems[1])
-            self.assertIn("cannot be read", problems[2])
+            self.assertEqual(len(problems), 4)
+            for text, p in zip(("passes --deep", "sets STRATA_NEW", "no entry records its settings", "cannot be read"), problems):
+                self.assertIn(text, p)
+
+    def test_a_switch_taken_out_of_a_profile(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            tiny_tree(root, self.ENGINE, {"STRATA_FAST": "opt-in"})
+            profile = {"env": {"STRATA_FAST": "1"}, "qwen4_mtp_spec": 4, "tiers": {"max": {"args": ["--turbo", "3"], "files": [{"env": "STRATA_FAST", "path": "a/t.txt"}]}}}
+            core.dump_json(root / "profile.json", profile)
+            settings = core.profile_settings(root / "profile.json")
+            self.assertEqual(settings, {"base": {"STRATA_FAST": "1", "qwen4_mtp_spec": "4"}, "tiers/max": {"--turbo": "3", "STRATA_FAST": "t.txt"}})
+            ledger = {"features": [{**self.ENTRY, "settings": {"profile.json": settings}}], "profiles": ["profile.json"]}
+            check = lambda: core.check_ledger(ledger, CASES, root)[0]                                 # noqa: E731
+            self.assertEqual(check(), [])
+            for change, text in ((lambda x: x["env"].clear(), "fast: LOST: profile.json (base) does not set STRATA_FAST=1 any more"),
+                                 (lambda x: x["env"].update(STRATA_FAST="0"), "fast: LOST: profile.json (base) sets STRATA_FAST=0, the ledger records 1"),
+                                 (lambda x: x["tiers"].clear(), "fast: LOST: profile.json (tiers/max) does not set --turbo=3 any more"),
+                                 (lambda x: x["tiers"]["max"].update(env={"STRATA_FAST": "1"}, files=[], args=["--turbo", "3"]), "sets STRATA_FAST=1, the ledger records t.txt"),
+                                 (lambda x: x["tiers"].update(low={"args": ["--turbo", "1"]}), "does not record: --turbo=1 (tiers/low)")):
+                new = copy.deepcopy(profile)
+                change(new)
+                core.dump_json(root / "profile.json", new)
+                self.assertIn(text, " ".join(check()))
+            core.dump_json(root / "profile.json", profile)
+            ledger["profiles"] = []
+            self.assertIn("not in `profiles`", check()[0])
+
+    def test_an_entry_taken_out_of_the_ledger(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            tiny_tree(root, self.ENGINE, {"STRATA_FAST": "opt-in"})
+            ledger = {"features": [self.ENTRY]}
+            self.assertEqual(core.check_ledger(ledger, CASES, root, ids=["fast"])[0], [])
+            self.assertIn("table: its entry was taken out", core.check_ledger(ledger, CASES, root, ids=["fast", "table"])[0][0])
+            self.assertIn("fast: add it to feature-ids.txt", core.check_ledger(ledger, CASES, root, ids=[])[0][0])
 
     def test_blind_spots(self):
         ledger = {"features": [{**self.ENTRY, "models": ["qwen4"], "gain": [{"text": "+1 %", "pct": 1.0, "case": "code decode_tps"}]}]}
@@ -358,9 +536,27 @@ class RealLedger(unittest.TestCase):
     """The shipped ledger against this tree: a merge that loses a listed feature fails here."""
     def test_every_feature_is_still_here(self):
         scan = core.scan_tree()
-        problems, _ = core.check_ledger(LEDGER, CASES, scan=scan)
+        problems, _ = core.check_ledger(LEDGER, CASES, scan=scan, ids=core.feature_ids())
         problems += core.fork_only(LEDGER, core.ROOT, LEDGER["upstream_base"], scan)[0]      # skipped where the clone does not have that commit
         self.assertEqual(problems, [], "\n".join(problems))
+
+    def test_every_entry_and_every_setting_is_guarded(self):
+        """No entry can be taken out unseen, and no setting of a shipped profile."""
+        scan, ids = core.scan_tree(), core.feature_ids()
+        for f in LEDGER["features"]:
+            less = {**LEDGER, "features": [x for x in LEDGER["features"] if x is not f]}
+            self.assertTrue(core.check_ledger(less, CASES, scan=scan, ids=ids)[0], f["id"])
+        read = core.profile_settings
+        for rel in LEDGER["profiles"]:
+            for section, have in read(core.ROOT / rel).items():
+                for name in have:
+                    def without(path, rel=rel, section=section, name=name):
+                        out = read(path)
+                        if path == core.ROOT / rel:
+                            del out[section][name]
+                        return out
+                    with mock.patch.object(core, "profile_settings", without):
+                        self.assertTrue(any(f"does not set {name}=" in p for p in core.check_ledger(LEDGER, CASES, scan=scan, ids=ids)[0]), (section, name))
 
     def test_shipped_baselines(self):
         for p in core.BASELINES.glob("*.json"):
@@ -418,11 +614,58 @@ class FakeMachine(unittest.TestCase):
         kinds = [f["kind"] for f in guard.machine_flags(guard.summarize([s, s], ["code"]), CASES["machine"], 5132.0, 500, 1)]
         self.assertEqual(kinds, ["foreign-cpu", "swap"])
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "symbolic links as in /proc")
+    def test_who_uses_the_card(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.tree(root, 100, 4500)
+            card = root / "sys/devices/pci/0000:03:00.0"
+            (card / "hwmon/hwmon1").mkdir(parents=True)
+            (card / "hwmon/hwmon1/freq1_input").write_text("2400000000")
+            (card / "power_dpm_force_performance_level").write_text("auto\n")
+            (root / "sys/class/drm/renderD128").mkdir(parents=True)
+            (root / "sys/class/drm/renderD128/device").symlink_to(card)
+            node = root / "sys/class/kfd/kfd/topology/nodes/1"
+            node.mkdir(parents=True)
+            (node / "properties").write_text("simd_count 168\ndrm_render_minor 128\n")
+            (node / "gpu_id").write_text("22288\n")
+            (root / "sys/class/kfd/kfd/proc/11").mkdir(parents=True)
+            (root / "sys/class/kfd/kfd/proc/11/vram_22288").write_text(str(6000 << 20))
+            (root / "proc/20").mkdir()
+
+            def client(pid, fd, number, mib, ns, pdev="0000:03:00.0"):
+                for sub in ("fd", "fdinfo"):
+                    (root / f"proc/{pid}/{sub}").mkdir(exist_ok=True)
+                (root / f"proc/{pid}/fd/{fd}").symlink_to("/dev/dri/renderD128")
+                (root / f"proc/{pid}/fdinfo/{fd}").write_text(f"pos:\t0\ndrm-pdev:\t{pdev}\ndrm-client-id:\t{number}\ndrm-memory-vram:\t{mib * 1024} KiB\ndrm-engine-gfx:\t{ns} ns\n")
+            client(11, 5, 1, 5900, 10)
+            client(20, 5, 2, 300, 7000)
+            client(20, 6, 2, 300, 7000)                               # the same client under a second number
+            client(20, 7, 3, 300, 9000, pdev="0000:09:00.0")          # another card
+            m = guard.Machine(root / "proc", root / "sys", types.SimpleNamespace(dev=str(root / "sys/class/drm/renderD128/device"), ok=lambda: False))
+            own = m.tree([10])[2]
+            self.assertEqual(own, {10, 11})
+            self.assertEqual(m.gpu_clients(own), (6000.0, {"2": 7000}))
+            self.assertEqual((m.gpu_now()["gpu_mhz"], m.gpu_perf_level()), (2400.0, "auto"))
+
+    def test_foreign_gpu_flags(self):
+        def flags(foreign, busy=0.0, cap=257.0, **k):
+            rows = [{"label": "code", "vram_mib": 9000, "foreign_vram_mib": v, "foreign_gpu_pct": busy, "gpu_cap_w": cap, "foreign_cores": 0} for v in foreign]
+            return [f["kind"] for f in guard.machine_flags(guard.summarize(rows, ["code"]), CASES["machine"], None, 0, 1, **{"vram_before": 400, "cap_w": 257.0, **k})]
+        self.assertEqual(flags([650, 660, 655]), [])
+        self.assertEqual(flags([650, 3000, 655]), [])                 # one sample in which the engine was just allocating
+        self.assertEqual(flags([650, 1200, 1200]), ["foreign-gpu"])   # a program that started in the middle
+        self.assertEqual(flags([2000, 2000, 2000]), ["foreign-gpu"])  # one that started while the engine loaded
+        self.assertEqual(flags([650, 650], busy=30.0), ["foreign-gpu"])
+        self.assertEqual(flags([650, 650], cap=200.0), ["gpu-power-limit"])
+        self.assertEqual(flags([None, None], busy=None, cap=None, cap_w=None), [])
+
     def test_nothing_readable(self):
         with tempfile.TemporaryDirectory() as d:
             m = guard.Machine(d, d)
             self.assertIsNone(m.max_mhz)
-            self.assertEqual((m.cpu_times(), m.clocks(), m.gpu_now()["vram_mib"], m.tree([1])), ({}, {}, None, (0, 0)))
+            self.assertEqual((m.cpu_times(), m.clocks(), m.gpu_now()["vram_mib"], m.tree([1])[:2]), ({}, {}, None, (0, 0)))
+            self.assertEqual((m.gpu_clients({1}), m.gpu_perf_level()), ((None, {}), None))
 
 
 class Config(unittest.TestCase):
@@ -434,6 +677,24 @@ class Config(unittest.TestCase):
         self.assertEqual((new["port"], new["log"], cfg["port"]), (99, "x.log", 1))
         with self.assertRaises(guard.Stop):
             guard.edit_config({"exe": "/no/such/engine"}, None, [], [], Path("x.log"), 99)
+
+    def test_the_source_tree_of_an_engine(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d).resolve()
+            for name in ("port", "other"):
+                (root / name / "terminal/serve").mkdir(parents=True)
+                (root / name / "terminal/serve/server.py").touch()
+            for exe in ("build/strata", "port/engine/build/strata", "bin/strata"):
+                (root / exe).parent.mkdir(parents=True, exist_ok=True)
+                (root / exe).touch()
+            (root / "build/CMakeCache.txt").write_text(f"CMAKE_PROJECT_NAME:STATIC=strata\nCMAKE_HOME_DIRECTORY:INTERNAL={root.as_posix()}/port/engine\n")
+            for exe in ("build/strata", "port/engine/build/strata"):
+                self.assertEqual(guard.tree_under_test(str(root / exe), None), root / "port")
+                with self.assertRaisesRegex(guard.Stop, "was built from"):
+                    guard.tree_under_test(str(root / exe), str(root / "other"))
+            with self.assertRaisesRegex(guard.Stop, "give it with --tree"):
+                guard.tree_under_test(str(root / "bin/strata"), None)
+            self.assertEqual(guard.tree_under_test(str(root / "bin/strata"), str(root / "other")), root / "other")
 
     def test_the_shell_does_not_change_the_engine(self):
         with mock.patch.dict("os.environ", {"STRATA_LEFTOVER": "1"}):
@@ -494,9 +755,11 @@ class RunCommand(unittest.TestCase):
         cases["machine"].update({"foreign_cores": 1e9, "swap_mib": 1e9, "low_clock_pct": 0})      # the machine that runs the tests is not quiet
         cases["noise"]["min_band_abs"].update({"ttft_s": 5, "ram_mib": 1e6})                        # and the fake server has no real first token
         core.dump_json(cls.dir / "cases.json", cases)
-        cls.patches = [mock.patch.object(guard, "TERMINAL", cls.dir / "terminal"), mock.patch.object(core, "BASELINES", cls.dir / "baselines"),
+        (cls.dir / "engine").mkdir()
+        (cls.dir / "engine" / "CMakeLists.txt").write_text("project(strata VERSION 9.8.7 LANGUAGES CXX)\n", encoding="utf-8")
+        cls.patches = [mock.patch.object(core, "BASELINES", cls.dir / "baselines"),
                        mock.patch.object(core.baseline_path, "__defaults__", (cls.dir / "baselines",)), mock.patch.object(guard, "not_quiet", lambda *a: [])]
-        bench = guard.bench()                                        # from the real terminal/tools, before TERMINAL is replaced
+        bench = guard.bench()
         import serve.telemetry                                       # noqa: F401
         quick = types.SimpleNamespace(time=time.time, perf_counter=time.perf_counter, sleep=lambda s: time.sleep(min(s, 0.1)))
         cls.patches.append(mock.patch.object(bench, "time", quick))
@@ -523,7 +786,7 @@ class RunCommand(unittest.TestCase):
         return code, out.getvalue()
 
     def run_guard(self, *args):
-        code, text = self.call("run", "--local", str(self.dir / "local.json"), "--skip-check", *args)
+        code, text = self.call("run", "--local", str(self.dir / "local.json"), "--skip-check", "--tree", str(self.dir), *args)
         path = next((x.split(": ", 1)[1] for x in text.splitlines() if x.startswith("result: ")), None)
         return code, text, path
 
@@ -533,6 +796,7 @@ class RunCommand(unittest.TestCase):
         self.assertIn("there is no baseline", text)
         doc = core.load_json(path)
         self.assertEqual((len(doc["starts"]), len(doc["starts"][0]["passes"]), doc["flags"]), (2, CASES["passes"], []))
+        self.assertEqual((doc["build"]["strata_version"], doc["build"]["commit"]), ("9.8.7", None))      # of the tree under test, not of this one
         resume = doc["starts"][0]["passes"][0]["cases"]["resume"]
         self.assertGreater(resume["reused_pct"], 50)
         self.assertIn("hipblaslt-qwen4-table", doc["starts"][0]["features"])
@@ -550,9 +814,13 @@ class RunCommand(unittest.TestCase):
         self.assertIn("prompt-4k prompt_tps: -20.0 %", text)
         self.assertIn("config: env STRATA_SPEED: not set -> 0.8", text)
 
-        code, text, _ = self.run_guard("--set", "STRATA_REPLY=x")
-        self.assertEqual(code, core.FAIL, text)
-        self.assertIn("the greedy reply changed", text)
+        code, text, other = self.run_guard("--set", "STRATA_REPLY=x")
+        self.assertEqual(code, core.NO_VERDICT, text)                  # the baseline has two starts
+        self.assertIn("the greedy reply differs", text)
+        code, text = self.call("baseline", other, "--why", "port")
+        self.assertEqual(code, core.NO_VERDICT, text)
+        self.assertIn("--accept-loss", text)
+        self.assertEqual(self.run_guard("--set", "STRATA_REPLY=x", "--accept-flag", "replies")[0], core.PASS)
 
         code, text, _ = self.run_guard("--set", "STRATA_CACHE=0")
         self.assertEqual(code, core.FAIL, text)
@@ -563,13 +831,20 @@ class RunCommand(unittest.TestCase):
         self.assertIn("verify-ecap: the config turns it on and the engine log does not confirm it", text)
 
     def test_engine_that_does_not_start(self):
-        (self.dir / "terminal" / "serve" / "server.py").rename(self.dir / "terminal" / "serve" / "away.py")
+        server = self.dir / "terminal" / "serve" / "server.py"
+        text = server.read_text(encoding="utf-8")
+        server.write_text("raise SystemExit(1)\n", encoding="utf-8")
         try:
-            code, text, _ = self.run_guard("--starts", "1", "--ready-timeout", "20")
+            code, out, _ = self.run_guard("--starts", "1", "--ready-timeout", "20")
         finally:
-            (self.dir / "terminal" / "serve" / "away.py").rename(self.dir / "terminal" / "serve" / "server.py")
-        self.assertEqual(code, core.FAIL, text)
-        self.assertIn("did not get ready", text)
+            server.write_text(text, encoding="utf-8")
+        self.assertEqual(code, core.FAIL, out)
+        self.assertIn("did not get ready", out)
+
+    def test_the_check_looks_at_the_tree_of_the_engine(self):
+        with mock.patch.object(guard, "cmd_check", return_value=core.FAIL) as check:
+            code, text = self.call("run", "--local", str(self.dir / "local.json"), "--tree", str(self.dir))
+        self.assertEqual((code, check.call_args.args[0].tree), (core.FAIL, self.dir.resolve()), text)
 
     def test_dry_run_starts_nothing(self):
         with mock.patch.object(guard, "start", side_effect=AssertionError):

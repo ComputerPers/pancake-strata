@@ -35,18 +35,22 @@
    "metrics": ["ttft_s", "reused_pct"]}
  ],
  "noise": {
-  "about": "prior_sd: the spread between engine starts (percent, reused_pct in points) that is assumed before a baseline has enough starts, worth prior_df starts. From four starts of Qwen4-35B UD-IQ4_XS on an RX 7900 XT, 2026-12-27: 4K prompt 0.7 %, 16K 0.1 %, 32K 0.1 %, long decode 0.1 %. min_band: the smallest loss that stops a port, in percent (min_band_abs: in the metric's own unit). weak_band: a limit wider than this is reported as weak.",
+  "about": "prior_sd: the spread between engine starts (percent, reused_pct in points) that is assumed before a baseline has enough starts, worth prior_df starts. From four starts of Qwen4-35B UD-IQ4_XS on an RX 7900 XT, 2026-12-27: 4K prompt 0.7 %, 16K 0.1 %, 32K 0.1 %, long decode 0.1 %. min_band: the smallest loss that stops a port, in percent (min_band_abs: in the metric's own unit). weak_band: a limit wider than this is reported as weak. day_sd: how much further a day may move a value than one start moves it. It is assumed, not measured: nothing was measured on several days yet.",
   "prior_df": 4,
   "prior_sd": {"decode_tps": 1.0, "prompt_tps": 0.6, "ttft_s": 1.5, "reused_pct": 0.5, "vram_mib": 0.5, "ram_mib": 0.7},
   "min_band": {"decode_tps": 2.0, "prompt_tps": 1.0, "ttft_s": 3.0, "reused_pct": 1.0, "vram_mib": 0.5, "ram_mib": 1.0},
   "min_band_abs": {"ttft_s": 0.01, "vram_mib": 64, "ram_mib": 256},
+  "day_sd": {"decode_tps": 1.0, "prompt_tps": 1.0, "ttft_s": 2.0, "reused_pct": 0.0, "vram_mib": 0.0, "ram_mib": 0.5},
   "weak_band": 8.0
  },
  "machine": {
-  "about": "What a quiet machine is. low_clock_pct: median clock of the busy cores in percent of the CPU's maximum. foreign_cores: CPU used by other programs. gpu_before_mib, cpu_before_pct: before the engine starts. swap_mib: swapped during the measured passes. cached_tokens: reused tokens in a case that must be cold.",
+  "about": "What a quiet machine is. low_clock_pct: median clock of the busy cores in percent of the CPU's maximum. foreign_cores: CPU used by other programs. foreign_vram_mib: how much the VRAM of other programs may grow during the measured passes; foreign_vram_start_mib: how much more it may be than all VRAM in use before the start (the driver books some of the engine's own memory there); foreign_gpu_pct: how long other programs may keep the GPU busy. gpu_before_mib, cpu_before_pct: before the engine starts. swap_mib: swapped during the measured passes. cached_tokens: reused tokens in a case that must be cold.",
   "low_clock_pct": 50,
   "busy_core_pct": 80,
   "foreign_cores": 1.5,
+  "foreign_vram_mib": 256,
+  "foreign_vram_start_mib": 1024,
+  "foreign_gpu_pct": 5,
   "gpu_before_mib": 1500,
   "gpu_before_pct": 10,
   "cpu_before_pct": 10,

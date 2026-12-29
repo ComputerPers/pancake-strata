@@ -5,6 +5,7 @@ Only the standard library is used.
 """
 from __future__ import annotations
 
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 GUARD = ROOT / "bench" / "guard"
 CASES = GUARD / "cases.json"
 LEDGER = GUARD / "ledger.json"
+FEATURE_IDS = GUARD / "feature-ids.txt"
 BASELINES = GUARD / "baselines"
 
 SCHEMA = 1
@@ -35,6 +37,13 @@ METRICS = {
 }
 RUN_METRICS = ("vram_mib", "ram_mib")            # one value per engine start, not per case
 
+# facts of the machine that change the numbers and that a port does not touch; the key is also the kind that --accept-flag takes
+ENVIRONMENT = {"gpu_driver": "GPU driver", "rocm": "ROCm", "cuda": "CUDA", "os": "OS", "governor": "CPU governor", "ram_gib": "RAM in GiB",
+               "gpu_power_limit_w": "GPU power limit in W", "gpu_perf_level": "GPU performance level", "vram_source": "VRAM reading"}
+
+SAME_SESSION_H = 12                              # starts within this many hours of each other count as measured on the same day
+REPLY_STARTS, REPLY_CELLS = 3, 2                 # a changed reply fails a port from this many baseline starts and changed replies on
+
 # Student's t, one-sided 99 %, by degrees of freedom (30 and more: the last entry)
 T99 = (31.821, 6.965, 4.541, 3.747, 3.365, 3.143, 2.998, 2.896, 2.821, 2.764, 2.718, 2.681, 2.650, 2.624, 2.602, 2.583, 2.567, 2.552, 2.539,
        2.528, 2.518, 2.508, 2.500, 2.492, 2.485, 2.479, 2.473, 2.467, 2.462, 2.457)
@@ -48,6 +57,11 @@ def load_json(path) -> dict:
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
+def file_sha(path: Path) -> str:
+    """SHA-256 of a text file with LF line ends, so a Windows checkout gives the same one."""
+    return hashlib.sha256(Path(path).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+
+
 def dump_json(path, doc) -> None:
     Path(path).write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 
@@ -58,7 +72,7 @@ def case_set_id(cases: dict, root: Path = ROOT) -> str:
     only comparable with one of the same id."""
     h = hashlib.sha256(json.dumps([cases["passes"], cases["corpus"], cases["cases"]], sort_keys=True).encode())
     for name in sorted({p["file"] for c in cases["cases"] for p in _parts(c) if isinstance(p, dict)}):
-        h.update((root / cases["corpus"] / name).read_bytes())
+        h.update((root / cases["corpus"] / name).read_bytes().replace(b"\r\n", b"\n"))      # as prompt_text reads it
     return h.hexdigest()[:16]
 
 
@@ -125,13 +139,16 @@ def noise_band(base: list[float], n_cand: int, metric: str, noise: dict) -> dict
     sd = math.sqrt((df0 * sd0 ** 2 + (len(base) - 1) * (measured or 0.0) ** 2) / df)
     band = t99(df) * sd * math.sqrt(1 / len(base) + 1 / n_cand)
     floor = max(noise["min_band"].get(metric, 0.0), noise.get("min_band_abs", {}).get(metric, 0.0) * scale)
-    return {"mean": mean, "n": len(base), "sd_measured": measured, "sd": sd, "band": max(band, floor), "points": points}
+    band = max(band, floor)
+    day = 2.33 * math.sqrt(2) * noise.get("day_sd", {}).get(metric, 0.0)
+    return {"mean": mean, "n": len(base), "sd_measured": measured, "sd": sd, "band": band, "day_band": math.hypot(band, day), "points": points}
 
 
-def judge(base: list[float], cand: list[float], metric: str, noise: dict) -> dict | None:
+def judge(base: list[float], cand: list[float], metric: str, noise: dict, *, other_day: bool = False) -> dict | None:
     """-> {status, change, band, ...}; `change` is positive when the candidate is better.
     REGRESSION: worse than the band and every candidate start worse than every baseline start. NOISY: the mean is beyond the band but the
-    starts overlap, so the run does not decide. BETTER: the same rule as REGRESSION on the good side."""
+    starts overlap, so the run does not decide. DAY: beyond the band, but another day (a warmer room, a fuller memory) can do that too: only
+    given with `other_day`, when the two sides were not measured together. BETTER: the same rule as REGRESSION on the good side."""
     b = noise_band(base, len(cand), metric, noise)
     if b is None or not cand:
         return None
@@ -143,10 +160,10 @@ def judge(base: list[float], cand: list[float], metric: str, noise: dict) -> dic
     better = min(cand) > max(base) if up else max(cand) < min(base)
     status = "ok"
     if change < -b["band"]:
-        status = "REGRESSION" if worse else "NOISY"
+        status = "NOISY" if not worse else "DAY" if other_day and change >= -b["day_band"] else "REGRESSION"
     elif change > b["band"] and better:
         status = "BETTER"
-    return {"status": status, "change": change, "band": b["band"], "base": b["mean"], "cand": c, "n_base": b["n"], "n_cand": len(cand),
+    return {"status": status, "change": change, "band": b["band"], "day_band": b["day_band"], "base": b["mean"], "cand": c, "n_base": b["n"], "n_cand": len(cand),
             "weak": b["band"] > noise["weak_band"]}
 
 
@@ -161,11 +178,18 @@ def _cells(doc: dict, field: str) -> dict:
 
 
 def output_check(base: dict, cand: dict) -> dict:
-    """Greedy replies by hash, per case and pass. A cell counts only where the baseline's own starts agree (some models round
-    differently from start to start, so their replies differ with the same binary).
-    changed: no candidate start gives the baseline's reply. unsteady: only some do. unstable: the baseline does not agree with itself."""
+    """Greedy replies by hash, per case and pass.
+    same, changed (no candidate start gives the baseline's reply), unsteady (only some do); unstable: the baseline does not agree with itself.
+    verdict: "", "fail" or "undecided", with the reason in `why`.
+
+    Some models round differently from start to start, so the same binary gives other replies. A cell where two to four baseline starts agree
+    is no proof that it always gives that reply. So one cell never decides: the baseline as a whole says whether this model repeats itself.
+    It does (every cell the same in every start): a changed reply counts. It fails when there is enough to exclude chance: REPLY_STARTS
+    baseline starts, REPLY_CELLS changed replies, and candidate starts that all agree with each other. Less than that is undecided.
+    It does not: single cells say nothing. Undecided when every candidate start is further from every baseline start than any two baseline
+    starts are from each other. With n and m starts of the same engine that happens in at most 1 of C(n+m, m) comparisons."""
     b, c = _cells(base, "hash"), _cells(cand, "hash")
-    out = {"same": [], "changed": [], "unsteady": [], "unstable": []}
+    out = {"same": [], "changed": [], "unsteady": [], "unstable": [], "verdict": "", "why": ""}
     for cell in sorted(b):
         want, got = b[cell], c.get(cell) or []
         if len(want) < 2 or None in want or len(set(want)) > 1 or not got:
@@ -176,6 +200,26 @@ def output_check(base: dict, cand: dict) -> dict:
             out["unsteady"].append(cell)
         else:
             out["changed"].append(cell)
+    names = ", ".join(f"{case} pass {n}" for case, n in out["changed"] + out["unsteady"])
+    if len(base["starts"]) < 2:
+        return out
+    if not out["unstable"]:
+        agree = all(len(set(got)) == 1 for got in c.values())
+        if len(out["changed"]) >= REPLY_CELLS and agree and len(base["starts"]) >= REPLY_STARTS:
+            out.update(verdict="fail", why=f"the greedy reply changed: {names}")
+        elif names:
+            out.update(verdict="undecided", why=f"the greedy reply differs from the baseline: {names}. It never did between the {len(base['starts'])} starts of the baseline, "
+                                                "but this is too little to exclude chance: run more starts, or add starts to the baseline")
+        return out
+    sides = [[{cell: r[i] for cell, r in cells.items() if i < len(r)} for i in range(len(doc["starts"]))] for cells, doc in ((b, base), (c, cand))]
+
+    def alike(x: dict, y: dict) -> float:
+        return sum(x[k] == y.get(k) for k in x) / len(x)
+    inside = min(alike(x, y) for i, x in enumerate(sides[0]) for y in sides[0][i + 1:])
+    across = max(alike(x, y) for x in sides[0] for y in sides[1])
+    if across < inside:
+        out.update(verdict="undecided", why=f"at most {across:.0%} of the greedy replies match a start of the baseline, whose own starts match each other in at least {inside:.0%}: "
+                                            "run more starts; if it stays so, the port changed the replies and quality has to be looked at")
     return out
 
 
@@ -183,9 +227,9 @@ def prompt_check(base: dict, cand: dict, cases: dict) -> list[str]:
     """The same text must become the same number of tokens. Conversation cases carry the model's own reply and are left out."""
     fixed = {c["id"] for c in cases["cases"] if not c.get("turns")}
     b, c = _cells(base, "prompt_tokens"), _cells(cand, "prompt_tokens")
-    return [f"{case} pass {n}: {want[0]} prompt tokens in the baseline, {got[0]} now (tokenizer or chat template changed)"
-            for (case, n), want in sorted(b.items()) if case in fixed
-            for got in [c.get((case, n)) or want] if None not in (want[0], got[0]) and want[0] != got[0]]
+    return [f"{case} pass {n}: {want[0]} prompt tokens in the baseline, {other[0]} now (tokenizer or chat template changed)"
+            for (case, n), want in sorted(b.items()) if case in fixed and want[0] is not None
+            for other in [[g for g in c.get((case, n)) or [] if g not in (None, want[0])]] if other]
 
 
 # ------------------------------------------------------------------------------------------------ comparison of two documents
@@ -199,6 +243,8 @@ def merge(docs: list[dict]) -> dict:
         if d["build"].get("exe_sha256") != first["build"].get("exe_sha256") or d.get("config") != first.get("config") \
                 or hardware_key(d) != hardware_key(first):
             raise ValueError("cannot pool results of different binaries, configs or machines")
+        if environment_changes(first, d):
+            raise ValueError("cannot pool results of a machine that changed in between: " + "; ".join(environment_changes(first, d).values()))
         first["starts"] += d["starts"]
         first["flags"] = first.get("flags", []) + d.get("flags", [])
     return first
@@ -207,6 +253,25 @@ def merge(docs: list[dict]) -> dict:
 def hardware_key(doc: dict) -> str:
     m = doc["machine"]
     return f"{' + '.join(m.get('gpu') or ['no GPU'])} / {m.get('cpu') or 'CPU not read'}"
+
+
+def environment_changes(base: dict, cand: dict) -> dict:
+    """{kind: text} for everything in ENVIRONMENT that is not the same. RAM may differ by 2 %: the kernel does not always keep the same share."""
+    out, bm, cm = {}, base["machine"], cand["machine"]
+    for k, name in ENVIRONMENT.items():
+        b, c = bm.get(k), cm.get(k)
+        if b != c and not (k == "ram_gib" and b and c and abs(b - c) <= 0.02 * b):
+            out[k] = f"{name}: {b if b is not None else 'not read'} -> {c if c is not None else 'not read'}"
+    return out
+
+
+def other_day(base: dict, cand: dict) -> bool:
+    """False when every candidate start ran within SAME_SESSION_H of a start of the baseline side."""
+    try:
+        b, c = ([datetime.datetime.fromisoformat(s["at"]) for s in d["starts"]] for d in (base, cand))
+        return not all(min(abs((x - y).total_seconds()) for y in b) <= SAME_SESSION_H * 3600 for x in c)
+    except (KeyError, TypeError, ValueError):
+        return True
 
 
 def config_changes(base: dict, cand: dict) -> list[str]:
@@ -283,48 +348,61 @@ def compare(base: dict, cand: dict, cases: dict, *, accept: tuple = ()) -> dict:
     if refuse:
         return {"code": NO_VERDICT, "verdict": "NOT COMPARABLE", "rows": [], "fail": [], "undecided": refuse, "notes": [], "output": None}
 
+    changed = {k: t for k, t in environment_changes(base, cand).items() if k not in accept}
     out = output_check(base, cand)
-    for state, sink, text in (("changed", fail, "the greedy reply changed"), ("unsteady", undecided, "the greedy reply differs in some starts")):
-        if out[state]:
-            sink.append(f"{text}: " + ", ".join(f"{c} pass {n}" for c, n in out[state]))
+    if out["verdict"] and "replies" in accept:
+        notes.append("accepted by --accept-flag: replies: " + out["why"])
+    elif out["verdict"]:                         # another driver or ROCm compiles other kernels: then a changed reply is not the port's yet
+        (fail if out["verdict"] == "fail" and not changed else undecided).append(out["why"])
     fail += prompt_check(base, cand, cases)
     fail += ["feature lost: " + x for x in feature_losses(base, cand)]
     fail += ["feature lost: " + x for s in cand["starts"] for x in s.get("lost") or []]
 
-    slower = []
+    slower, day = [], other_day(base, cand)
     for case, metric in gated_metrics(cases):
         b, c = start_values(base, case, metric), start_values(cand, case, metric)
-        r = judge(b, c, metric, noise)
+        if not b and not c and metric in RUN_METRICS:
+            notes.append(f"{case} {metric}: not read on this machine, so it is not checked")
+            continue
+        for name, v, d in (("baseline", b, base), ("candidate", c, cand)):
+            if len(v) < len(d["starts"]):
+                undecided.append(f"{case} {metric}: no value in {len(d['starts']) - len(v)} of {len(d['starts'])} starts of the {name}")
+        r = judge(b, c, metric, noise, other_day=day)
         if r is None:
-            if b:
-                undecided.append(f"{case} {metric}: the candidate has no value")
             continue
         rows.append({"case": case, "metric": metric, **r})
+        text = f"{case} {metric}: {_change(r, metric)}"
         if r["status"] == "REGRESSION":
-            slower.append(f"{case} {metric}: {_change(r, metric)}, limit {r['band']:.1f}")
+            slower.append(f"{text}, limit {r['day_band' if day else 'band']:.1f}{_clock(base, cand, case)}")
+        elif r["status"] == "DAY":
+            undecided.append(f"{text} is beyond the limit of {r['band']:.1f}, but up to {r['day_band']:.1f} another day can do it too{_clock(base, cand, case)}. "
+                             "Run the baseline's engine again today and compare with that: compare RESULT --against ITS_RESULT")
         elif r["status"] == "NOISY":
-            undecided.append(f"{case} {metric}: {_change(r, metric)} is beyond the limit but its starts overlap the baseline's: run more starts")
-    if len(cand["starts"]) < cases["min_starts"]:
-        undecided.append(f"{len(cand['starts'])} engine start(s); a verdict needs {cases['min_starts']}")
-    flags = [f for f in cand.get("flags") or [] if f["kind"] not in accept]
-    accepted = [f for f in cand.get("flags") or [] if f["kind"] in accept]
+            undecided.append(f"{text} is beyond the limit but its starts overlap the baseline's: run more starts")
+    for name, d in (("baseline", base), ("candidate", cand)):
+        if len(d["starts"]) < cases["min_starts"]:
+            undecided.append(f"{len(d['starts'])} engine start(s) in the {name}; a verdict needs {cases['min_starts']}")
+    if base.get("kind") == "result":             # --against a plain result: a baseline was looked at when it was recorded
+        undecided += [f"the run to compare with was disturbed: {f['kind']}: {f['detail']}" for f in base.get("flags") or [] if f["kind"] not in accept]
+    drift = [t for _, t in _drift(base, cand, cases)]
+    flags = [f"{f['kind']}: {f['detail']}" for f in cand.get("flags") or [] if f["kind"] not in accept]
+    flags += [f"{k}: the machine is not the one of the baseline any more, {t}. Run the baseline's engine on it and record that first" for k, t in changed.items()]
     if flags:                                   # the machine was not in order: a loss is not the port's fault yet, and a pass is not proven
-        undecided += [f"{f['kind']}: {f['detail']}" for f in flags]
-        undecided += ["not counted, the machine was not in order: " + x for x in slower]
+        undecided += flags + ["not counted, the machine was not in order: " + x for x in slower + drift]
     else:
         fail += ["slower or larger: " + x for x in slower]
-    notes += [f"accepted by --accept-flag: {f['kind']}: {f['detail']}" for f in accepted]
+        undecided += drift
+    notes += [f"accepted by --accept-flag: {f['kind']}: {f['detail']}" for f in cand.get("flags") or [] if f["kind"] in accept]
+    notes += [f"accepted by --accept-flag: {k}: {t}" for k, t in environment_changes(base, cand).items() if k in accept]
     notes += ["config: " + x for x in config_changes(base, cand)]
-    for k in ("gpu_driver", "rocm", "os", "governor", "ram_gib"):
-        if base["machine"].get(k) != cand["machine"].get(k):
-            notes.append(f"{k}: {base['machine'].get(k)} -> {cand['machine'].get(k)}")
-    notes += _drift(base, cand, cases)
     better = [f"{r['case']} {r['metric']}" for r in rows if r["status"] == "BETTER"]
     if better:
         notes.append("faster than the baseline: " + ", ".join(better) + ". Record a new baseline, or the next port may lose it unseen")
     weak = [f"{r['case']} {r['metric']} ({r['band']:.0f})" for r in rows if r["weak"]]
     if weak:
         notes.append("these limits are wide, a smaller loss is not seen here; more baseline starts narrow them: " + ", ".join(weak))
+    if out["unstable"] and (out["changed"] or out["unsteady"]) and not out["verdict"]:
+        notes.append(f"replies: {len(out['changed'])} changed and {len(out['unsteady'])} unsteady, which is no more than this model does between two starts of the baseline")
     if not out["same"] and not out["changed"] and not out["unsteady"]:
         notes.append("no reply could be checked: the baseline's own starts disagree, or it has one start")
     code = FAIL if fail else NO_VERDICT if undecided else PASS
@@ -336,13 +414,24 @@ def _change(r: dict, metric: str) -> str:
     return f"{r['change']:+.1f} points" if METRICS[metric][1] == "points" else f"{r['change']:+.1f} %"
 
 
-def _drift(base: dict, cand: dict, cases: dict) -> list[str]:
-    """Against the best value any earlier baseline had: several small losses, each inside its limit, would otherwise pass one by one."""
-    out = []
+def _clock(base: dict, cand: dict, case: str) -> str:
+    """The GPU clock of both sides, for the reader: a card that ran slower is a reason to look at the machine. It is no reason to drop a loss,
+    because a port can lower the clock itself."""
+    b, c = ([v for s in d["starts"] if (v := (((s.get("monitor") or {}).get("per_case") or {}).get(case) or {}).get("gpu_mhz"))] for d in (base, cand))
+    return f" (GPU clock {statistics.fmean(b):.0f} -> {statistics.fmean(c):.0f} MHz)" if b and c else ""
+
+
+def _drift(base: dict, cand: dict, cases: dict) -> list[tuple[str, str]]:
+    """Against the best value any earlier baseline had: several small losses, each inside its limit, would otherwise pass one by one.
+    Only baselines of the same cases and environment count, and only those since the last loss of that metric that was accepted. -> [(key, text)]"""
+    out, history = [], base.get("history") or []
+    accepted = [set(h.get("accepted") or []) for h in history] + [set((base.get("accepted") or {}).get("metrics") or [])]
     for case, metric in gated_metrics(cases):
         key = f"{case} {metric}"
         up, unit = METRICS[metric]
-        old = [(h["means"][key], h) for h in base.get("history") or [] if key in h.get("means", {}) and h.get("case_set") == base.get("case_set")]
+        since = max((i for i, keys in enumerate(accepted) if key in keys), default=0)
+        old = [(h["means"][key], h) for h in history[since:] if key in h.get("means", {}) and h.get("case_set") == base.get("case_set")
+               and not environment_changes({"machine": h.get("environment") or {}}, base)]
         now, b = start_values(cand, case, metric), start_values(base, case, metric)
         band = noise_band(b, len(now), metric, cases["noise"])
         if not old or not now or not band:
@@ -350,8 +439,9 @@ def _drift(base: dict, cand: dict, cases: dict) -> list[str]:
         best, h = (max if up else min)(old, key=lambda x: x[0])
         c = statistics.fmean(now)
         change = (c - best if band["points"] else (c / best - 1) * 100) * (1 if up else -1)
-        if change < -band["band"]:
-            out.append(f"{key} is {change:+.1f}{'' if band['points'] else ' %'} against the best earlier baseline ({h.get('date')}, {h.get('commit')}): {h.get('why')}")
+        if change < -band["day_band"]:                                # the old baselines are from other days
+            out.append((key, f"{key} is {change:+.1f}{'' if band['points'] else ' %'} against the best earlier baseline ({h.get('date')}, {h.get('commit')}: {h.get('why')}): "
+                             "small losses have added up over several baselines"))
     return out
 
 
@@ -363,7 +453,7 @@ def render(res: dict) -> str:
             unit = "pt" if METRICS[r["metric"]][1] == "points" else "% "
             L.append(f"{r['case']:14s} {r['metric']:11s} {r['base']:11.2f} {r['cand']:11.2f} {r['change']:+7.1f}{unit} {r['band']:6.1f}{unit}  "
                      f"{'' if r['status'] == 'ok' else r['status']}".rstrip())
-        L.append("change: + is better. limit: a loss up to this size is inside the measured noise.")
+        L.append("change: + is better. limit: a loss up to this size is inside the measured noise. DAY: a loss that another day can cause too.")
     if res["output"]:
         o = res["output"]
         L.append(f"greedy replies: {len(o['same'])} same, {len(o['changed'])} changed, {len(o['unsteady'])} unsteady, "
@@ -406,9 +496,12 @@ def noise_table(doc: dict, cases: dict) -> dict:
     return out
 
 
-def make_baseline(result: dict, cases: dict, why: str, old: dict | None = None, *, add: bool = False, accept: tuple = ()) -> dict:
+def make_baseline(result: dict, cases: dict, why: str, old: dict | None = None, *, add: bool = False, accept: tuple = (), accept_loss: bool = False) -> dict:
     """A baseline from a result. `add` puts the starts into the old one (the same binary: the noise is known better). Otherwise the old one is
-    replaced and its means, commit and reason go to `history`, so a slow decline over several baselines stays visible."""
+    replaced and its means, commit and reason go to `history`, so a slow decline over several baselines stays visible.
+    A result that does not pass against the old baseline is refused, or a loss would become the new normal. `accept_loss` takes it all the
+    same and writes what was accepted into the file. The old engine itself, measured again after a change of the machine or the cases, needs no
+    acceptance: that is how the comparison goes on."""
     if not why.strip():
         raise ValueError("say why the baseline changes (--why)")
     if result.get("case_set") != case_set_id(cases):
@@ -422,15 +515,29 @@ def make_baseline(result: dict, cases: dict, why: str, old: dict | None = None, 
     doc = merge([old, result]) if add and old else json.loads(json.dumps(result))
     if len(doc["starts"]) < cases["min_starts"]:
         raise ValueError(f"a baseline needs {cases['min_starts']} engine starts, this has {len(doc['starts'])}")
-    missing = [f"{c} {m}" for c, m in gated_metrics(cases) if m not in RUN_METRICS and len(start_values(doc, c, m)) < len(doc["starts"])]
+    missing = [f"{c} {m}" for c, m in gated_metrics(cases) for v in [start_values(doc, c, m)] if len(v) < len(doc["starts"]) and (v or m not in RUN_METRICS)]
     if missing:
         raise ValueError("no value in every start for: " + ", ".join(missing))
-    history = list((old or {}).get("history") or [])
+    history, accepted = list((old or {}).get("history") or []), (old or {}).get("accepted") if add else None
     if old and not add:
+        res = compare(old, result, cases, accept=accept)
+        moved = res["verdict"] == "NOT COMPARABLE" or any(k not in accept for k in environment_changes(old, result))
+        same_engine = bool(result["build"].get("exe_sha256")) and result["build"].get("exe_sha256") == old["build"].get("exe_sha256")
+        if res["code"] != PASS and not (moved and same_engine and not res["fail"]):
+            if not accept_loss:
+                raise ValueError("it does not pass against the present baseline: " + "; ".join(res["fail"] + res["undecided"]) + ". "
+                                 + ("Run the baseline's own engine on the changed setup and record that first" if moved else "Find the cause")
+                                 + ", or accept it with --accept-loss and say in --why who accepted it and why")
+            accepted = {"metrics": sorted({f"{r['case']} {r['metric']}" for r in res["rows"] if r["status"] in ("REGRESSION", "NOISY", "DAY")}
+                                          | {k for k, _ in (_drift(old, result, cases) if res["rows"] else [])}), "what": res["fail"] + res["undecided"]}
         history.append({"date": old["date"], "commit": old["build"].get("commit"), "engine_version": old["build"].get("engine_version"),
-                        "why": old.get("why"), "case_set": old.get("case_set"), "means": means(old, cases)})
+                        "why": old.get("why"), "case_set": old.get("case_set"), "environment": {k: old["machine"].get(k) for k in ENVIRONMENT},
+                        "accepted": (old.get("accepted") or {}).get("metrics") or [], "means": means(old, cases)})
     doc.update({"kind": "baseline", "why": why.strip() if not (add and old) else f"{old.get('why')} | {why.strip()}", "history": history,
                 "noise": noise_table(doc, cases)})
+    doc.pop("accepted", None)
+    if accepted:
+        doc["accepted"] = accepted
     return doc
 
 
@@ -448,6 +555,7 @@ def private_words(doc, words: list[str]) -> list[str]:
 STATUSES = ("carried", "missing", "dropped")
 KINDS = ("speed", "fix")
 ORIGINS = ("fork", "upstream")
+SERVER_SETTINGS = ("qwen4_mtp_spec",)            # settings of a profile that are neither an environment variable nor an engine argument
 
 
 def _tool(tree: Path):
@@ -467,8 +575,9 @@ def scan_tree(tree: Path = ROOT) -> dict:
             "register": register}
 
 
-def check_ledger(ledger: dict, cases: dict, tree: Path = ROOT, scan: dict | None = None) -> tuple[list[str], list[str]]:
-    """-> (problems, notes). Everything here is read from the source tree; no engine is started."""
+def check_ledger(ledger: dict, cases: dict, tree: Path = ROOT, scan: dict | None = None, ids: list[str] | None = None) -> tuple[list[str], list[str]]:
+    """-> (problems, notes). Everything here is read from the source tree; no engine is started. `ids`: feature_ids(), every entry the
+    ledger ever had."""
     scan = scan or scan_tree(tree)
     problems, notes = [], []
     case_ids = {c["id"] for c in cases["cases"]} | {"run"}
@@ -485,8 +594,8 @@ def check_ledger(ledger: dict, cases: dict, tree: Path = ROOT, scan: dict | None
         for field, allowed in (("status", STATUSES), ("kind", KINDS), ("origin", ORIGINS)):
             if f.get(field) and f[field] not in allowed:
                 say(f"{field} {f[field]!r} is not one of {', '.join(allowed)}")
-        if not any(f.get(k) for k in ("env", "args", "where", "files")):
-            say("nothing to check: give env, args, where or files")
+        if not any(f.get(k) for k in ("env", "args", "where", "files", "settings")):
+            say("nothing to check: give env, args, where, files or settings")
         here, gone = _evidence(f, tree, scan, ledger.get("backends") or [])
         status = f.get("status")
         if status == "carried":
@@ -515,17 +624,41 @@ def check_ledger(ledger: dict, cases: dict, tree: Path = ROOT, scan: dict | None
                 say(f"the tree has it again ({', '.join(here)}): change its status to carried")
             elif status == "missing":
                 notes.append(f"{fid}: known to be missing here: {f.get('reason')}")
+    for fid in sorted(set(ids or ()) - seen):
+        problems.append(f"{fid}: its entry was taken out of the ledger. Put it back; a feature that is given up stays as dropped")
+    for fid in sorted(seen - set(ids)) if ids is not None else ():
+        problems.append(f"{fid}: add it to {FEATURE_IDS.name}, which keeps an entry from getting lost in a merge")
     listed = {n for f in ledger["features"] for n in f.get("env") or {}} | set(ledger.get("not_speed") or {})
     listed_args = {a for f in ledger["features"] for a in f.get("args") or {}}
-    for rel, env, args in profiles(ledger, tree):
-        if env is None:
+    recorded: dict = {}
+    for f in ledger["features"]:
+        for rel, sections in (f.get("settings") or {}).items():
+            recorded.setdefault(rel, {}).update(sections)
+    for rel in ledger.get("profiles") or []:
+        now = profile_settings(tree / rel)
+        if now is None:
             problems.append(f"{rel}: the speed profile cannot be read")
             continue
-        for n in sorted(env - listed):
-            problems.append(f"{rel} sets {n}, which no ledger entry has")
-        for a in sorted(args - listed_args):
-            problems.append(f"{rel} passes {a}, which no ledger entry has")
+        names = {n for section in now.values() for n in section}
+        for n in sorted(names):
+            if n.startswith("--") and n not in listed_args:
+                problems.append(f"{rel} passes {n}, which no ledger entry has")
+            elif n.startswith("STRATA_") and n not in listed:
+                problems.append(f"{rel} sets {n}, which no ledger entry has")
+        if rel not in recorded:
+            problems.append(f"{rel}: no entry records its settings, so a switch that is taken out would not be noticed (perf_guard.py ledger --settings prints them)")
+            continue
+        new = [f"{n}={v} ({section})" for section, have in now.items() for n, v in have.items() if n not in recorded[rel].get(section, {})]
+        if new:
+            problems.append(f"{rel} has settings that its ledger entry does not record: {', '.join(new)}")
+    for rel in sorted(set(recorded) - set(ledger.get("profiles") or [])):
+        problems.append(f"{rel}: an entry records its settings, but it is not in `profiles` of the ledger")
     return problems, notes
+
+
+def feature_ids(path: Path = FEATURE_IDS) -> list[str]:
+    """Every id the ledger ever had, one a line. The file only grows, and git joins both sides of a merge (merge=union in .gitattributes)."""
+    return [x.strip() for x in _read(path).splitlines() if x.strip() and not x.startswith("#")]
 
 
 def _regex(text: str, say) -> None:
@@ -560,10 +693,19 @@ def _evidence(f: dict, tree: Path, scan: dict, backends: list[str]) -> tuple[lis
         p = tree / rel
         if not p.is_file():
             gone.append(f"{rel} is not there")
-        elif sha and hashlib.sha256(p.read_bytes()).hexdigest() != sha:
+        elif sha and file_sha(p) != sha:
             gone.append(f"{rel} is another file (sha256 differs)")
         else:
             here.append(rel)
+    for rel, sections in (f.get("settings") or {}).items():
+        now = profile_settings(tree / rel) or {}
+        for section, want in sections.items():
+            for name, value in want.items():
+                have = now.get(section, {}).get(name)
+                if have == value:
+                    here.append(name)
+                else:
+                    gone.append(f"{rel} ({section}) " + (f"does not set {name}={value} any more" if have is None else f"sets {name}={have}, the ledger records {value}"))
     return here, gone
 
 
@@ -574,33 +716,37 @@ def _read(path: Path) -> str:
         return ""
 
 
-def profiles(ledger: dict, tree: Path) -> list[tuple]:
-    """The switches of the shipped speed profiles: (file, env names, arguments), or (file, None, None) for one that cannot be read."""
-    out = []
-    for rel in ledger.get("profiles") or []:
-        try:
-            doc = load_json(tree / rel)
-        except (OSError, ValueError):
-            out.append((rel, None, None))
-            continue
-        env, args = set(), set()
+def profile_settings(path: Path) -> dict | None:
+    """What a shipped speed profile sets: {section: {name: value}}. A section is the place in the file ("base" for the top), a name an
+    environment variable, an engine argument or a server setting. A file that a profile hands over in a variable counts by its name. None: not readable."""
+    try:
+        doc = load_json(path)
+    except (OSError, ValueError):
+        return None
+    out: dict = {}
 
-        def walk(x):
-            if isinstance(x, dict):
-                for k, v in x.items():
-                    if k == "env" and isinstance(v, dict):
-                        env.update(v)
-                    elif k == "env" and isinstance(v, str):
-                        env.add(v)
-                    elif k == "args":
-                        args.update(v if isinstance(v, dict) else [a for a in v if isinstance(a, str) and a.startswith("--")])
-                    else:
-                        walk(v)
-            elif isinstance(x, list):
-                for v in x:
-                    walk(v)
-        walk(doc)
-        out.append((rel, env, args))
+    def walk(x, place):
+        if isinstance(x, list):
+            for i, v in enumerate(x):
+                walk(v, [*place, str(i)])
+        if not isinstance(x, dict):
+            return
+        own = {}
+        for k, v in x.items():
+            if k == "env" and isinstance(v, dict):
+                own.update(v)
+            elif k == "args":
+                own.update(v if isinstance(v, dict) else arg_map(v))
+            elif k == "files" and isinstance(v, list):
+                own.update({f["env"]: f.get("path") for f in v if isinstance(f, dict) and f.get("env")})
+            elif k in SERVER_SETTINGS:
+                own[k] = v
+        if own:
+            out["/".join(place) or "base"] = {n: re.split(r"[\\/]", str(v))[-1] for n, v in own.items()}
+        for k, v in x.items():
+            if k not in ("env", "args", "files"):
+                walk(v, [*place, k])
+    walk(doc, [])
     return out
 
 
