@@ -1530,7 +1530,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         {   // STRATA_VERIFY_DEFER_CPU_BELOW=<w>: the CPU rows of routing weight >= w stay on time (the pool computes them first); unset: 0.1;
             // w >= 1: every CPU row joins late, no split, no partial flag (the minimal form)
             bool given = false, okw = true;
-            const char* h = std::getenv("STRATA_VERIFY_DEFER_CPU_BELOW");
+            const char* h = std::getenv("STRATA_VERIFY_DEFER_CPU_BELOW");   // strtof
             const float below = strata::core::defer_below_parse(h, &given, &okw);
             if (defer_) {
                 if (given && !okw)

@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (968)
+## Switches you can turn on (971)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -748,6 +748,9 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_PLE_COPY_STREAM` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [README.md](bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md) |
 | `STRATA_POOL_CCD_LOCAL` | on / off | CPU | - |
 | `STRATA_POOL_CORES` | on / off | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md), [release-notes-0.2.2.md](release-notes-0.2.2.md) |
+| `STRATA_POOL_DEP_Q2` | on / off | CPU | [DETAILS.md](DETAILS.md) |
+| `STRATA_POOL_SMALL_N` | number | CPU | [DETAILS.md](DETAILS.md) |
+| `STRATA_POOL_SMALL_THREADS` | number | CPU | [DETAILS.md](DETAILS.md) |
 | `STRATA_POOL_SPIN_US` | number | CPU | [DETAILS.md](DETAILS.md) |
 | `STRATA_POOL_STATIC` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_PP890_LOG` | text | NVIDIA and AMD | - |
@@ -966,9 +969,9 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_VERIFY_ALL_SLOTS` | on / off | Intel Arc | [INTEL.md](INTEL.md) |
 | `STRATA_VERIFY_DEFER_CHECK` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_VERIFY_DEFER_CPU` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
-| `STRATA_VERIFY_DEFER_CPU_BELOW` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
-| `STRATA_VERIFY_DEFER_CPU_FOLD` | text | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
-| `STRATA_VERIFY_DEFER_CPU_TOP` | text | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
+| `STRATA_VERIFY_DEFER_CPU_BELOW` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
+| `STRATA_VERIFY_DEFER_CPU_FOLD` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
+| `STRATA_VERIFY_DEFER_CPU_TOP` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_VERIFY_EARLY_PLE_FLAG` | number | NVIDIA and AMD | [release-notes-0.2.2.md](release-notes-0.2.2.md) |
 | `STRATA_VERIFY_ECAP` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_VERIFY_ECAP_MIN_ROWS` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |

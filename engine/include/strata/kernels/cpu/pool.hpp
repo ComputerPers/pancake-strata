@@ -237,6 +237,10 @@ public:
     /// Whether the host thread also drains.  Reported at startup, because "the engine adapts to the machine it
     /// is on" is only true if the engine says which adaptation it took.
     bool host_works() const { return host_works_; }
+    /// STRATA_POOL_SMALL_N: the threads of a small layer call, the host counted when it computes; 0 when the switch is off.
+    int small_call_threads() const { return small_n_ > 0 ? small_threads_ : 0; }
+    /// STRATA_DIAG_POOL=1: the tasks of the native phases that worker i computed so far (0 without the diagnostic).
+    int64_t diag_worker_tasks(int i) const { return dg_w_[(size_t) i].tasks.load(std::memory_order_relaxed); }
 
     bool is_hybrid() const { return topo_.is_hybrid; }
     /// The CPUs worker i is pinned to, in worker order (STRATA_NUMA_SPLIT reorders them: interleave_packages).
@@ -474,6 +478,10 @@ private:
     };
     std::unique_ptr<DepExpert[]> dep_;   // kMaxSplitMulti
     bool dep_on_ = true;                 // STRATA_POOL_DEP, read once in the constructor
+    // STRATA_POOL_DEP_Q2=1 (opt-in, default off): the one batch for a layer whose down rows are Q2_0 too (its gate/up rows are not).
+    // Without it such a layer runs in two phases and the host alone quantizes every intermediate between them; with it the thread that
+    // finishes an expert's last gate/up task quantizes that expert (act_quant_any, the same call), side by side with the others.
+    bool dep_q2_ = false;
     int dep_nb_ = 0, dep_k_gu_ = 1, dep_k_dn_ = 1;   // the current batch: experts, gate/up tasks per expert, down tasks per expert
     void dep_task(int i);
     // Diagnostic (STRATA_DIAG_POOL=1, a measuring build only): where the time of run_split_multi_native goes.
@@ -505,6 +513,19 @@ private:
     std::vector<int> wccd_;
     int hccd_ = 0;
     int claim_ccd(uint32_t epoch, int q);
+    // STRATA_POOL_SMALL_N=<n> (opt-in, default off; pool_small.hpp): a native layer call of at most n experts is computed by the
+    // threads on the host's L3 only (or by STRATA_POOL_SMALL_THREADS threads, those first).  The other workers see that the epoch is
+    // a small batch's (`small_epoch_`, written before the epoch) and go on waiting: they never leave the park, so the host's waits are
+    // as before, and a small publish does not wake them when they sleep.  The epoch tag makes a late worker safe: one that does not
+    // find its own epoch there goes to the drain, where the claim decides, as for every batch.  Not under the NUMA split or with the
+    // static slices (every worker has its own rows there).
+    int small_n_ = 0;                  // 0 = off
+    int small_threads_ = 0;            // the threads of a small batch, the host counted when it works
+    std::vector<char> small_in_;       // per worker: computes small batches (empty = off)
+    bool small_batch_ = false;         // host only: the current call is a small one
+    int64_t dg_small_ = 0;             // STRATA_DIAG_POOL: the small calls
+    alignas(64) std::atomic<uint32_t> small_epoch_{0};      // the epoch of the current small batch, 0 = the batch is not small
+    alignas(64) std::atomic<uint32_t> small_sleepers_{0};   // as `sleepers_`, only the workers that compute small batches
     std::atomic<uint32_t>& parked_of(int id) { return numa_n_ > 0 ? nsync_[(size_t) wslice_[(size_t) id]].parked : parked_; }
     uint32_t parked_count() const;
     /// Fill the slices' descriptions for a mode-5/6 phase of `nb` experts of `per` rows; returns the total tasks.

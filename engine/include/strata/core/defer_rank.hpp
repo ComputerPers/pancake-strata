@@ -23,7 +23,7 @@ inline int defer_top_parse(const char* v) {
     return end != v && *end == '\0' && t > 0 && t < 64 ? (int) t : 0;
 }
 inline int defer_top() {
-    static const int top = defer_top_parse(std::getenv("STRATA_VERIFY_DEFER_CPU_TOP"));
+    static const int top = defer_top_parse(std::getenv("STRATA_VERIFY_DEFER_CPU_TOP"));   // strtol
     return top;
 }
 
@@ -51,7 +51,7 @@ inline int defer_fold_parse(const char* v) {
     return end != v && *end == '\0' && f > 0 && f < 1024 ? (int) f : 0;
 }
 inline int defer_fold_width() {
-    static const int fold = defer_fold_parse(std::getenv("STRATA_VERIFY_DEFER_CPU_FOLD"));
+    static const int fold = defer_fold_parse(std::getenv("STRATA_VERIFY_DEFER_CPU_FOLD"));   // strtol
     return fold;
 }
 inline bool defer_fold_light(int heavy_jobs, int light_jobs, int fold) {
