@@ -21,6 +21,14 @@ int main() {
         dflash2_causal_attention("noncausal", "q4_lite") ||
         dflash2_causal_attention("invalid", "flash_next") ||
         !dflash2_causal_attention("invalid", "q4_lite")) return 1;
+    // the pack's `cfg causal`: below an explicit mode, above the geometry; -1 (the key is absent) changes nothing
+    for (const char* mode : {"", "causal", "noncausal", "invalid"})
+        for (const char* geometry : {"flash_next", "q4_lite"})
+            if (dflash2_causal_attention(mode, geometry, -1) != dflash2_causal_attention(mode, geometry)) return 1;
+    if (!dflash2_causal_attention("", "flash_next", 1) || !dflash2_causal_attention("", "q4_lite", 1) ||
+        dflash2_causal_attention("", "flash_next", 0) || dflash2_causal_attention("", "q4_lite", 0) ||
+        !dflash2_causal_attention("invalid", "flash_next", 1) ||
+        dflash2_causal_attention("noncausal", "flash_next", 1) || !dflash2_causal_attention("causal", "q4_lite", 0)) return 1;
     for (int row = 0; row < 8; ++row) {
         for (int key = 0; key < 8; ++key) {
             if (!df2_block_key_visible(false, row, key) ||

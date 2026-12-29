@@ -67,6 +67,12 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - Built with parts of [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) (MIT). Ideas from
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
+- Drafters: DFlash2 for Flash-Next by [Inco AI](https://huggingface.co/incoai/Qwen3.8-Flash-Next-DFlash2) and for Qwen4-35B
+  by [RadixArk](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (both Apache-2.0). The opt-in `--draft dmtp` follows
+  the DMTP paper by Shen and Huang ([arXiv:2611.37561](https://arxiv.org/abs/2611.37561)), its SGLang version
+  [Sylvan820/sglang-dmtp](https://github.com/Sylvan820/sglang-dmtp) (Apache-2.0) and the checkpoint
+  [Piggy12/Qwen3.8-next-120b-dmtp](https://huggingface.co/Piggy12/Qwen3.8-next-120b-dmtp) (Apache-2.0). Strata ships none
+  of its weights.
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
 
 ## License

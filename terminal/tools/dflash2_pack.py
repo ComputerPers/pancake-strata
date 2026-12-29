@@ -8,7 +8,7 @@ Note (#10459): On Qwen4-35B-A3B, prefer `--q4_0` (BF16 selector codebooks, ~174 
 whenever VRAM allows (>= 16 GB discrete GPUs and unified memory): Q4_0 selector codebooks measurably cost ~4.2 pp
 draft acceptance and ~7% decode speed. Reserve `--q4_0-selector` for tight <= 12 GB VRAM budgets.
 
-Format (little endian): "DF2P", u32 version (1), u32 index_len, a text index (padded with spaces so the data starts on a 4096 multiple), then
+Format (little endian): "DF2P", u32 version (1; 2 = DMTP, below), u32 index_len, a text index (padded with spaces so the data starts on a 4096 multiple), then
 the tensors, each 256-byte aligned at its offset (from the end of the index).  Index lines: "cfg <key> <value>", "t <name> <dtype> <rows>
 <cols> <offset> <bytes>" (a matrix [out][in] is rows x cols; a vector or codebook row set is the leading dims folded into rows), "end".
 dtypes: "q8_0" (ggml Q8_0 blocks, 34 bytes per 32 values, rows of the weight matrix [out][in] one after the other: what the engine's
@@ -16,6 +16,12 @@ multi-column MMVQ reads), "f32" (norms, the two conv base kernels), "q4_0" (--q4
 src/kernels/cuda/dflash2.cu), "bf16" (the selector's two codebooks: only gathered rows are read; with --q4_0-selector they are "q4_0" rows in block order, not tiled).
 The matrices' quantization matches ggml's quantize_row_q8_0 (d = amax / 127, q = round(x / d), d stored as fp16); the research harness
 (tools/dflash2/q8test.py) measured no acceptance loss from it.
+
+DMTP (Piggy12/Qwen3.8-next-120b-dmtp, Apache-2.0): a DFlash2 drafter trained to start from the MTP's token.  Its config.json says so (`architectures`
+Qwen4DMTPT1DraftModel, or `mtp_t1_residual` in `dflash_config`), and the file is packed as version 2: the same tensors, `cfg dmtp 1`, `cfg tap output` and the
+conditioner's three, `mtp_prefix_conditioner.linear_fc.weight` [hidden x 2 hidden] and `.norm1.weight` / `.norm2.weight` [hidden].  The version keeps an
+engine that does not know the conditioner from running the file as a plain DFlash2 drafter.  `--convert-selector` takes version 1 only: pack a DMTP file with
+`--q4_0 --q4_0-selector` instead.  This follows the checkpoint's published config and tensor list; it has not been run on the checkpoint itself.
 """
 import sys
 if sys.platform == "win32":
@@ -109,12 +115,44 @@ def quant_q4_0(w):
     return out.tobytes()
 
 
+DMTP_ARCHITECTURE = "Qwen4DMTPT1DraftModel"
+DMTP_CONDITIONER = "mtp_prefix_conditioner."
+# What the engine's DMTP block computes (engine/include/strata/core/dflash2_dmtp.hpp), as the checkpoint's config words it.  A checkpoint that says something
+# else was trained for another block and is refused; a key it does not have is taken as agreeing.
+DMTP_CONTRACT = {
+    "block_size": 8, "known_prefix_tokens": 2, "mtp_t1_input_slot": 1, "mtp_t1_residual": True, "mtp_injection_mode": "t1_residual",
+    "mtp_prefix_concat_order": ["T1_embedding", "mtp_t1_hidden"], "mtp_fusion_norm_zero_centered_gamma": False, "mtp_drop_anchor": False,
+    "target_hidden_source": "layer_output_mean",
+}
+
+
+def is_dmtp(cfg):
+    """Does this config.json describe a DMTP drafter (a DFlash2 block that starts from the MTP's token)?"""
+    return DMTP_ARCHITECTURE in (cfg.get("architectures") or []) or bool((cfg.get("dflash_config") or {}).get("mtp_t1_residual"))
+
+
+def check_dmtp(cfg, f):
+    """Raises ValueError unless the config and the file's conditioner tensors are the ones the engine runs."""
+    dc, H = cfg["dflash_config"], cfg["hidden_size"]
+    for key, want in DMTP_CONTRACT.items():
+        got = dc.get(key, want)
+        if got != want or isinstance(got, bool) != isinstance(want, bool):
+            raise ValueError("DMTP: dflash_config.%s is %r, the engine's block needs %r" % (key, got, want))
+    want = {DMTP_CONDITIONER + "linear_fc.weight": [H, 2 * H], DMTP_CONDITIONER + "norm1.weight": [H], DMTP_CONDITIONER + "norm2.weight": [H]}
+    got = {name: list(info["shape"]) for name, info in f.header.items() if name.startswith(DMTP_CONDITIONER)}
+    if got != want:
+        raise ValueError("DMTP: the conditioner's tensors are %r, the engine reads %r" % (got, want))
+
+
 def pack(st_path, cfg_path, out_path, say=print, q4=False, q4_selector=False):
     """Write the engine's runtime file for the drafter in `st_path` (+ its config.json). Returns the number of bytes written."""
     with open(cfg_path, encoding="utf-8") as fh:
         cfg = json.load(fh)
     dc = cfg["dflash_config"]
     f = SafeTensors(st_path)
+    dmtp = is_dmtp(cfg)
+    if dmtp:
+        check_dmtp(cfg, f)
     tensors = []
     blobs = []
 
@@ -155,20 +193,35 @@ def pack(st_path, cfg_path, out_path, say=print, q4=False, q4_selector=False):
             continue
         a = raw_bf16(f, "candidate_selector." + n)
         add("candidate_selector." + n, "bf16", a.shape, a.tobytes())
+    if dmtp:
+        mat(DMTP_CONDITIONER + "linear_fc.weight")
+        vec(DMTP_CONDITIONER + "norm1.weight")
+        vec(DMTP_CONDITIONER + "norm2.weight")
+        left = sorted(set(f.header) - {t["name"] for t in tensors})
+        if left:   # a tensor this layout does not have: part of the drafter would be dropped without a word
+            raise ValueError("DMTP: the file holds tensors the pack has no place for: %s" % ", ".join(left))
 
-    if cfg.get("hidden_size") == 2048 and dc.get("target_layer_ids") == [19, 23, 27, 31, 35]:
+    if dmtp:
+        src_label = "DMTP (Qwen4DMTPT1DraftModel)"
+    elif cfg.get("hidden_size") == 2048 and dc.get("target_layer_ids") == [19, 23, 27, 31, 35]:
         src_label = "RadixArk/Qwen4-35B-A3B-Dflash2"
     else:
         src_label = "incoai/Qwen3.8-Flash-Next-DFlash2 a22a1744"
+    window = cfg["sliding_window"]
+    rope_theta = cfg.get("rope_theta") if dmtp and "rope_parameters" not in cfg else cfg["rope_parameters"]["rope_theta"]
+    if dmtp and "swa_window_size" in dc:
+        window = dc["swa_window_size"]   # the published DMTP config: sliding_window 2049, swa_window_size 2048; the latter is DFlash2's (and all the engine's ring holds)
     meta = {
         "hidden": cfg["hidden_size"], "layers": L, "heads": cfg["num_attention_heads"], "kv_heads": cfg["num_key_value_heads"],
-        "head_dim": cfg["head_dim"], "inter": cfg["intermediate_size"], "window": cfg["sliding_window"], "rope_theta": cfg["rope_parameters"]["rope_theta"],
+        "head_dim": cfg["head_dim"], "inter": cfg["intermediate_size"], "window": window, "rope_theta": rope_theta,
         "eps": cfg["rms_norm_eps"], "block": dc["block_size"], "conv_group": dc["conv_group_size"], "conv_kernel": dc["conv_kernel_size"],
         "mask_token": dc["mask_token_id"], "rank": dc["selector_rank"], "top_k": dc["selector_top_k"], "taps": dc["target_layer_ids"],
         "vocab": cfg["vocab_size"], "source": src_label,
     }
     if cfg.get("is_causal"):   # block attention causal inside the drafted rows (RadixArk Qwen4-35B-A3B-Dflash2); absent: non-causal (Flash-Next)
         meta["causal"] = 1
+    if dmtp:
+        meta["dmtp"], meta["tap"] = 1, "output"   # the taps: the mean over the residual streams at each tap layer's output (target_hidden_source)
     # offsets: relative to the end of the (padded) index; 256-byte aligned
     off = 0
     for t in tensors:
@@ -187,7 +240,7 @@ def pack(st_path, cfg_path, out_path, say=print, q4=False, q4_selector=False):
     js = ("\n".join(lines) + "\n").encode()
     js += b" " * ((-(len(js) + 12)) % 4096)
     with open(out_path, "wb") as o:
-        o.write(b"DF2P" + struct.pack("<II", 1, len(js)) + js)
+        o.write(b"DF2P" + struct.pack("<II", 2 if dmtp else 1, len(js)) + js)
         base = o.tell()
         for t, b in zip(tensors, blobs):
             o.seek(base + t["offset"])
@@ -206,6 +259,8 @@ def convert_selector_q4(src_path, dst_path, say=print, rows_per_step=16384):
         if fh.read(4) != b"DF2P":
             raise ValueError("not a DF2P pack")
         version, index_len = struct.unpack("<II", fh.read(8))
+        if version == 2:
+            raise ValueError("a DMTP pack: pack the safetensors file again with --q4_0 --q4_0-selector")
         if version != 1:
             raise ValueError("unknown DF2P version %d" % version)
         index = fh.read(index_len).decode()

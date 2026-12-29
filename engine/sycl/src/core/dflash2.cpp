@@ -106,6 +106,7 @@ bool Dflash2Drafter::load(const std::string& path, int device, std::string& err)
     if (std::fread(index.data(), 1, hdr[2], f) != hdr[2]) { err = "dflash2: the pack's index is cut short"; return false; }
     const long data_off = 12 + (long) hdr[2];
     uint64_t total = 0;
+    int pack_causal = -1;   // `cfg causal`; -1 = the pack does not say
     for (size_t i = 0; i < index.size();) {
         const size_t j = index.find('\n', i);
         if (j == std::string::npos) break;
@@ -128,6 +129,7 @@ bool Dflash2Drafter::load(const std::string& path, int device, std::string& err)
             else if (key == "rank") rank_ = std::atoi(c);
             else if (key == "mask_token") mask_token_ = std::atoi(c);
             else if (key == "vocab") vocab_ = std::atoll(c);
+            else if (key == "causal") pack_causal = std::atoi(c) != 0 ? 1 : 0;
             else if (key == "taps") {
                 taps_.clear();
                 for (const char* q = c; *q;) { taps_.push_back(std::atoi(q)); while (*q && *q != ',') ++q; if (*q == ',') ++q; }
@@ -140,7 +142,7 @@ bool Dflash2Drafter::load(const std::string& path, int device, std::string& err)
         }
     }
     const char* mode = std::getenv("STRATA_DF2_ATTN_MODE");
-    causal_ = dflash2_causal_attention(mode ? mode : "", kGeometryName);
+    causal_ = dflash2_causal_attention(mode ? mode : "", kGeometryName, pack_causal);
     if (tensors_.empty() || taps_.empty() || L_ < 1 || L_ > 8 ||
         HD_ != 128 || NH_ < 4 || NH_ % 4 != 0 ||
         NKV_ < 1 || (NH_ / 4) % NKV_ != 0 || (int64_t) NH_ + NKV_ > 65535 ||

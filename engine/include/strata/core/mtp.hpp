@@ -308,6 +308,9 @@ public:
     }
     int64_t cell_floor() const { return cell_floor_; }
     int device() const { return device_; }
+    /// The row the MTP's head read for the round's first draft (device, [n_embd]: the hidden state after the last mixer, before the head).  Valid after a
+    /// draft of one step (set_max_drafts(1)) until the drafter's next launch; a later step's graph writes over it.  DMTP (dflash2_dmtp.hpp) reads it.
+    const float* head_input_row() const { return sample_; }
     bool idle(std::string& err) {
         if (cs_ && cudaStreamSynchronize(cs_) != cudaSuccess) { err = "mtp: its stream failed"; return false; }
         cs_busy_ = false;

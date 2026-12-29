@@ -398,6 +398,11 @@ GemmaRMSNorm, immediately before attention, shape [tokens, 2048] - vLLM captures
 `block-input` (capturing the post-HC-mix block input of layer `target + 1`).  The Metal engine refuses the flag
 (its window writes output taps only).
 
+**The block's attention.**  The RadixArk checkpoint was trained with causal attention inside the drafted block
+(`"is_causal": true` in its config); the Flash-Next drafters were not.  The packer writes this into the pack
+(`cfg causal 1`), and the engine now follows the pack.  A pack without the key keeps the old rule: causal on Qwen4,
+not causal on Flash-Next.  `STRATA_DF2_ATTN_MODE=causal|noncausal` still overrides both.
+
 **The vLLM Qwen4 notes that do not apply to Strata:** the draft K/V is already a fixed ring (`kRing` 2064 slots per
 layer, ~84 MB total, independent of the context; the "1520 MiB of draft head and buffers" in the old log is the
 248320-row draft head, not K/V), so there is no full-sequence allocation to cap; the ring is the drafter's own and

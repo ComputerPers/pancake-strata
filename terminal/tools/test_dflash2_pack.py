@@ -173,5 +173,103 @@ class PackWithoutTorch(unittest.TestCase):
         self.assertEqual(a.read_bytes(), b.read_bytes(), "byte for byte the same file")
 
 
+DMTP_CFG = {k: v for k, v in CFG.items() if k != "rope_parameters"}   # the published DMTP config: rope_theta at the top level, sliding_window 2049
+DMTP_CFG.update({"architectures": ["Qwen4DMTPT1DraftModel"], "rope_theta": 10000.0, "sliding_window": 2049, "is_causal": False})
+DMTP_CFG["dflash_config"] = dict(CFG["dflash_config"], swa_window_size=2048, known_prefix_tokens=2, mtp_t1_input_slot=1, mtp_t1_fusion=True, mtp_t1_residual=True,
+                                 mtp_injection_mode="t1_residual", mtp_prefix_concat_order=["T1_embedding", "mtp_t1_hidden"],
+                                 mtp_fusion_norm_zero_centered_gamma=False, mtp_drop_anchor=False, target_hidden_source="layer_output_mean")
+
+
+def dmtp_tensors():
+    rng = np.random.default_rng(11)
+    t = tensors()
+    t["mtp_prefix_conditioner.linear_fc.weight"] = rng.standard_normal((H, 2 * H)).astype(np.float32) * 0.1
+    t["mtp_prefix_conditioner.norm1.weight"] = rng.standard_normal(H).astype(np.float32)
+    t["mtp_prefix_conditioner.norm2.weight"] = rng.standard_normal(H).astype(np.float32)
+    return t
+
+
+def read_pack(path):
+    """-> (version, {cfg key: value}, {tensor: its index words}, the tensors' bytes from the end of the index)"""
+    data = Path(path).read_bytes()
+    version, index_len = struct.unpack("<II", data[4:12])
+    lines = [l.split() for l in data[12:12 + index_len].decode().splitlines()]
+    return version, {w[1]: w[2] for w in lines if w and w[0] == "cfg"}, {w[1]: w for w in lines if w and w[0] == "t"}, data[12 + index_len:]
+
+
+class PackDmtp(unittest.TestCase):
+    """The DMTP layout as its published config.json and tensor list describe it, on made-up numbers of a small shape."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.arrays = dmtp_tensors()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def pack(self, name="out.pack", cfg=None, arrays=None, **kw):
+        st, cf = self.dir / (name + ".safetensors"), self.dir / (name + ".json")
+        write_safetensors(st, self.arrays if arrays is None else arrays)
+        cf.write_text(json.dumps(DMTP_CFG if cfg is None else cfg))
+        new.pack(str(st), str(cf), str(self.dir / name), say=lambda *_: None, **kw)
+        return read_pack(self.dir / name)
+
+    def test_a_dmtp_file_is_version_2_with_the_conditioner(self):
+        version, cfg, index, data = self.pack()
+        self.assertEqual(version, 2)
+        self.assertEqual((cfg["dmtp"], cfg["tap"], cfg["window"], cfg["rope_theta"]), ("1", "output", "2048", "10000.0"))
+        self.assertNotIn("causal", cfg)
+        self.assertEqual(set(index), set(self.arrays))
+        fc = index["mtp_prefix_conditioner.linear_fc.weight"]
+        self.assertEqual(fc[2:5], ["q8_0", str(H), str(2 * H)])
+        widened = (bf16(self.arrays["mtp_prefix_conditioner.linear_fc.weight"]).astype(np.uint32) << 16).view(np.float32)
+        self.assertEqual(data[int(fc[5]): int(fc[5]) + int(fc[6])], new.quant_q8_0(widened))
+        for n in ("norm1", "norm2"):
+            name = "mtp_prefix_conditioner.%s.weight" % n
+            r = index[name]
+            self.assertEqual(r[2:5], ["f32", str(H), "1"])
+            want = (bf16(self.arrays[name]).astype(np.uint32) << 16).view(np.float32)
+            self.assertTrue(np.array_equal(np.frombuffer(data[int(r[5]): int(r[5]) + int(r[6])], np.float32), want), name)
+
+    def test_the_rest_of_the_file_is_the_plain_drafter(self):
+        version, _cfg, index, data = self.pack()
+        st, cf = self.dir / "plain.safetensors", self.dir / "plain.json"
+        write_safetensors(st, tensors())
+        cf.write_text(json.dumps(CFG))
+        new.pack(str(st), str(cf), str(self.dir / "plain.pack"), say=lambda *_: None)
+        v1, cfg1, index1, data1 = read_pack(self.dir / "plain.pack")
+        self.assertEqual((v1, version), (1, 2))
+        self.assertFalse({"dmtp", "tap"} & set(cfg1))
+        for name, r in index1.items():
+            self.assertEqual(index[name], r, name)
+            self.assertEqual(data[int(r[5]): int(r[5]) + int(r[6])], data1[int(r[5]): int(r[5]) + int(r[6])], name)
+
+    def test_q4_0_takes_the_conditioner_matrix_too(self):
+        _v, _cfg, index, _data = self.pack(q4=True, q4_selector=True)
+        self.assertEqual(index["mtp_prefix_conditioner.linear_fc.weight"][2], "q4_0")
+        self.assertEqual(index["mtp_prefix_conditioner.norm1.weight"][2], "f32")
+        with self.assertRaisesRegex(ValueError, "DMTP"):
+            new.convert_selector_q4(str(self.dir / "out.pack"), str(self.dir / "again.pack"), say=lambda *_: None)
+
+    def test_another_block_is_refused(self):
+        for key, bad in (("mtp_injection_mode", "concat"), ("known_prefix_tokens", 3), ("mtp_t1_input_slot", 0), ("block_size", 16), ("mtp_drop_anchor", True),
+                         ("mtp_fusion_norm_zero_centered_gamma", True), ("mtp_prefix_concat_order", ["mtp_t1_hidden", "T1_embedding"]),
+                         ("target_hidden_source", "attn_mix")):
+            cfg = dict(DMTP_CFG, dflash_config=dict(DMTP_CFG["dflash_config"], **{key: bad}))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                self.pack(cfg=cfg)
+
+    def test_another_conditioner_or_an_unknown_tensor_is_refused(self):
+        low_rank = {k: v for k, v in self.arrays.items() if k != "mtp_prefix_conditioner.linear_fc.weight"}
+        low_rank["mtp_prefix_conditioner.down.weight"] = np.zeros((32, 2 * H), np.float32)
+        wrong_shape = dict(self.arrays, **{"mtp_prefix_conditioner.linear_fc.weight": np.zeros((H, H), np.float32)})
+        for arrays in (low_rank, wrong_shape):
+            with self.assertRaisesRegex(ValueError, "conditioner"):
+                self.pack(arrays=arrays)
+        with self.assertRaisesRegex(ValueError, "extra.weight"):
+            self.pack(arrays=dict(self.arrays, **{"extra.weight": np.zeros((H,), np.float32)}))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -181,6 +181,16 @@ public:
     /// R9700 Addition 1: 128K QSA-sparse drafter KV pool + Eagle-3 feature-conditioned adapter.
     bool sparse_kv_enabled() const { return sparse_kv_on_; }
     bool has_eagle_proj() const { return has_eagle_proj_; }
+    /// DMTP (dflash2_dmtp.hpp): whether the pack carries the trained residual, and the round's block with it.  `t1` / `p1` are the MTP's proposal and its
+    /// probability, `h_mtp` the row the MTP's head read for it (device, [n_embd]: MtpDrafter::head_input_row, whose stream must be idle).  The context rows
+    /// must be in the ring already (context / context_async).  `drafts` / `probs` get kDrafts entries: t1, then the block's proposals, then zeros.
+#if defined(STRATA_GPU_METAL)
+    bool has_dmtp() const { return false; }
+    bool draft_dmtp(int64_t, int32_t, int32_t, float, const float*, int32_t*, float*, std::string& err) { err = "dflash2: DMTP is not built for Metal"; return false; }
+#else
+    bool has_dmtp() const { return has_dmtp_; }
+    bool draft_dmtp(int64_t s_start, int32_t anchor, int32_t t1, float p1, const float* h_mtp, int32_t* drafts, float* probs, std::string& err);
+#endif
     void reset_long_pool(int prompt_stride = 1);
     bool context_long(const float* taps_dev, int64_t n, int64_t pos0, int stride, std::string& err);
     void set_qsa_sel(const int32_t* sel_row_dev, int sel_cap) {
@@ -320,6 +330,17 @@ private:
                         const int32_t* pos_dev = nullptr, const int32_t* epoch_dev = nullptr,
                         bool defer_log_join = false);
     bool record_block(cudaStream_t cs, std::string& err, bool rope = true);
+    // ---- DMTP: the residual on the T1 row, and the head / selector of the rows after it (record_block with dmtp_rec_ set)
+    void record_dmtp_residual(cudaStream_t cs);
+    void record_dmtp_tail(cudaStream_t cs);
+    bool capture_dmtp(std::string& err);
+    bool has_dmtp_ = false;         ///< the pack carries mtp_prefix_conditioner.*
+    bool dmtp_rec_ = false;         ///< record_block records the DMTP block (set by capture_dmtp / draft_dmtp only)
+    cudaGraphExec_t exec_dmtp_ = nullptr;
+    float* dmtp_h_ = nullptr;       ///< [N_] the MTP's head-input row, copied in before the graph
+    float* dmtp_cat_ = nullptr;     ///< [2 * N_] norm1(E(T1)) then norm2(h_MTP)
+    float* dmtp_res_ = nullptr;     ///< [N_] the residual
+    int32_t* dmtp_one_ = nullptr;   ///< the constant 1 on the device (df2_eagle_inject's row count)
     void select_head(const float* logits, int count, cudaStream_t stream);
     bool split_head_ = false;
     bool split_block_ = false;
@@ -371,6 +392,7 @@ private:
     float theta_ = 10000.0f, eps_ = 1e-6f;
     std::vector<int> taps_;
     std::string pack_tap_, pack_source_;
+    bool causal_ = false;           ///< the block's rows see earlier block rows only (dflash2_attention_mode.hpp: STRATA_DF2_ATTN_MODE, then `cfg causal`, then the geometry); set by load()
     int64_t vocab_ = 0;
 
     // target pieces
