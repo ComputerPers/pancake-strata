@@ -116,7 +116,22 @@ public:
                      int active_batch_rows = 1) noexcept;
 
     void force_share(double pcie_frac) noexcept;
-    void stop_calibration() noexcept { calib_on_ = false; }
+    void stop_calibration() noexcept { calib_on_ = false; watch_ = false; }
+
+    /// STRATA_PCIE_RECALIB=1 (opt-in): the split settles after three readings and the hybrid share is then never
+    /// looked at again, although the CPU's cost per expert moves with the host's load.  With this on, the settled pool
+    /// keeps reading that cost (same windows, same clocks: nothing is timed that was not timed before) and calibrates
+    /// again, by the same three readings, once the smoothed cost has left the band around the cost at the settled
+    /// share and the share rule would answer differently.  The idea - an online slowdown of the host's cost, smoothed
+    /// 0.7 / 0.3 - is Kinetic's (Apache-2.0); no code was taken.  Call after configure().
+    void   set_recalibrate(bool on) noexcept { recalib_ = on; }
+    bool   recalibrates()      const noexcept { return recalib_; }
+    bool   watching()          const noexcept { return watch_; }
+    /// The CPU's smoothed cost per expert against the cost at the settled share (1: as it was).
+    double slowdown()          const noexcept { return slowdown_; }
+
+    static constexpr double kSlowdownKeep = 0.7;    ///< the weight of the old value; a new reading gets the rest
+    static constexpr double kSlowdownBand = 1.25;   ///< calibrate again beyond x1.25 or below 1/1.25 (ours, not measured yet)
 
 private:
     bool   dormant_          = true;
@@ -148,6 +163,13 @@ private:
     int     reprobe_countdown_ = 0;
     int     reprobe_interval_  = 256;
     double  prev_hybrid_frac_  = 0.55;
+    // STRATA_PCIE_RECALIB: the settled split's watch (watch_ and calib_on_ are never both true)
+    void    settle() noexcept;
+    void    watch_reading(double tc_us) noexcept;
+    bool    recalib_   = false;
+    bool    watch_     = false;
+    double  ref_us_    = 0.0;   ///< cost per expert at the settled share (0: the next reading is it)
+    double  slowdown_  = 1.0;
 };
 
 }  // namespace strata::core

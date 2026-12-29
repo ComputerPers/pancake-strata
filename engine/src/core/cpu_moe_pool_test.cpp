@@ -294,6 +294,78 @@ int main() {
         CHECK(pool.calibrating());  // A10 (#11311): periodic 256..1024-window re-probe stays active
     }
 
+    // 14. STRATA_PCIE_RECALIB: a settled hybrid split is calibrated again when the CPU's cost per expert drifts
+    {
+        CpuMoeActivationInput in;
+        in.pool_frac = 0.30;
+        in.link_gbs = 12.0;
+        in.cpu_workers = 12;
+        const auto plan = plan_cpu_moe_activation(in);
+        struct Run {
+            CpuMoeMissPool pool;
+            double ms = 0.0, frac = 0.0;
+            int64_t jobs = 0;
+            // n windows of 40 CPU experts at `us` each; the windows until the share or the calibration state moved, else n
+            int go(int n, double us, bool until_calibrating = false) {
+                for (int w = 1; w <= n; ++w) {
+                    ms += 40 * us * 1e-3;
+                    jobs += 40;
+                    double tc = 0.0, rate = 0.0;
+                    const double nf = pool.on_window(ms, jobs, frac, &tc, &rate, nullptr, 1);
+                    if (nf >= 0.0) frac = nf;
+                    if (until_calibrating && pool.calibrating()) return w;
+                }
+                return n;
+            }
+        };
+        const auto start = [&](Run& r, bool on) {
+            r.pool.configure(plan, 12.0, 2.0e6, 0, 16, true, false, true, false);
+            r.pool.set_recalibrate(on);
+            r.frac = r.pool.current_pcie_frac();
+            r.go(12 + 48 + 48, 44.0);   // 45.5 GB/s: three readings, settled
+        };
+        Run off;
+        start(off, false);
+        CHECK(!off.pool.calibrating() && !off.pool.watching());
+        const double settled = off.frac;
+        off.go(2000, 150.0);
+        CHECK(near(off.frac, settled) && !off.pool.calibrating());   // default: never looked at again
+
+        Run on;
+        start(on, true);
+        CHECK(!on.pool.calibrating() && on.pool.watching());
+        CHECK(near(on.frac, settled));                                // the start is the same
+        on.go(48 * 20, 44.0);
+        on.go(48 * 20, 48.0);                                          // +9%: inside the band
+        CHECK(on.pool.watching() && near(on.frac, settled));
+        // the host gets busy: 44 -> 130 us per expert; one reading of 48 windows is enough, then the share follows
+        CHECK(on.go(200, 130.0, true) <= 48);
+        on.go(12 + 48 + 48, 130.0);
+        CHECK(on.pool.watching());
+        const double busy = on.frac;
+        CHECK(busy > settled + 0.05);
+        // and back: the reference is the busy cost now, so it takes two readings after the one that sets it
+        on.go(48, 130.0);
+        CHECK(on.go(400, 44.0, true) <= 48 * 3);
+        on.go(12 + 48 + 48, 44.0);
+        CHECK(near(on.frac, settled));
+
+        // one slow outlier inside the smoothing (x1.5 once) does not start a calibration
+        Run spike;
+        start(spike, true);
+        spike.go(48 * 2, 44.0);
+        spike.go(48, 66.0);
+        spike.go(48 * 4, 44.0);
+        CHECK(spike.pool.watching() && near(spike.frac, settled));
+
+        // a share fixed by hand or by a stored table ends the watch
+        Run fixed;
+        start(fixed, true);
+        fixed.pool.force_share(0.30);
+        CHECK(!fixed.pool.watching() && !fixed.pool.calibrating());
+        CHECK(near(fixed.pool.on_window(1e6, 1000000, 0.30, nullptr, nullptr), -1.0));
+    }
+
     if (fails == 0) std::printf("cpu_moe_pool_test: ok\n");
     return fails == 0 ? 0 : 1;
 }

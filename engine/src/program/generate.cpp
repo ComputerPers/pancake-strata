@@ -21499,17 +21499,25 @@ int main(int argc, char** argv) {
                 drive.d.plan ? (int) drive.d.plan->staging_cap : 16,
                 spill_discrete_gpu(), strata::qwen_defaults_026(), k_rule_serve,
                 cpu_exp_cfg.mode == strata::core::CpuExpertsMode::Fixed, thr);
+            // STRATA_PCIE_RECALIB=1 (opt-in): the settled split is calibrated again when the CPU's cost per expert drifts
+            const char* rc = ::strata::program::RuntimeConfig::value("STRATA_PCIE_RECALIB");
+            cpu_moe_pool.set_recalibrate(rc != nullptr && std::atoi(rc) != 0);
             pcie_auto.sync();
         }
         // Universal online self-calibration after each decode or batch window (C1, DFlash2/MTP verify, AND C8/C16/C32 batch!).
         auto pcie_auto_step = [&](double& req_pcie_frac, int active_rows = 1) {
-            if (!pcie_auto.on) return;
+            if (!pcie_auto.on && !cpu_moe_pool.watching()) return;
+            const bool settled = !pcie_auto.on;
             double tc_us = 0.0, rate = 0.0;
             bool dma_won = false;
             const double nf = req_pcie_frac == o.pcie_frac
                                   ? cpu_moe_pool.on_window(drive.d.ms_run, drive.d.multi_misses, o.pcie_frac, &tc_us, &rate, &dma_won, active_rows)
                                   : (cpu_moe_pool.mark(drive.d.ms_run, drive.d.multi_misses), -1.0);
             pcie_auto.sync();
+            if (settled && pcie_auto.on)
+                std::fprintf(stderr, "strata serve: CpuMoeMissPool: the CPU's cost per expert is x%.2f of what it was at "
+                                     "pcie_frac %.2f: calibrating again (STRATA_PCIE_RECALIB)\n",
+                             cpu_moe_pool.slowdown(), o.pcie_frac);
             if (nf < 0.0) return;
             std::fprintf(stderr, "strata serve: CpuMoeMissPool: CPU pool takes %.0f us/expert (%.1f GB/s), "
                                  "link %.1f GB/s (rows=%d) -> pcie_frac %.2f (was %.2f%s)\n",
@@ -21539,7 +21547,8 @@ int main(int argc, char** argv) {
                              gs.link_gbps, gs.pcie_frac);
             }
         };
-        const bool dc_pcie_ok = pcie_auto.on && n_stages == 1;
+        // (STRATA_PCIE_RECALIB: --draft-costs neither fixes the stored share nor stores one, it would end the recalibration)
+        const bool dc_pcie_ok = pcie_auto.on && n_stages == 1 && !cpu_moe_pool.recalibrates();
         auto fix_pcie_share = [&](double f) {
             cpu_moe_pool.force_share(f);
             pcie_auto.sync();
