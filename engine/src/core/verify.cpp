@@ -2588,6 +2588,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     // stream (STRATA_SH_STREAM=1, off by default on HIP).
     static const int l2pf_env = [] { const char* e = std::getenv("STRATA_L2_PF"); return e != nullptr ? std::atoi(e) : 0; }();
     std::vector<strata::kernels::L2PrefetchSet> l2pf;
+    bool l2pf_open = false;   // a read-ahead on sh_cs_ that no recorded ev_join_ covers yet (STRATA_L2_PF=2)
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     const bool l2pf_ar = l2pf_env >= 2;                       // also the all-resident layers
     const bool l2pf_ok = sh_stream_on() && (l2pf_ar || !ar_on());
@@ -2626,7 +2627,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             const int8_t* qs = nullptr;
             if (p == w.native_data && w.native_type == 8 && strata::kernels::native_q8_0_packed_lookup(p, &qs, nullptr, nullptr, nullptr)) p = qs;
             if (p == w.native_data && w.native_type == 14 && strata::kernels::native_q6_k_packed_enabled() && w.ne0 >= 1024 && w.ne1 >= 512) continue;
-            // these are real loads, not hints: only ranges inside one device allocation
+            // these are real loads, not hints: only ranges inside one device allocation.  Checking at capture is enough: the
+            // ranges are weights of `wt` and their packed copies, which are freed only as a whole (NativeDense::release, the
+            // arena), and the window's own mat-vecs replay with the same raw pointers.  Whoever frees single weights while
+            // graphs live has to drop the graphs first, with or without the read-ahead.
             hipDeviceptr_t base = nullptr;
             size_t size = 0;
             if (hipMemGetAddressRange(&base, &size, (hipDeviceptr_t) p) != hipSuccess || base == nullptr ||
@@ -5200,6 +5204,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             if (sh_fork) {
                 note_prio_tail(sh_cs_, -1);
                 cudaEventRecord(ev_join_, sh_cs_);
+                l2pf_open = false;   // sh_cs_ is in order: this record covers a read-ahead started before it
             }
         }
         if (strata::kernels::cpu::expert_layout().native) {
@@ -5373,14 +5378,21 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 if (!ac_ran) grouped(p_ptr, p_start, p_counts, 0, parts_out, true);
             }
             stamp(l, 20, grp);
-            if (l2pf_ar && !l2pf.empty() && l + 1 < le_ && l2pf[(size_t) (l + 1)].n > 0 && sh_cs_ != nullptr &&
-                ev_fork_ != nullptr && ev_join_ != nullptr) {
-                // HIP, STRATA_L2_PF=2: not joined here (ev_join_ keeps the shared expert's record, so the combine does not wait for
-                // the read); the next layer's shared expert runs behind it on sh_cs_ and records the join
-                cudaEventRecord(ev_fork_, cs);
-                cudaStreamWaitEvent(sh_cs_, ev_fork_, 0);
-                strata::kernels::l2_prefetch_ranges(l2pf[(size_t) (l + 1)], sh_cs_);
-                strata::dispatch::note("next-layer read-ahead after resident experts");
+            if (l2pf_ar && !l2pf.empty() && sh_cs_ != nullptr && ev_fork_ != nullptr && ev_join_ != nullptr) {
+#ifdef STRATA_WITH_LOOP
+                const int64_t next_l = sidx + 1 < loop_plan.size() ? loop_plan[sidx + 1].layer : -1;   // a looped plan goes back
+#else
+                const int64_t next_l = l + 1 < le_ ? l + 1 : -1;
+#endif
+                if (next_l >= 0 && l2pf[(size_t) next_l].n > 0) {
+                    // HIP, STRATA_L2_PF=2: not joined here (ev_join_ keeps the shared expert's record, so the combine does not wait
+                    // for the read); the next layer's shared expert runs behind it on sh_cs_ and records the join
+                    cudaEventRecord(ev_fork_, cs);
+                    cudaStreamWaitEvent(sh_cs_, ev_fork_, 0);
+                    strata::kernels::l2_prefetch_ranges(l2pf[(size_t) next_l], sh_cs_);
+                    l2pf_open = true;
+                    strata::dispatch::note("next-layer read-ahead after resident experts");
+                }
             }
         } else if (dev_hits) {
             strata::dispatch::note("experts layer: partial residency, device_hits_plan (--pcie-frac 0: no flagA/flagB spins, no PCIe staging)");
@@ -5736,6 +5748,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             if (l + 1 < le_ && !pre(l + 1, grp)) return false;
 #endif
         }
+    if (l2pf_open) {   // no later layer's shared expert joined the last read-ahead: a capture may not end with an open branch
+        cudaEventRecord(ev_join_, sh_cs_);
+        cudaStreamWaitEvent(cs, ev_join_, 0);
+        strata::dispatch::note("next-layer read-ahead joined at the end of the window");
+    }
 #ifdef STRATA_WITH_LOOP
     if (cyc && !cvis->head) {   // a cyclic visit before the last: the materialized residual (and m_prev) on
         float* hout = cyc_out_[(size_t) cyc_visit_];
