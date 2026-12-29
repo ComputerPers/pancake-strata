@@ -1057,6 +1057,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_include_directories(native_grouped_parity PRIVATE ${_strata_gpu_include_directories})
   target_link_libraries(native_grouped_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME native_grouped_parity COMMAND native_grouped_parity)
+  # STRATA_EXPERT_GFX11=2 (IQ3_S down experts on native_down_lds_kernel's HALO_SUB512 form) against the default launch
+  # (GPU, synthetic, no model)
+  add_executable(native_expert_gfx11_parity tests/cuda/native_expert_gfx11_parity.cpp)
+  target_include_directories(native_expert_gfx11_parity PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(native_expert_gfx11_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  add_test(NAME native_expert_gfx11_parity COMMAND native_expert_gfx11_parity)
+  set_tests_properties(native_expert_gfx11_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
   if(STRATA_BUILD_TESTS)
     # native_expert_grouped (gate/up, SwiGLU, q8_1 of H, down) against ggml's own dequantization, for the IQ2_XXS / IQ2_XS / IQ2_S
     # downs next to the down types that were already supported (GPU, synthetic, no model)
