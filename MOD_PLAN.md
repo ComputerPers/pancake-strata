@@ -5,6 +5,12 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
 ## 0. STATE NOW (box clock 2026-12-08 about 03:00; the box clock = local EET after the reboot of 2026-12-07; every time in this file is box clock; the older state-note headers '12-08 hh:mm' from 00:00 on ran 3-4 h ahead of the real clock, T-2329, T-2351)
 
+## STATE THP threshold A/B (2026-12-29 22:00, Flash-Next IQ2_XS, upstream 0.2.45 + the STRATA_ARENA_THP_SLACK switch, RX 7900 XT)
+
+- No upstream PR: no speed gain. Decode tok/s edit/code/explain/list, 2 starts per setting. Off (huge pages requested): 102.5/98.5/82.0/106.6 and 104.6/95.2/84.3/103.5. On: 104.6/99.3/81.6/106.0 (25.9 GiB free 2 MiB blocks, not requested) and 104.4/99.3/63.7/106.5 (15.9 GiB free, below half the arena, where the default does not request either).
+- The off starts had 18.2 and 17.7 GiB free for a 33 GiB arena; no start was killed while loading, so the load-safety case of #9482 was not reproduced. Machine not quiet (load average 5-8).
+- The switch is on the local branch upstream-arena-thp-slack (worktree wt-thp); fork main keeps its own threshold.
+
 ## STATE 2026-12-29 night: open upstream PRs and left-over items (supersedes the blocks below where they differ)
 
 - Upstream 0.2.45 (233fe3b3d): #11478 and #11390 conflicted; upstream main merged into both, both mergeable, pushed without force. #11390's engine builds (HIP, flash_next) and grammar_guard_test passes; #11478's stdin-lock tests pass. terminal/tests of serve/: the same 23 failures on both branches and on a tree with main's server code, each run cut by a 1800 s limit at about 95%. No upstream CI ran on either new head.
