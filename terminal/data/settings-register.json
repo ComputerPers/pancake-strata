@@ -69238,6 +69238,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_PCIE_SKIP_EMPTY",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 3668,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md"
+   ],
+   "first_commit": "",
+   "first_date": "",
+   "since": null,
+   "last_commit": "",
+   "last_date": "",
+   "status": "opt-in",
+   "owner": "core",
+   "note": "=1: with a PCIe share fixed at 0 the decode window graphs (batch windows too) leave out each layer's PCIe part (the flag B wait, the staging copy, the grouped call over zero groups), and the pool plans no PCIe group. Same output. One GPU, not with the automatic share, STRATA_PCIE_BALANCE or --pipeline-windows; a request's own pcie_frac above 0 is not used. Unset or 0: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_PCIE_START",
    "backends": [
     "cuda-hip"
