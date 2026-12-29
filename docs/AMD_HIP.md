@@ -336,6 +336,7 @@ them in the server config's `env`, or in the shell.
 | `STRATA_HC_Q8` | gfx12, gfx11 (RX 7000), gfx1151 | On | 8-bit hyper-connection weights; `=0` restores the bf16 read ([below](#strix-halo-8-bit-hyper-connection-weights-default-on-gfx1151)) |
 | `STRATA_GDN_CHUNKED=1` | gfx11 | Off | Chunked prompt GDN (next section) |
 | `STRATA_PF_GEMM`, `STRATA_PF_PAD` | gfx11 only | Off | RDNA4 runs neither; the engine does not pad where no kernel reads the stride |
+| `STRATA_ROW_PAD=1` | gfx11 only | Off | 128 bytes after each row of the weights whose rows are a multiple of 2 KiB apart; the same answers ([below](#opt-in-row-spacing-on-gfx11-strata_row_pad)) |
 | `STRATA_HIP_ROUTER_OLD=1` | all HIP | Off | Run the portable MoE router kernel instead of the fast one |
 | `STRATA_PREFILL_WARM=0` | all | On | Turn off the warm-up BF16 and FP16 products run while the expert arena loads |
 | `STRATA_HIP_QUEUE_PRIME=0` | gfx1200, gfx1201, Linux | On | Turn off the ordered opening of two GPU queues at start (it avoids slow starts) |
@@ -387,6 +388,47 @@ cmake --build build-hip --target hip_gdn_chunked hip_gdn_rec_head
 ctest --test-dir build-hip -R 'hip_gdn_(chunked|rec_head)' --output-on-failure
 for i in 1 2 3; do ./build-hip/hip_gdn_chunked --bench-default; ./build-hip/hip_gdn_chunked --bench; done
 ```
+
+### Opt-in row spacing on gfx11 (`STRATA_ROW_PAD`)
+
+RDNA3 cards read a matrix more slowly when its rows start a multiple of 2 KiB apart: rows that are read together then share the
+same cache and memory channels. `STRATA_ROW_PAD=1` leaves 128 bytes free after each such row. The numbers and the order of the
+arithmetic stay the same, so the answers are the same bits. **It has not been timed on our cards yet**, neither the kernels nor a
+whole answer; that is why it is off.
+
+`1` turns on all three parts. A list picks some of them, for example `STRATA_ROW_PAD=hc,router`:
+
+| Part | What is spaced out | Qwen4-35B-A3B | Flash-Next |
+| --- | --- | --- | --- |
+| `hc` | The 16-bit hyper-connection down weights, read once per layer half for every answer step | 16,384 B rows: yes | 20,480 B rows: yes |
+| `router` | The 16-bit router weights, read once per layer for every answer step | 4,096 B rows: yes | 5,120 B rows: no, they are not a multiple |
+| `prompt` | The 16-bit inputs of the prompt's experts, for layers on the `STRATA_PF_F16=2` kernel | 4,096 B rows: yes | 5,120 B rows: no |
+
+What to know:
+
+- The `prompt` part does nothing for a pack whose prompt experts run on the int8 kernels. That is so for the UD-IQ4_XS pack of
+  Qwen4 (IQ4_XS gate/up, Q4_K down): its start log says "every chunk runs 40 of 40 layers on the int8 kernels". Those inputs are
+  2,304 B apart and do not have the problem.
+- The `hc` part does nothing where the hyper-connection weights are read as Q8_0 (8,704 B rows).
+- One card only: a layer split leaves the weights as they are.
+- `STRATA_HC_PERSIST=1` and `STRATA_ROUTER_FUSED=1` choose other kernels, which need the plain rows: with one of them set, that
+  part stays off.
+- It takes about 14 MiB of video memory on Qwen4: 3.75 MiB between the rows and 10 MiB for the plain copies the prompt reads.
+- The start log has a line with `STRATA_ROW_PAD` that says how many matrices were spaced out, or why none were.
+
+To check it and to time it on your card (nothing else may use the card meanwhile):
+
+```sh
+cmake --build build-hip --target hip_row_stride
+./build-hip/hip_row_stride            # every reader against the plain layout, bit for bit
+./build-hip/hip_row_stride --bench    # the same kernels at three spacings; "+2048 B" is the control, a multiple of 2 KiB again
+```
+
+The effect and the 128-byte rule are from [vLLM](https://github.com/vllm-project/vllm/pull/55090) (also
+[#56301](https://github.com/vllm-project/vllm/pull/56301)), [SGLang](https://github.com/sgl-project/sglang/pull/46327) and
+[llama.cpp](https://github.com/ggml-org/llama.cpp/pull/26621). SGLang's report has numbers for a gfx1100 card (Radeon PRO W7900D,
+Qwen3-8B in BF16): answers 15 to 18% faster, prompts unchanged to 2% slower. That model is dense and all in BF16; ours reads far
+fewer such bytes per step, so expect much less.
 
 ### Exact long-prompt QSA scorer
 

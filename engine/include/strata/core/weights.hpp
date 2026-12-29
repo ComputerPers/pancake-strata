@@ -103,6 +103,12 @@ struct WeightRef {
     /// Plan v0.3 P1: false when the loader SKIPPED this tensor's canonical bytes because another form serves it
     /// (native GGUF projections, the native head).  The metadata above stays valid; `data` is null.
     bool resident = true;
+    /// STRATA_ROW_PAD (row_stride.hpp): a BF16 matrix whose rows start `ld` elements apart, ld > ne0.  `data` is null then,
+    /// although the tensor is resident: a reader that does not know the spacing finds nothing instead of wrong rows.
+    /// The strided kernels take `strided` with `ld`; any other reader asks NativeDense::hc_bf16_view / router_view (a
+    /// contiguous copy) or copy_rows_to_host.  `bytes` stays ne0 * ne1 * 2, the values without the gaps.
+    const void* strided = nullptr;
+    int64_t ld = 0;
     /// STRATA_HC_Q8 (experiment): non-null when `data` holds int8 codes [ne1][ne0] of a BF16 hyper-connection
     /// projection quantized Q8_0-style (one fp32 scale per 32 contiguous values, `q8_scale[ne1][ne0 / 32]`).
     const float* q8_scale = nullptr;
@@ -111,6 +117,8 @@ struct WeightRef {
 struct LoadReport {
     size_t tensors = 0;
     uint64_t arena_bytes = 0;
+    size_t row_padded = 0;        ///< STRATA_ROW_PAD: matrices stored with a gap after each row
+    uint64_t row_pad_bytes = 0;   ///< the gaps, in bytes
     size_t re_rounded = 0;        ///< tensors written as 16 bits out of a 32-bit container
     uint64_t bytes_saved = 0;     ///< what those conversions saved against the pack
     double read_ms = 0.0;
@@ -125,6 +133,10 @@ public:
     /// With `skip`, the size of the compacted arena that holds every tensor EXCEPT the named ones.
     static bool pool_bytes(const std::string& pack_dir, uint64_t& out, std::string& err,
                            const std::set<std::string>* skip = nullptr);
+    /// The same with `pad` (STRATA_ROW_PAD; may be null or empty): the BF16 matrices named there get 128 B more per row where
+    /// row_pad_elems says so.  An overload of its own, like `load`'s: the SYCL backend has its own weights.cpp and does not pad.
+    static bool pool_bytes(const std::string& pack_dir, uint64_t& out, std::string& err,
+                           const std::set<std::string>* skip, const std::set<std::string>* pad);
 
     /// The `code_bits` field of one row of `<pack_dir>/index.txt`, readable WITHOUT loading anything (0 = the
     /// pack stores the tensor unquantized, e.g. a --compat-bf16 key; -1 = no such row).  #326: the loader has
@@ -143,6 +155,12 @@ public:
     /// `resident == false`, and the other tensors are packed into the compacted arena `pool_bytes` sized.
     bool load(const std::string& pack_dir, void* arena_base, uint64_t arena_bytes, std::string& err,
               const std::set<std::string>* skip = nullptr);
+    /// `pad` must be the set `pool_bytes` was asked with.
+    bool load(const std::string& pack_dir, void* arena_base, uint64_t arena_bytes, std::string& err,
+              const std::set<std::string>* skip, const std::set<std::string>* pad);
+
+    /// The values of a BF16 matrix, rows contiguous, in host memory (elements * 2 bytes), from `data` or `strided`.
+    static bool copy_rows_to_host(const WeightRef& w, uint16_t* out);
 
     /// A SKIPPED bf16 tensor's values read back from the pack file (the promoted-f32 and the raw 16-bit forms), for
     /// the host-side Q8_0 quantizer of STRATA_HC_Q8 (the tensor then has no copy in the arena).

@@ -447,7 +447,16 @@ if (!native_bf16_projections) f32_to_bf16_bulk(x, b.x_bf16, g.n_embd, stream);
 //      memory-bound floor and the largest single item left inside the MoE after the top-10 was fixed.
 //      `bf16_gemv_split` exists for precisely this case; its own header says so.  Measured here:
 //      LEDGER L41 -> L42.
-project_bf16(x, b.x_bf16, (const uint16_t*) w_router->data, b.logits, g.n_embd, g.n_expert, true, stream);
+#if defined(STRATA_USE_HIP)
+if (w_router->strided != nullptr && native_bf16_projections)   // STRATA_ROW_PAD: the same kernel at the router's row spacing
+    bf16_gemv_fp32_mmvf_multi_ld(x, g.n_embd, (const uint16_t*) w_router->strided, w_router->ld, b.logits, g.n_expert, g.n_embd, g.n_expert, 1, stream);
+else
+#endif
+{
+    const uint16_t* w_rows = NativeDense::router_view(*w_router, stream, 1);   // STRATA_ROW_PAD: contiguous rows of a padded router
+    if (w_rows == nullptr) { err = v.name("ffn_gate_inp.weight") + " has no rows on this device"; return false; }
+    project_bf16(x, b.x_bf16, w_rows, b.logits, g.n_embd, g.n_expert, true, stream);
+}
 // ---- routing: softmax over ALL experts, stable descending argsort with ties by index, gather, renormalise
 // the native fused router is canonical-512x10 only; anything else takes the generic top-k kernel
 if (native_router_enabled() && g.n_expert == 512 && k == 10) {
@@ -499,12 +508,24 @@ bool moe_route_window(const WeightTable& tables, const ModelGeometry& g, int64_t
     const LayerView v(tables, layer);
     const WeightRef* w_router = v.get("ffn_gate_inp.weight");
     if (w_router == nullptr) { err = v.name("ffn_gate_inp.weight") + " is missing"; return false; }
+#if defined(STRATA_USE_HIP)
+    if (w_router->strided != nullptr) {   // STRATA_ROW_PAD: bf16_gemv_fp32_mmvf_cols's launches (8 columns each) at the row spacing
+        const int step = std::getenv("STRATA_ROUTE_PROJ_PER_TOKEN") ? 1 : 8;
+        for (int t = 0; t < n; t += step)
+            bf16_gemv_fp32_mmvf_multi_ld(x + t * g.n_embd, g.n_embd, (const uint16_t*) w_router->strided, w_router->ld,
+                                         logits + t * g.n_expert, g.n_expert, g.n_embd, g.n_expert, n - t < step ? n - t : step, stream);
+        router_top10(logits, n, (int) g.n_expert, (int) k, ids, weights, stream);
+        return true;
+    }
+#endif
+    const uint16_t* w_rows = (const uint16_t*) w_router->data;
+    if (w_rows == nullptr) { err = v.name("ffn_gate_inp.weight") + " has no rows on this device"; return false; }
     if (std::getenv("STRATA_ROUTE_PROJ_PER_TOKEN"))
         for (int t = 0; t < n; ++t)
-            bf16_gemv_fp32_mmvf(x + t * g.n_embd, (const uint16_t*) w_router->data, logits + t * g.n_expert, g.n_embd,
+            bf16_gemv_fp32_mmvf(x + t * g.n_embd, w_rows, logits + t * g.n_expert, g.n_embd,
                                 g.n_expert, stream);
     else
-        bf16_gemv_fp32_mmvf_cols(x, (const uint16_t*) w_router->data, logits, g.n_embd, g.n_expert, n, stream);
+        bf16_gemv_fp32_mmvf_cols(x, w_rows, logits, g.n_embd, g.n_expert, n, stream);
     router_top10(logits, n, (int) g.n_expert, (int) k, ids, weights, stream);
     return true;
 }

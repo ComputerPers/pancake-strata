@@ -52,7 +52,7 @@ namespace strata::kernels {
 bool rdna_gr_enabled();
 bool rdna_gr_q8_no_cnt();
 void rdna_gr_read_multi(const FusedGrArgs* a, int n_tok, float* scratch, void* stream,
-                        unsigned long long* sb = nullptr, int si = 0);
+                        unsigned long long* sb = nullptr, int si = 0, int64_t ld_down = 0);
 void rdna_gr_init();
 void rdna_gr_mark_bad(int dev);
 }  // namespace strata::kernels
@@ -9306,8 +9306,9 @@ static void gr_stamp_accum_down(unsigned long long* stamp_buf, int stamp_i0, uns
 
 // One read of at most kFusedGrMaxT tokens: the kernels below are built for that many (the instantiations, the shared
 // memory, the by-value launch argument), whatever the window is.
+// `ld_down` (STRATA_ROW_PAD): 0, or the spacing of the BF16 down rows, which only the rdna read below can follow.
 static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn_scratch, void* stream,
-                                      unsigned long long* stamp_buf, int stamp_i0) {
+                                      unsigned long long* stamp_buf, int stamp_i0, int64_t ld_down = 0) {
     if (n_tok < 1 || n_tok > kFusedGrMaxT || xn_scratch == nullptr) {
         std::fprintf(stderr, "fused_gr_read_multi: invalid arguments\n");
         std::exit(1);
@@ -9341,13 +9342,18 @@ static bool fused_gr_read_multi_slice(const FusedGrArgs* a, int n_tok, float* xn
     cudaStream_t st = (cudaStream_t) stream;
     const bool rdna_q8_nocnt = a[0].q8_down != nullptr && a[0].q8_up != nullptr && rdna_gr_q8_no_cnt();
     if (rdna_gr_enabled() && (!(q8 && a[0].q8_cnt == nullptr) || rdna_q8_nocnt)) {
-        rdna_gr_read_multi(m.a, n_tok, xn_scratch, stream, stamp_buf, stamp_i0);
+        rdna_gr_read_multi(m.a, n_tok, xn_scratch, stream, stamp_buf, stamp_i0, ld_down);
         const cudaError_t er = cudaGetLastError();
         if (er != cudaSuccess) {
             std::fprintf(stderr, "fused_gr_read_multi rdna: %s\n", cudaGetErrorString(er));
             std::exit(1);
         }
         return q8;
+    }
+    if (ld_down != 0) {   // every read below takes the down rows as contiguous
+        std::fprintf(stderr, "fused_gr_read_multi: the down rows are %lld elements apart (STRATA_ROW_PAD), and the read that "
+                             "takes them so does not run here\n", (long long) ld_down);
+        std::exit(1);
     }
     if (a[0].q8_down != nullptr && a[0].q8_up != nullptr) {   // inject: Q8_0 copy, or the BF16 rows
         launch_q8(m, xn_scratch, st, stamp_buf, stamp_i0);   // S23 experiment: STRATA_HC_Q8=1
@@ -14707,6 +14713,33 @@ void fused_gr_dequant_q8_0(const uint8_t* q8, uint16_t* bf16, int64_t n_blocks, 
 
 void fused_gr_quantize_q8_0(const uint16_t* bf16, uint8_t* out, int64_t n_blocks, void* stream) {
     gr_quantize_q8_0_kernel<<<(unsigned) ((n_blocks + 7) / 8), 256, 0, (cudaStream_t) stream>>>(bf16, out, n_blocks);
+}
+
+bool fused_gr_ld_supported() {
+    // the rdna read, on a card whose check (fused_gr_check) did not turn it off
+    return rdna_gr_enabled();
+}
+
+bool fused_gr_read_multi_ld(const FusedGrArgs* a, int n_tok, int64_t ld_down, float* xn_scratch, void* stream,
+                            unsigned long long* stamp_buf, int stamp_i0) {
+    if (ld_down == D) return fused_gr_read_multi(a, n_tok, xn_scratch, stream, stamp_buf, stamp_i0);
+    if (a == nullptr || xn_scratch == nullptr || n_tok < 1 || n_tok > kFusedGrWideT || ld_down < D || !fused_gr_ld_supported()) {
+        std::fprintf(stderr, "fused_gr_read_multi_ld: invalid arguments (%d tokens, down rows %lld apart)\n", n_tok, (long long) ld_down);
+        std::exit(1);
+    }
+    // the slices of fused_gr_read_planned's last loop
+    unsigned long long* const d_tmp = (stamp_buf != nullptr && n_tok > kFusedGrMaxT) ? gr_stamp_tmp_ptr((cudaStream_t) stream) : nullptr;
+    bool q8 = false;
+    for (int c0 = 0; c0 < n_tok; c0 += kFusedGrMaxT) {
+        const int ct = n_tok - c0 < kFusedGrMaxT ? n_tok - c0 : kFusedGrMaxT;
+        FusedGrArgs s[kFusedGrMaxT];
+        for (int k = 0; k < ct; ++k) s[k] = a[c0 + k];
+        s[0].q8_cnt = a[0].q8_cnt;
+        q8 = fused_gr_read_multi_slice(s, ct, xn_scratch + (size_t) c0 * D, stream, c0 == 0 ? stamp_buf : d_tmp,
+                                       c0 == 0 ? stamp_i0 : 0, ld_down);
+        if (c0 != 0 && d_tmp != nullptr) gr_stamp_accum_down(stamp_buf, stamp_i0, d_tmp, (cudaStream_t) stream);
+    }
+    return q8;
 }
 
 bool fused_gr_supported(int64_t n_embd, int64_t hc, int64_t hc_lr) {

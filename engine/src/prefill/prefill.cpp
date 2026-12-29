@@ -111,6 +111,7 @@
 #include "strata/kernels/kv_q4.hpp"
 #include "strata/core/layer.hpp"
 #include "strata/core/native_dense.hpp"
+#include "strata/core/row_stride.hpp"
 #include "strata/core/native_head.hpp"
 #include "strata/kernels/verify_kernels.hpp"
 #include "strata/kernels/qsa_decode_attn.hpp"
@@ -267,6 +268,7 @@ void experts_native(const WideBatch&, const NativeGeom&, int, int64_t, const voi
 void set_down_rotation(bool, const float*) {}
 bool p1a_wanted() { return false; }
 void p1a_input(const void*, size_t) {}
+void h11p_input_ld(const void*, int64_t) {}
 bool p1a_used() { return false; }
 bool p1a_takes_pair(int, int) { return false; }
 bool h11p_wanted() { return false; }
@@ -2124,6 +2126,40 @@ struct Prefill::Impl {
     uint8_t* fr_rec = nullptr;
     void* fr_scr = nullptr;
     int64_t fr_xq_rows = 0;
+    uint16_t* act_pad = nullptr;          // STRATA_ROW_PAD=prompt: the FFN half's FP16 rows with a gap after each (pad_act)
+    int64_t act_pad_rows = 0;
+    static constexpr int64_t kActPad = core::row_pad_elems(N, 2);   // 0 where the spacing is no 2 KiB multiple (Flash-Next)
+    static constexpr int64_t kActLd = N + kActPad;
+    /// The `rows` FP16 rows of x16 once more, kActLd halves apart, for a layer whose gate/up runs on native_h11p_kernel; nullptr
+    /// where that does not apply (the switch, the shape, the layer's formats, no memory): the kernel then reads x16 itself.
+    const uint16_t* pad_act(const uint16_t* x16, int64_t rows, int gu_type, int d_type, void* stream) {
+#if defined(STRATA_USE_HIP)
+        static const bool on = [] {
+            const int parts = core::row_pad_parse(std::getenv("STRATA_ROW_PAD"));
+            return parts > 0 && (parts & core::kRowPadPrompt) != 0;
+        }();
+        if (!on || kActPad == 0 || x16 == nullptr || rows < 1 || !fused::h11p_takes_pair(gu_type, d_type)) return nullptr;
+        if (act_pad == nullptr || act_pad_rows < rows) {
+            if (act_pad != nullptr) cudaFree(act_pad);
+            act_pad = nullptr;
+            act_pad_rows = 0;
+            if (cudaMalloc((void**) &act_pad, (size_t) rows * (size_t) kActLd * 2) != cudaSuccess) {
+                (void) cudaGetLastError();
+                act_pad = nullptr;
+                return nullptr;
+            }
+            act_pad_rows = rows;
+            std::fprintf(stderr, "strata prefill: STRATA_ROW_PAD: the prompt experts' FP16 inputs %lld bytes apart instead of %lld "
+                                 "(%.1f MiB for %lld tokens)\n", (long long) kActLd * 2, (long long) N * 2,
+                         (double) rows * (double) kActLd * 2.0 / 1048576.0, (long long) rows);
+        }
+        pad_rows16(x16, act_pad, rows, N, kActLd, stream);
+        return act_pad;
+#else
+        (void) x16; (void) rows; (void) gu_type; (void) d_type; (void) stream;
+        return nullptr;
+#endif
+    }
     // OWN-I8 (STRATA_EXPERT_I8=1, native_expert_i8): kI8RecBytes of device memory - the group tables of one launch (blob pointers, row bounds, the
     // group count); the layer's tokens as q8_1 rows live in fr_xq (the same rows the few-row path quantizes), its scratch is the group's GU rows
     uint8_t* i8_rec = nullptr;
@@ -2399,6 +2435,7 @@ void Prefill::release() {
     }
     if (impl_->p2p_ev) cudaEventDestroy(impl_->p2p_ev);
     if (impl_->copy) cudaStreamDestroy(impl_->copy);
+    if (impl_->act_pad) cudaFree(impl_->act_pad);
     if (impl_->fr_xq) cudaFree(impl_->fr_xq);
     if (impl_->fr_rec) cudaFree(impl_->fr_rec);
     if (impl_->fr_scr) cudaFree(impl_->fr_scr);
@@ -5108,6 +5145,30 @@ const core::WeightRef* need(const core::LayerView& v, const char* suffix, std::s
     if (!r) err = v.name(suffix) + " is missing";
     return r;
 }
+// STRATA_ROW_PAD (core/row_stride.hpp): the loader may have left a gap after each row of a hyper-connection down matrix or a
+// router, for the decode kernels.  The prompt's GEMMs read every row whole and are bound by the arithmetic, so they keep the
+// contiguous matrix: `take` points `w` at a copy of the reference whose `data` is that view, made on `stream`, and the
+// destructor (after the last GEMM of the scope that reads it) lets the next user of the scratch in.  Nothing for a plain matrix.
+struct RowsView {
+    core::WeightRef ref;
+    void* stream = nullptr;
+    bool router = false;
+    RowsView() = default;
+    RowsView(const RowsView&) = delete;
+    RowsView& operator=(const RowsView&) = delete;
+    bool take(const core::WeightRef*& w, bool is_router, void* s, const char* name, std::string& err) {
+        if (w->data != nullptr || w->strided == nullptr) return true;
+        ref = *w;
+        ref.data = core::NativeDense::rows_view(*w, s, is_router, 0);
+        if (ref.data == nullptr) { err = std::string("prefill: no contiguous copy of ") + name + " (STRATA_ROW_PAD)"; return false; }
+        stream = s;
+        router = is_router;
+        w = &ref;
+        return true;
+    }
+    bool on() const { return ref.data != nullptr; }
+    ~RowsView() { if (ref.data != nullptr) core::NativeDense::rows_release(stream, router); }
+};
 // STRATA_COLD_TRACE=1 (diagnostic): the wall time of the first 80 dense projections of the process, each synchronized, to show
 // which first calls pay a one-time cost (library / code object loads).
 struct ColdTrace {
@@ -5170,7 +5231,7 @@ bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, 
     const bool ct = g_cold.begin();
     // hc_bf16_view (w->hc_q8) and STRATA_HC_REQ8 (w->q8_scale) expand into reused scratch buffers;
     // never key the MXFP8 weight cache by a transient scratch address across layers.
-    const bool transient_w = (w->hc_q8 != nullptr || w->q8_scale != nullptr);
+    const bool transient_w = (w->hc_q8 != nullptr || w->q8_scale != nullptr || w->strided != nullptr);
     gm.set_bf16_nocache(transient_w);
     gm.bf16(X, wb, Y, T, w->ne1 > 0 ? w->ne1 : 1, w->ne0, ldy, 0.0f, ldx, x_f16);
     if (ct) g_cold.end("bf16", name, T, w->ne1, w->ne0);
@@ -6880,6 +6941,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 const core::WeightRef *wn = need(v, sn.c_str(), err), *wd = need(v, sd.c_str(), err),
                                       *wu = need(v, su.c_str(), err), *wi = need(v, si.c_str(), err);
                 if (!wn || !wd || !wu || !wi) return false;
+                RowsView wd_rows;   // STRATA_ROW_PAD
+                if (!wd_rows.take(wd, false, m.cs, sd.c_str(), err)) return false;
                 // STRATA_HC_Q8 without a bf16 copy: this path's GEMMs read bf16, so the matrices are dequantized per half
                 core::WeightRef wd_q8, wu_q8;
                 if (!wd->data && wd->hc_q8 && !wu->data && wu->hc_q8) {
@@ -8056,6 +8119,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                           *wsu = need(v, "ffn_up_shexp.weight", err),
                                           *wsd = need(v, "ffn_down_shexp.weight", err);
                     if (!wr || !wgi || !wsg || !wsu || !wsd) return false;
+                    RowsView wr_rows;   // STRATA_ROW_PAD
+                    if (!wr_rows.take(wr, true, m.cs, "ffn_gate_inp.weight", err)) return false;
                     pt.mark(kPfRouter, cs);
                     const bool defer_shared_early = !stream_all && stream_ahead_enabled();
                     bool rsh_cat_done = false;
@@ -8066,7 +8131,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         !loop_on &&
 #endif
                         wr->kind == core::WeightKind::Bf16InF32 && wgi->kind == core::WeightKind::Bf16InF32 &&
-                        wr->data && wgi->data && wr->q8_scale == nullptr && wgi->q8_scale == nullptr &&
+                        wr->data && !wr_rows.on() && wgi->data && wr->q8_scale == nullptr && wgi->q8_scale == nullptr &&
                         wsg->native_data && wsu->native_data &&
                         m.g->n_expert == 256 && wr->ne1 == 256 && wsg->ne1 == kFF && wsu->ne1 == kFF &&
                         wgi->ne1 <= 1 && wr->ne0 == N && wsg->ne0 == N && wsu->ne0 == N && wgi->ne0 == N) {
@@ -8352,7 +8417,10 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         // (a folded trellis down: H rotated inside experts_native; off again after the layer's launches)
                         if (fused_nat && had_d) fused::set_down_rotation(true, had_sh);
                         // STRATA_PF_P1A=1 (gfx1151): the layer input's FP16 rows for the P1A kernels (p1a_input keeps nullptr otherwise)
-                        if (fused_nat && !fp4_nat && !fp8_nat) fused::p1a_input(had_gu ? nullptr : m.mixed_h, m.H_bytes);
+                        if (fused_nat && !fp4_nat && !fp8_nat) {
+                            fused::p1a_input(had_gu ? nullptr : m.mixed_h, m.H_bytes);
+                            if (!had_gu && !had_d) fused::h11p_input_ld(m.pad_act(m.mixed_h, T, mmq_gt, mmq_dt, m.cs), Impl::kActLd);
+                        }
                         bool p1a_layer = false;
                         fused::group(m.ids, T * K, (int) K, (int) m.g->n_expert, m.GU, m.slot_dev, m.src_dev, m.cs);
                         // launches over the experts in id order, each at most kMaxBatch experts (STRATA_PF_BATCH: below)
@@ -9239,6 +9307,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         const bool fz_fp4 = fz_staged && mmq_gt == kTypeNvfp4Staged && mmq_dt == kTypeNvfp4Staged &&
                                             compiled_nvfp4_w4a4_for((int) l);
                         const bool fz_fp8 = !fz_fp4 && fz_staged && fp8_supported;
+                        const uint16_t* fz_xpad = nullptr;   // STRATA_ROW_PAD: the layer's inputs with gaps, once for all its batches
                         if (fz_staged) {
                             fz_staged_l = true;
                             if (!use_mmq) {   // a fused-only layer (the class default, or STRATA_PF_STAGED_FO=1): said once
@@ -9254,6 +9323,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             if (fz_fp4) fp4_tc::quantize_act(m.mixed, T, N, m.Xq, m.cs);
                             else if (fz_fp8) fp8_mxf_tc::quantize_act(m.mixed, T, N, m.Xq, m.cs);
                             else fused::quantize_act_native(m.mixed, T, N, m.Xq, m.cs);
+                            if (!fz_fp4 && !fz_fp8) fz_xpad = m.pad_act(m.mixed_h, T, mmq_gt, mmq_dt, m.cs);   // (fz_staged: neither half is folded)
                         }
                         if (i8_l) {   // the layer's T tokens as q8_1 rows, once (the grouped kernels' activations)
                             if (static bool said = false; !said) {
@@ -10212,6 +10282,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 pt.mark(kPfGemmGU, cs);
                                 // Expose FP16 layer inputs (m.mixed_h) to native_h11p_kernel (STRATA_PF_F16=2) on staged partial-cache discrete gfx11
                                 fused::p1a_input(had_gu ? nullptr : m.mixed_h, m.H_bytes);
+                                fused::h11p_input_ld(fz_xpad, Impl::kActLd);
                                 // the layer's tables (group_bounds, before the walk) and rows: the batch's experts are local indices of them
                                 if (fz_fp4) fp4_tc::experts(fz_b, fz_geom, (int) order.size(), T * K, m.GU, m.Xq, m.src_dev, m.H, m.Dm, m.cs, false, nullptr);
                                 else if (fz_fp8) fp8_mxf_tc::experts(fz_b, fz_geom, (int) order.size(), T * K, m.GU, m.Xq, m.src_dev, m.H, m.Dm, m.cs, false, nullptr);
@@ -12306,6 +12377,8 @@ bool Prefill::run_suffix_batch(const std::vector<Seg>& segs, std::string& err) {
         const core::WeightRef *wn = need(v, sn.c_str(), err), *wd = need(v, sd.c_str(), err),
                               *wu = need(v, su.c_str(), err), *wi = need(v, si.c_str(), err);
         if (!wn || !wd || !wu || !wi) return false;
+        RowsView wd_rows;   // STRATA_ROW_PAD
+        if (!wd_rows.take(wd, false, cs, sd.c_str(), err)) return false;
         core::WeightRef wd_q8, wu_q8;
         if (!wd->data && wd->hc_q8 && !wu->data && wu->hc_q8) {
             wd_q8 = *wd; wu_q8 = *wu;
@@ -12722,6 +12795,8 @@ bool Prefill::run_suffix_batch(const std::vector<Seg>& segs, std::string& err) {
                                   *wsu = need(v, "ffn_up_shexp.weight", err),
                                   *wsd = need(v, "ffn_down_shexp.weight", err);
             if (!wr || !wgi || !wsg || !wsu || !wsd) return false;
+            RowsView wr_rows;   // STRATA_ROW_PAD
+            if (!wr_rows.take(wr, true, cs, "ffn_gate_inp.weight", err)) return false;
             if (wgi->kind != core::WeightKind::Bf16InF32) { err = "prefill (suffix batch): shared gate is not BF16"; return false; }
             for (const SuffixSlice& sl : sb.slices) {
                 const uint16_t* mbf_s = m.mixed_bf + sl.off * N;
@@ -13929,6 +14004,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                     const core::WeightRef *wn = need(v, sn.c_str(), err), *wd = need(v, sd.c_str(), err),
                                           *wu = need(v, su.c_str(), err), *wi = need(v, si.c_str(), err);
                     if (!wn || !wd || !wu || !wi) return false;
+                    RowsView wd_rows;   // STRATA_ROW_PAD
+                    if (!wd_rows.take(wd, false, cs, sd.c_str(), err)) return false;
                     // STRATA_HC_Q8 without a bf16 copy (0.2.2's run_impl): this path's GEMMs read bf16, so the matrices
                     // are dequantized per half
                     core::WeightRef wd_q8, wu_q8;
@@ -14172,6 +14249,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                                               *wsu = need(v, "ffn_up_shexp.weight", err),
                                               *wsd = need(v, "ffn_down_shexp.weight", err);
                         if (!wr || !wgi || !wsg || !wsu || !wsd) return false;
+                        RowsView wr_rows;   // STRATA_ROW_PAD
+                        if (!wr_rows.take(wr, true, cs, "ffn_gate_inp.weight", err)) return false;
                         pt.mark(kPfRouter, cs);
                         if (!bf16_proj(m.gemm, wr, m.mixed_bf, m.logits, T, v.name("ffn_gate_inp.weight"), err, 0, m.mixed_bf_lo)) return false;
                         route(m.logits, lb.ids + t0 * K, lb.w + t0 * K, T, m.g->n_expert, cs);

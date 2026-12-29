@@ -40,6 +40,7 @@
 #include "strata/core/volta_forever.hpp"
 #include "strata/core/device_error_exit.hpp"
 #if defined(STRATA_USE_HIP) && defined(__linux__)
+#include "strata/kernels/bf16_gemv.hpp"
 #include "strata/kernels/fused_gr.hpp"   // fused_gr_check, called early on an integrated gfx11 (kfd_quiet.hpp, LOAD)
 #endif
 #include "strata/core/page_cache_drop.hpp"
@@ -113,6 +114,7 @@ bool conversation_session_zero_prefix(SessionState& s, const ModelGeometry& g, i
 #include "strata/program/slot_slim.hpp"
 #include "strata/core/layout.hpp"
 #include "strata/core/session.hpp"
+#include "strata/core/row_stride.hpp"
 #include "strata/core/weights.hpp"
 #include "strata/core/pf_alias.hpp"
 #include "strata/execution/engine_builder.hpp"
@@ -7921,8 +7923,63 @@ int main(int argc, char** argv) {
         load_t0 = t;
         return seconds;
     };
+    // STRATA_ROW_PAD (opt-in, the same bits; strata/core/row_stride.hpp): 128 B after each row of the BF16 matrices whose rows
+    // are a multiple of 2 KiB apart, which gfx11 reads slower.  One GPU, the weights loaded here; the prompt part of the switch
+    // is prefill.cpp's.
+    std::set<std::string> pad_rows;
+    {
+        const char* const pad_text = ::strata::program::RuntimeConfig::value("STRATA_ROW_PAD");
+        const int pad_parts = strata::core::row_pad_parse(pad_text);
+        if (pad_parts < 0)
+            std::fprintf(stderr, "strata generate: STRATA_ROW_PAD=%s is not 0, 1 or a list of hc, router, prompt: nothing is padded\n", pad_text);
+        if (pad_parts > 0) {
+            int want = pad_parts & (strata::core::kRowPadHc | strata::core::kRowPadRouter);
+            const char* why = nullptr;
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+            cudaDeviceProp pad_dev{};
+            int pad_id = 0;
+            if (cudaGetDevice(&pad_id) != cudaSuccess || cudaGetDeviceProperties(&pad_dev, pad_id) != cudaSuccess ||
+                !strata::kernels::gfx_arch_is_gfx11_wmma(pad_dev.gcnArchName)) {
+                (void) cudaGetLastError();
+                why = "it is for the gfx11 cards (RDNA3)";
+            } else if (multi_gpu) {
+                why = "a layer split is not covered";
+            }
+            if (why == nullptr && (want & strata::core::kRowPadHc)) {
+                // only the rdna read takes the spacing: its check on this card runs now, before the layout is chosen
+                const char* const rq = ::strata::program::RuntimeConfig::value("STRATA_HC_Q8_REQUANT");
+                const char* const ps = ::strata::program::RuntimeConfig::value("STRATA_HC_PERSIST");
+                strata::kernels::fused_gr_check();
+                if (hc_q8 || (rq != nullptr && rq[0] == '1')) {
+                    want &= ~strata::core::kRowPadHc;
+                    std::fprintf(stderr, "strata generate: STRATA_ROW_PAD: the hyper-connection rows are 8-bit in this run, they do not have the spacing\n");
+                } else if (ps != nullptr && ps[0] == '1') {   // another kernel with other rounding: spacing the rows out would switch it off
+                    want &= ~strata::core::kRowPadHc;
+                    std::fprintf(stderr, "strata generate: STRATA_ROW_PAD: the hyper-connection rows stay as they are (STRATA_HC_PERSIST=1 reads them)\n");
+                } else if (!strata::kernels::fused_gr_ld_supported()) {
+                    want &= ~strata::core::kRowPadHc;
+                    std::fprintf(stderr, "strata generate: STRATA_ROW_PAD: the hyper-connection rows stay as they are (it needs the rdna read, "
+                                         "STRATA_HIP_FAST_DEC=1 or STRATA_GR_RDNA=1)\n");
+                }
+            }
+            if (why == nullptr && (want & strata::core::kRowPadRouter)) {
+                const char* const rf = ::strata::program::RuntimeConfig::value("STRATA_ROUTER_FUSED");
+                if ((rf != nullptr && std::atoi(rf) != 0) ||   // the fused router and plan kernel reads contiguous rows
+                    !strata::kernels::bf16_gemv_fp32_mmvf_ld_supported(g.n_embd, g.n_embd + strata::core::row_pad_elems(g.n_embd, 2))) {
+                    want &= ~strata::core::kRowPadRouter;
+                    std::fprintf(stderr, "strata generate: STRATA_ROW_PAD: the router rows stay as they are (%s)\n",
+                                 rf != nullptr && std::atoi(rf) != 0 ? "STRATA_ROUTER_FUSED=1 reads them" : "no kernel for this row length");
+                }
+            }
+#else
+            why = "it is for the gfx11 cards (RDNA3)";
+#endif
+            if (why != nullptr) std::fprintf(stderr, "strata generate: STRATA_ROW_PAD does nothing for the weights here: %s\n", why);
+            else strata::core::row_pad_names(want, g.n_layers, pad_rows);
+        }
+    }
     if (!metal_window_slim) {
-        if (!strata::core::WeightTable::pool_bytes(o.pack, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
+        if (!strata::core::WeightTable::pool_bytes(o.pack, pool_bytes, err, skip.empty() ? nullptr : &skip, &pad_rows)) {
             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
             return 1;
         }
@@ -7965,7 +8022,7 @@ int main(int argc, char** argv) {
         }
         mem_mark("the CUDA context and the weight arena");
         load_t0 = std::chrono::steady_clock::now();
-        if (!wt.load(o.pack, arena, pool_bytes, err, skip.empty() ? nullptr : &skip)) {
+        if (!wt.load(o.pack, arena, pool_bytes, err, skip.empty() ? nullptr : &skip, &pad_rows)) {
             std::fprintf(stderr, "strata generate: %s\n", err.c_str());
             return 1;
         }
@@ -7995,6 +8052,13 @@ int main(int argc, char** argv) {
                      native_dense.tensor_count(), (double) native_dense.weight_bytes() / (1024.0 * 1024.0), load_s());
     } else if (metal_window_slim && !o.native_dense_gguf.empty()) {
         std::fprintf(stderr, "strata generate: Metal window reads native projections from the GGUF; skipping CUDA-shaped projection copies\n");
+    }
+    if (!pad_rows.empty()) {   // after native_dense.load, which starts from an empty NativeDense
+        uint64_t view_b = 0;
+        if (!native_dense.prepare_rows_view(wt, view_b, err)) { std::fprintf(stderr, "strata generate: %s\n", err.c_str()); return 1; }
+        std::fprintf(stderr, "strata generate: STRATA_ROW_PAD: %zu matrices with 128 B after each row (+%.2f MiB), %.2f MiB for the "
+                             "contiguous copies the prompt reads\n", wt.report().row_padded, (double) wt.report().row_pad_bytes / 1048576.0,
+                     (double) view_b / 1048576.0);
     }
     mem_mark("the native dense projections");   // ONE-ENG VRAM census (STRATA_TRACE=1)
     // ---- THE LAYER SPLIT'S SPILL WALK, STEP 1: THE TRIM.  CUDA0 holds the whole dense set now; every later card is about to load a copy of it (3.5 GiB for IQ3_S), which on a
@@ -15247,7 +15311,7 @@ int main(int argc, char** argv) {
             const size_t n_el = (size_t) (g.n_expert * g.n_embd);
             if (w != nullptr && w->kind == strata::core::WeightKind::Bf16InF32 && w->bytes == n_el * 2) {
                 routers[(size_t) l].resize(n_el);
-                ok = cudaMemcpy(routers[(size_t) l].data(), w->data, (size_t) w->bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
+                ok = strata::core::WeightTable::copy_rows_to_host(*w, routers[(size_t) l].data());
             } else if (kqp_spill_on && w != nullptr && w->kind == strata::core::WeightKind::F32 && w->bytes == n_el * 4) {   // F32 routers: the STRATA_KQP_SPILL look-ahead only; off: "routers are not BF16" as in 0.2.33
                 std::vector<float> tmp(n_el);
                 ok = cudaMemcpy(tmp.data(), w->data, (size_t) w->bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
@@ -15462,7 +15526,7 @@ int main(int argc, char** argv) {
                      w->bytes == (uint64_t) (g.n_expert * g.n_embd) * 2;
                 if (!ok) break;
                 routers[(size_t) l].resize((size_t) (g.n_expert * g.n_embd));
-                ok = cudaMemcpy(routers[(size_t) l].data(), w->data, (size_t) w->bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
+                ok = strata::core::WeightTable::copy_rows_to_host(*w, routers[(size_t) l].data());
             }
             if (ok) {
                 drive.l3_routers = std::move(routers);

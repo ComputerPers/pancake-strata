@@ -22,7 +22,7 @@ namespace strata::kernels {
 bool rdna_gr_enabled();
 bool rdna_gr_q8_no_cnt();
 void rdna_gr_read_multi(const FusedGrArgs* a, int n_tok, float* scratch, void* stream,
-                        unsigned long long* sb = nullptr, int si = 0);
+                        unsigned long long* sb = nullptr, int si = 0, int64_t ld_down = 0);
 void rdna_gr_init();
 void rdna_gr_mark_bad(int dev);
 
@@ -144,8 +144,9 @@ __device__ __forceinline__ void ld_q8_8(const uint8_t* __restrict__ row, int j, 
 }
 
 // #9039 piece 1 (STRATA_GR_LOADS=1, opt-in): issue all tokens' global/LDS loads side-by-side instead of serially per token.
-template <int T, int RW, bool PAR_LOADS = false>
-__global__ void __launch_bounds__(TH) rdna_gr_down(RdnaGr m) {
+// STRATA_ROW_PAD: LD = the down rows start `ld_down` elements apart (core/row_stride.hpp); without it `ld_down` is not read.
+template <int T, int RW, bool PAR_LOADS = false, bool LD = false>
+__global__ void __launch_bounds__(TH) rdna_gr_down(RdnaGr m, int ld_down) {
     __shared__ __align__(16) float xs[T][H];
     __shared__ float sq[WV][T];
     const int t = threadIdx.x, lane = t & 31, wv = t >> 5;
@@ -156,7 +157,8 @@ __global__ void __launch_bounds__(TH) rdna_gr_down(RdnaGr m) {
     for (int r = 0; r < RW; ++r) {
         const int row = (rg * WV + wv) * RW + r;
         act[r] = row < LR || (row < PR && m.a[0].w_inject != nullptr);
-        const uint16_t* wbase = row < LR ? m.a[0].w_down + (size_t) row * D : m.a[0].w_inject + (size_t) (row - LR) * D;
+        const size_t wstride = LD ? (size_t) ld_down : (size_t) D;
+        const uint16_t* wbase = row < LR ? m.a[0].w_down + (size_t) row * wstride : m.a[0].w_inject + (size_t) (row - LR) * D;
         const uint4* w4 = reinterpret_cast<const uint4*>(wbase + c * N + h * H);
         if (act[r]) {
 #pragma unroll
@@ -949,8 +951,16 @@ bool gr_fused_requested() {
 }
 
 template <int T>
-void launch_gr(const RdnaGr& m, cudaStream_t st, unsigned long long* sb, int si, int dev) {
+void launch_gr(const RdnaGr& m, cudaStream_t st, unsigned long long* sb, int si, int dev, int ld_down) {
     if (sb) gpu_stamp(sb, si, st);
+    if (ld_down != 0) {   // STRATA_ROW_PAD: BF16 rows only (rdna_gr_read_multi checked it); the up read is the default one's
+        const dim3 gd((PR + 2 * WV - 1) / (2 * WV), 2 * HC);
+        if (gr_loads_requested()) rdna_gr_down<T, 2, true, true><<<gd, TH, 0, st>>>(m, ld_down);
+        else                      rdna_gr_down<T, 2, false, true><<<gd, TH, 0, st>>>(m, ld_down);
+        if (sb) gpu_stamp(sb, si + 1, st);
+        rdna_gr_up<T><<<UB, TH, 0, st>>>(m);
+        return;
+    }
     if (m.a[0].q8_down != nullptr && m.a[0].q8_up != nullptr) {
         const int qm = rdna_gr_q8_a8_mode();
         constexpr int kQ8Rw = (LR % (4 * WV) == 0) ? 4 : 2;
@@ -995,9 +1005,9 @@ void launch_gr(const RdnaGr& m, cudaStream_t st, unsigned long long* sb, int si,
         return;
     }
     if (gr_loads_requested())
-        rdna_gr_down<T, 2, true><<<dim3((PR + 2 * WV - 1) / (2 * WV), 2 * HC), TH, 0, st>>>(m);
+        rdna_gr_down<T, 2, true><<<dim3((PR + 2 * WV - 1) / (2 * WV), 2 * HC), TH, 0, st>>>(m, 0);
     else
-        rdna_gr_down<T, 2, false><<<dim3((PR + 2 * WV - 1) / (2 * WV), 2 * HC), TH, 0, st>>>(m);
+        rdna_gr_down<T, 2, false><<<dim3((PR + 2 * WV - 1) / (2 * WV), 2 * HC), TH, 0, st>>>(m, 0);
     if (sb) gpu_stamp(sb, si + 1, st);
     rdna_gr_up<T><<<UB, TH, 0, st>>>(m);
 }
@@ -1047,7 +1057,13 @@ void rdna_gr_mark_bad(int dev) {
 }
 
 void rdna_gr_read_multi(const FusedGrArgs* a, int n_tok, float* scratch, void* stream,
-                        unsigned long long* sb, int si) {
+                        unsigned long long* sb, int si, int64_t ld_down) {
+    if (ld_down == D) ld_down = 0;
+    if (ld_down != 0 && (ld_down < D || ld_down > (1 << 30) || ld_down % 8 != 0 || a[0].w_down == nullptr || a[0].w_up == nullptr ||
+                         a[0].q8_down != nullptr || a[0].s_down != nullptr || a[0].s_up != nullptr)) {
+        std::fprintf(stderr, "rdna_gr_read_multi: down rows %lld apart need BF16 weights and whole 16-byte loads\n", (long long) ld_down);
+        std::exit(1);
+    }
     RdnaGr m;
     for (int t = 0; t < n_tok; ++t) m.a[t] = a[t];
     m.part = scratch;
@@ -1059,15 +1075,40 @@ void rdna_gr_read_multi(const FusedGrArgs* a, int n_tok, float* scratch, void* s
         m.bar = g_gr_bar[dev];
     }
     cudaStream_t st = (cudaStream_t) stream;
+    const int ld = (int) ld_down;
     switch (n_tok) {
-        case 1: launch_gr<1>(m, st, sb, si, dev); break;
-        case 2: launch_gr<2>(m, st, sb, si, dev); break;
-        case 3: launch_gr<3>(m, st, sb, si, dev); break;
-        case 4: launch_gr<4>(m, st, sb, si, dev); break;
-        case 5: launch_gr<5>(m, st, sb, si, dev); break;
-        case 6: launch_gr<6>(m, st, sb, si, dev); break;
-        case 7: launch_gr<7>(m, st, sb, si, dev); break;
-        default: launch_gr<8>(m, st, sb, si, dev); break;
+        case 1: launch_gr<1>(m, st, sb, si, dev, ld); break;
+        case 2: launch_gr<2>(m, st, sb, si, dev, ld); break;
+        case 3: launch_gr<3>(m, st, sb, si, dev, ld); break;
+        case 4: launch_gr<4>(m, st, sb, si, dev, ld); break;
+        case 5: launch_gr<5>(m, st, sb, si, dev, ld); break;
+        case 6: launch_gr<6>(m, st, sb, si, dev, ld); break;
+        case 7: launch_gr<7>(m, st, sb, si, dev, ld); break;
+        default: launch_gr<8>(m, st, sb, si, dev, ld); break;
+    }
+}
+
+namespace {
+__global__ void bf16_unpad_rows_kernel(const uint16_t* __restrict__ src, int64_t ld, uint16_t* __restrict__ dst, int64_t n_in,
+                                       int64_t n) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;   // one uint4 (8 BF16)
+    if (i >= n) return;
+    const int64_t per = n_in / 8, r = i / per, j = i - r * per;
+    reinterpret_cast<uint4*>(dst + r * n_in)[j] = reinterpret_cast<const uint4*>(src + r * ld)[j];
+}
+}  // namespace
+
+void bf16_unpad_rows(const uint16_t* src, int64_t ld, uint16_t* dst, int64_t n_in, int64_t n_out, void* stream) {
+    if (src == nullptr || dst == nullptr || n_in < 8 || n_in % 8 != 0 || ld < n_in || ld % 8 != 0 || n_out < 1) {
+        std::fprintf(stderr, "bf16_unpad_rows: invalid arguments\n");
+        std::exit(1);
+    }
+    const int64_t n = n_in / 8 * n_out;
+    bf16_unpad_rows_kernel<<<(unsigned) ((n + 255) / 256), 256, 0, (cudaStream_t) stream>>>(src, ld, dst, n_in, n);
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) {
+        std::fprintf(stderr, "bf16_unpad_rows: %s\n", cudaGetErrorString(e));
+        std::exit(1);
     }
 }
 
@@ -1075,7 +1116,13 @@ void rdna_gr_read_multi(const FusedGrArgs* a, int n_tok, float* scratch, void* s
 
 bool rdna_gr_q8_no_cnt() { return false; }
 bool rdna_gr_enabled() { return false; }
-void rdna_gr_read_multi(const FusedGrArgs*, int, float*, void*, unsigned long long*, int) {}
+void rdna_gr_read_multi(const FusedGrArgs*, int, float*, void*, unsigned long long*, int, int64_t) {}
+#if defined(__HIPCC__)
+void bf16_unpad_rows(const uint16_t*, int64_t, uint16_t*, int64_t, int64_t, void*) {   // no padded rows on this card (generate.cpp)
+    std::fprintf(stderr, "bf16_unpad_rows: not in this build\n");
+    std::exit(1);
+}
+#endif
 void rdna_gr_init() {}
 void rdna_gr_mark_bad(int) {}
 

@@ -72,4 +72,14 @@ bool bf16_gemv_fp32_mmvf_multi_aux(const float* x, int64_t ldx, const uint16_t* 
                                    int64_t n_in, int64_t n_out, int n_tok, const uint16_t* w_aux, float* y_aux,
                                    int64_t ldy_aux, void* stream);
 
+/// STRATA_ROW_PAD (core/row_stride.hpp), HIP only: the two calls above for a weight whose rows start `ldw` >= n_in elements
+/// apart (w_aux is one row and has no spacing).  Every output is bitwise the contiguous call's.  Ask _ld_supported first: rows
+/// the block size of 256 threads serves (2,048 and 2,560 values among them); the other two throw where it says no.
+bool bf16_gemv_fp32_mmvf_ld_supported(int64_t n_in, int64_t ldw);
+void bf16_gemv_fp32_mmvf_multi_ld(const float* x, int64_t ldx, const uint16_t* w, int64_t ldw, float* y, int64_t ldy,
+                                  int64_t n_in, int64_t n_out, int n_tok, void* stream);
+bool bf16_gemv_fp32_mmvf_multi_aux_ld(const float* x, int64_t ldx, const uint16_t* w, int64_t ldw, float* y, int64_t ldy,
+                                      int64_t n_in, int64_t n_out, int n_tok, const uint16_t* w_aux, float* y_aux,
+                                      int64_t ldy_aux, void* stream);
+
 }  // namespace strata::kernels

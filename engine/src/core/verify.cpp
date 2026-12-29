@@ -2967,6 +2967,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     else if (strata::kernels::cpu::expert_layout().native) a.q8_mixed = nat_xq_ + (size_t) t * (N / 32) * 36;
                 }
             }
+#if defined(STRATA_USE_HIP)
+            if (wd[half]->strided != nullptr && wd[half]->hc_q8 == nullptr) {   // STRATA_ROW_PAD: the down rows have gaps (row_stride.hpp)
+                for (int t = 0; t < n; ++t) fa[t].w_down = (const uint16_t*) wd[half]->strided;
+                return strata::kernels::fused_gr_read_multi_ld(fa, n, wd[half]->ld, xn_ + (size_t) tb * HC * N, cs,
+                                                               (prof_on_ && grp == 0) ? prof_ : nullptr, (int) (l * kProfPer + (half == 0 ? 27 : 30)));
+            }
+#endif
             if (strata::kernels::fused_gr_read_persist(fa, n, cs)) return false;   // STRATA_HC_PERSIST=1; q8_mixed is never set there
             return gr_read(fa, n, xn_ + (size_t) tb * HC * N, cs, (prof_on_ && grp == 0) ? prof_ : nullptr,
                                 (int) (l * kProfPer + (half == 0 ? 27 : 30)));
@@ -4747,6 +4754,23 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         // the window's rows routed in 2 launches (one router GEMV reading the weight once, one
         // top-10) instead of 2 per token; every row's arithmetic is the single-token call's (STRATA_DEC_BATCH=0: old)
         const WeightRef* w_router = v.get("ffn_gate_inp.weight");
+        // STRATA_ROW_PAD: a router with gaps after its rows has no `data`; the two reads below take its spacing
+#if defined(STRATA_USE_HIP)
+        const bool router_pad = w_router != nullptr && w_router->strided != nullptr;
+        auto router_gemv = [&] {
+            if (router_pad)
+                bf16_gemv_fp32_mmvf_multi_ld(mixed_ + tb * N, N, (const uint16_t*) w_router->strided, w_router->ld, logits_ + tb * NE, NE, N,
+                                             NE, n, cs);
+            else
+                bf16_gemv_fp32_mmvf_multi(mixed_ + tb * N, N, (const uint16_t*) w_router->data, logits_ + tb * NE, NE, N, NE, n, cs);
+        };
+#else
+        constexpr bool router_pad = false;
+        auto router_gemv = [&] {
+            bf16_gemv_fp32_mmvf_multi(mixed_ + tb * N, N, (const uint16_t*) w_router->data, logits_ + tb * NE, NE, N, NE, n, cs);
+        };
+#endif
+        const bool router_here = w_router != nullptr && (w_router->data != nullptr || router_pad);
 #ifdef STRATA_WITH_LOOP
         const bool has_gate_l = loop_on && loop_adapter().has_lora(pass, l, LoopTarget::kMoeGate);
 #endif
@@ -4833,7 +4857,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 #endif
         // the batched native router: Flash-Next's 512 x 10 for 2+ rows; on the q4_lite shape (qwen4-opt) the 256 x 8 for 1+ rows
         const bool route_native_multi = dec_batch && w_router != nullptr &&
-                                        w_router->kind == WeightKind::Bf16InF32 && w_router->data != nullptr &&
+                                        w_router->kind == WeightKind::Bf16InF32 && router_here &&
                                         native_router_enabled() &&
                                         ((n > 1 && NE == 512 && K == 10) || (n >= 1 && strata::core::q4_router_fast(NE, K)));
 #endif
@@ -4841,10 +4865,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             // Router + ScalarGate + VRAM-sorted RoutePlan + SharedGU + SwiGLU+Q8 + SharedDown already done in 1 coop launch!
         } else
 #ifdef STRATA_WITH_LOOP
-        if (has_gate_l && w_router != nullptr && w_router->kind == WeightKind::Bf16InF32 && w_router->data != nullptr) {
+        if (has_gate_l && w_router != nullptr && w_router->kind == WeightKind::Bf16InF32 && router_here) {
             try {
-                bf16_gemv_fp32_mmvf_multi(mixed_ + tb * N, N, (const uint16_t*) w_router->data, logits_ + tb * NE, NE, N,
-                                          NE, n, cs);
+                router_gemv();
                 loop_lora_add(mixed_ + (size_t) tb * N, (int) N, logits_ + (size_t) tb * NE, (int) NE, pass, l,
                               LoopTarget::kMoeGate, n, cs);
                 if (native_router_enabled() && NE == 512 && K == 10)
@@ -4856,14 +4879,14 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         } else if (route_native_multi) {
 #else
         } else if (dec_batch && n > 1 && w_router != nullptr && w_router->kind == WeightKind::Bf16InF32 &&
-                   w_router->data != nullptr && native_router_enabled() && NE == 512 && K == 10) {
+                   router_here && native_router_enabled() && NE == 512 && K == 10) {
 #endif
 #else
 #ifdef STRATA_Q4_OPT
         if (route_native_multi) {
 #else
         if (dec_batch && n > 1 && w_router != nullptr && w_router->kind == WeightKind::Bf16InF32 &&
-            w_router->data != nullptr && native_router_enabled() && NE == 512 && K == 10) {
+            router_here && native_router_enabled() && NE == 512 && K == 10) {
 #endif
 #endif
             try {
@@ -4886,7 +4909,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     (void) ar_router_logged;
                 }
                 bool router_fused_done = false;
-                if (NE == 256 && K == 8 && N == 2048 && (n == 1 || (n >= 5 && n <= 8)) &&
+                if (NE == 256 && K == 8 && N == 2048 && (n == 1 || (n >= 5 && n <= 8)) && !router_pad &&
                     router_gemv_and_plan_256x8_enabled()) {
                     const bool want_plan = ar_want_fused_plan;
                     const uint16_t* w_aux_ptr = (w_sgi != nullptr && w_sgi->kind == WeightKind::Bf16InF32 && w_sgi->data != nullptr)
@@ -4909,6 +4932,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 if (!router_fused_done) {
 #endif
                 if (w_sgi != nullptr && w_sgi->kind == WeightKind::Bf16InF32 && w_sgi->data != nullptr) {
+#if defined(STRATA_USE_HIP)
+                    if (router_pad)
+                        sg_ready = bf16_gemv_fp32_mmvf_multi_aux_ld(mixed_ + tb * N, N, (const uint16_t*) w_router->strided, w_router->ld,
+                                                                    logits_ + tb * NE, NE, N, NE, n,
+                                                                    (const uint16_t*) w_sgi->data, sh_g_ + tb, 1, cs);
+                    else
+#endif
                     sg_ready = bf16_gemv_fp32_mmvf_multi_aux(mixed_ + tb * N, N, (const uint16_t*) w_router->data,
                                                              logits_ + tb * NE, NE, N, NE, n,
                                                              (const uint16_t*) w_sgi->data, sh_g_ + tb, 1, cs);
@@ -4917,9 +4947,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         strata::dispatch::Stats::get().note("wide_lfuse_16_gate");
                     }
                 }
-                if (!sg_ready)
-                bf16_gemv_fp32_mmvf_multi(mixed_ + tb * N, N, (const uint16_t*) w_router->data, logits_ + tb * NE, NE, N,
-                                          NE, n, cs);
+                if (!sg_ready) router_gemv();
 #ifdef STRATA_Q4_OPT
                 if (NE == 256) {   // qwen4-opt: top-8 on the logits; with every expert resident the plan rides in the same launch
                     static const bool route_w64_on = [] {
