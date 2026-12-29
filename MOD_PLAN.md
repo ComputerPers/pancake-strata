@@ -5,6 +5,17 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
 ## 0. STATE NOW (box clock 2026-12-08 about 03:00; the box clock = local EET after the reboot of 2026-12-07; every time in this file is box clock; the older state-note headers '12-08 hh:mm' from 00:00 on ran 3-4 h ahead of the real clock, T-2329, T-2351)
 
+## STATE 2026-12-29 (supersedes the 2026-12-27 block where they differ)
+
+- Fork main is on upstream v0.2.44 (PR #30, merge 42f69fb9b). Qwen4 speed equals the previous install (2 runs each).
+- Quality (next-token logits): Q36 flash attention KL 0.0030, top-1 98.4% (20 requests); Inkling GFX11_FAST KL 0.0024-0.0026, top-1 98.2%; GQA_SHARED KL 0-0.0003, top-1 99.5-100%. Added to the three upstream PRs.
+- `STRATA_NH_Q4K` REJECTED for now: KL 0.158, top-1 83.3% against an identical off arm (96 positions). Local commit only; find the cause before any retry.
+- E1: CPU is about 2-3.5 ms of a 30-35 ms Flash-Next window and under 1 ms of 17 ms on Qwen4; the GPU wait dominates. E5 has little to gain.
+- E2: `--pcie-frac` 0 / 0.25 within noise of the default (0.25 about +3%), 0.5 unstable, 1.0 5-9% slower. Default kept.
+- Flash-Next, decode tok/s edit/code/explain/list, 2 runs: v0.2.44 94/92/74/96; with THP check 96/95/80/100; plus `STRATA_VERIFY_ECAP=1` 104/102/82/105. Neither is in main. ECAP is lossy, quality not measured here. Temperature-0 text already differs between two base runs.
+- Engine tests on RX 7900 XT: 12 of the 21 q4_lite failures were Flash-Next tests run on the wrong geometry; two test bugs fixed; open: native_grouped_parity, hip_prefill_gr_write_norm_parity, native_dense_types_parity (IQ4_XS), q4s_parity (need kernel work), ple_parity (data file absent), conversation_copy_streams_test (driver memory), hip_prefill_fused_iq_q6k (pair not covered on this card).
+- Upstream v0.2.44 host tests are stale in three places (app version 0.2.43 expected, Nemochonk hint keys missing, credit line in VersionPicker).
+
 **STATE 2026-12-27, port onto upstream v0.2.41 (this block comes first; numbers are one RX 7900 XT, 5950X, Qwen4-35B-A3B UD-IQ4_XS unless stated).**
 - `main` is upstream v0.2.41 plus the opt-in ported features and the restored install tiers (fork PR #29).
 - `STRATA_NH_Q4K` (branch `q4k-down-fused`, not merged): Q4_K down on the fused gfx11 prompt kernel. Prefill on vs off: 4K 4732 vs 3221, 16K 5233 vs 3728, 32K 5591 vs 3874 tok/s; decode 177.9 vs 180.1. Gating follows android-imdad/Carnelian `3f5d75803` (Imdad Ismail). Answer quality not measured yet; do not merge before it is.
