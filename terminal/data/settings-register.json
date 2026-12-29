@@ -2053,6 +2053,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_ARENA_LOCK_FIRST",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/pinned.cu",
+     "line": 1055,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1356",
+    "docs/HOW_IT_WORKS.md:72"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "1 (Linux): the expert arena is mlocked (MLOCK_ONFAULT) before any of it is registered with the GPU driver, so memory compaction does not move its pages and the AMD driver does not stop the GPU queues for them; needs vm.compact_unevictable_allowed=0 (printed) and a large enough memory-lock limit, else it says so and registers as before. Same bits. Unset: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_ARENA_MMAP",
    "backends": [
     "cuda-hip",
@@ -2228,6 +2259,36 @@
    "status": "opt-in",
    "owner": "core",
    "note": "[auto] documented for users (docs/AMD_HIP.md:477), 8 more",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ARENA_PIN_SLICE_MIB",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/pinned.cu",
+     "line": 655,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1357"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "N > 0 (Linux): the expert arena is registered with the GPU driver in slices of about N MiB from the start, cut at expert boundaries on a page, instead of in one range; the caps (STRATA_ARENA_PIN_GIB, ttm.pages_limit) still apply. Ignored with STRATA_PIN_BY_NEED. Same bits. Unset: one range.",
    "retire_after": "",
    "retired_in": ""
   },
