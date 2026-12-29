@@ -37458,7 +37458,7 @@ int main(int argc, char** argv) {
                         drafted = true;
                     }
                 }
-                if (mtp_hold_on && drafts_now) {   // (after the retry above, which may be the call that held)
+                if (mtp_hold_on && drafts_now) {   // (a retry above computes the whole chain)
                     mtp_held = drafted && !solo_mtp_oom_skip && mtp.held();
                     hold_n += mtp_held ? 1 : 0;
                 }

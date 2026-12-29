@@ -1373,6 +1373,7 @@ void MtpDrafter::set_draft_history(const int32_t* tail, int64_t n_tail, int32_t 
 }
 
 bool MtpDrafter::drain_pending(std::string& err) {
+    held_.on = false;   // every call that queues work on the drafter comes through here: a held chain cannot be resumed after it
     if (!cs_busy_) return true;
     cs_busy_ = false;
     if (cs_ != nullptr && cudaStreamSynchronize(cs_) != cudaSuccess) {
@@ -3305,7 +3306,7 @@ void MtpDrafter::wait_out(int j) const {
 }
 
 bool MtpDrafter::resume_held(int32_t* drafts, std::string& err, float* probs) {
-    if (!held_.on) { err = "mtp: no held chain to go on with"; return false; }
+    if (!held_.on) { err = "mtp: no held chain to go on with"; return false; }   // none, or the drafter was used since
     held_.on = false;
     const HeldChain& h = held_;
     const OnDevice on_device(device_);
@@ -3357,6 +3358,8 @@ bool MtpDrafter::resume_held(int32_t* drafts, std::string& err, float* probs) {
 
 bool MtpDrafter::draft_long(int T, const int32_t* tokens, int64_t p, int a, int32_t* drafts, std::string& err,
                             float* probs, float min_p, int* n_drafts, DraftResult* result) {
+    const int32_t hold_tok = hold_tok_;
+    hold_tok_ = -1;   // hold_next is for this call only, also when it fails before the round
     if (kv_skipped_) {
         if (result) { *result = {}; if (n_drafts) *n_drafts = 0; }
         err = "mtp: this drafter owns shared weights only (no private K/V)";
@@ -3366,7 +3369,10 @@ bool MtpDrafter::draft_long(int T, const int32_t* tokens, int64_t p, int a, int3
         err = "mtp: draft arguments out of range";
         return false;
     }
-    if (a < max_t_) return draft(std::min(T, max_t_), tokens, p, a, drafts, err, probs, min_p, n_drafts, result);
+    if (a < max_t_) {
+        hold_tok_ = hold_tok;
+        return draft(std::min(T, max_t_), tokens, p, a, drafts, err, probs, min_p, n_drafts, result);
+    }
     // the window's rows: the bound buffer, or the rows draft() would stage from
     const float* rows = (src_R_ != nullptr && src_R_ != window_R_) ? src_R_ : window_R_;
     if (rows == nullptr) { err = "mtp: no window rows bound"; return false; }
@@ -3376,6 +3382,7 @@ bool MtpDrafter::draft_long(int T, const int32_t* tokens, int64_t p, int a, int3
     // of the same buffer: the two never overlap), after the catch-up above has read row 0 on the same stream
     const float* saved = src_R_;
     src_R_ = rows + (size_t) a * (size_t) (g_->hc * g_->n_embd);
+    hold_tok_ = hold_tok;
     const bool ok = draft(1, tokens + a, p + a, 0, drafts, err, probs, min_p, n_drafts, result);
     src_R_ = saved;
     return ok;
