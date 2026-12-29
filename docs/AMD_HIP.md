@@ -346,8 +346,9 @@ them in the server config's `env`, or in the shell.
 
 A decode mat-vec kernel walks along each weight row in a loop. When the row is short, that loop runs once, but the kernel
 still carries the code for more. With `STRATA_MMVQ_ONE_PASS=1` the engine checks the row length when it launches the kernel and
-takes a version without the loop. The sums are made in the same order, so the answers should be the same bits;
-`native_one_pass_parity` checks that on synthetic weights, and `native_one_pass_parity --bench` times the kernels.
+takes a version without the loop. The sums are made in the same order, so the answers should be the same bits. That is the
+goal and not yet a result: `native_one_pass_parity` compares the kernels bit for bit on synthetic weights, and until it has
+passed on your card, treat the switch as one that may change the last digits. `native_one_pass_parity --bench` times the kernels.
 
 It is for RDNA cards (not gfx906) and covers:
 

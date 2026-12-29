@@ -39,8 +39,9 @@ bool native_mmvq_multi_exact();
 void native_mmvq_set_b6_rows(int mode);
 int native_mmvq_b6_rows();
 // STRATA_MMVQ_ONE_PASS (opt-in, default 0; HIP only): rows short enough for one pass of the kernel's K loop take a kernel
-// without the loop, with the same bits: Q4_K, Q5_K, IQ4_XS and IQ4_NL here, and the experts' Q4_K / Q5_K down rows of
-// 512 inputs in native_expert_grouped. 2: that down kernel also loads the weights of its 8 rows before the first dot.
+// without the loop, meant to keep the same bits (native_one_pass_parity checks it): Q4_K, Q5_K, IQ4_XS and IQ4_NL here, and
+// the experts' Q4_K / Q5_K down rows of 512 inputs in native_expert_grouped. 2: that down kernel also loads the weights of
+// its 8 rows before the first dot.
 // Set before graph capture.
 void native_mmvq_set_one_pass(int mode);
 int native_mmvq_one_pass();

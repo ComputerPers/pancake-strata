@@ -52912,11 +52912,11 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:361",
-    "docs/AMD_HIP.md:364",
-    "docs/AMD_HIP.md:369",
+    "docs/AMD_HIP.md:362",
+    "docs/AMD_HIP.md:365",
     "docs/AMD_HIP.md:370",
     "docs/AMD_HIP.md:371",
+    "docs/AMD_HIP.md:372",
     "docs/HOW_IT_WORKS.md:72"
    ],
    "first_commit": "3a0e346db1",
@@ -52952,7 +52952,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:372"
+    "docs/AMD_HIP.md:373"
    ],
    "first_commit": "3a0e346db1",
    "first_date": "2026-11-19",
@@ -52973,7 +52973,7 @@
    "reads": [
     {
      "file": "engine/src/core/verify.cpp",
-     "line": 2605,
+     "line": 2606,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -52987,7 +52987,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:371"
+    "docs/AMD_HIP.md:372"
    ],
    "first_commit": "3a0e346db1",
    "first_date": "2026-11-19",
@@ -63186,7 +63186,7 @@
    "reads": [
     {
      "file": "engine/src/kernels/cuda/native_mmvq.cu",
-     "line": 5580,
+     "line": 5586,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -63202,12 +63202,12 @@
    "doc_mentions": [
     "docs/AMD_HIP.md:345",
     "docs/AMD_HIP.md:348",
-    "docs/AMD_HIP.md:355",
+    "docs/AMD_HIP.md:356",
     "docs/HOW_IT_WORKS.md:70"
    ],
    "status": "opt-in",
    "owner": "kernels/cuda",
-   "note": "HIP (not gfx906): 1 = a mat-vec row short enough for one pass of the kernel's K loop is launched on a kernel without the loop: the routed experts' Q4_K / Q5_K down rows with n_ff 512, dense Q4_K / Q5_K / IQ4_XS / IQ4_NL of at most BPI blocks where no RDNA kernel was chosen first. 2 = the expert down kernel also loads the weights of its 8 rows before the first dot. The same sums in the same order (test: native_one_pass_parity; --bench times it). 0 / unset = the default kernels. Speed not measured. Idea: llama.cpp PR 36163.",
+   "note": "HIP (not gfx906): 1 = a mat-vec row short enough for one pass of the kernel's K loop is launched on a kernel without the loop: the routed experts' Q4_K / Q5_K down rows with n_ff 512, dense Q4_K / Q5_K / IQ4_XS / IQ4_NL of at most BPI blocks where no RDNA kernel was chosen first. 2 = the expert down kernel also loads the weights of its 8 rows before the first dot. The same sums in the same order; the same bits are the goal, checked by native_one_pass_parity, not yet run on a GPU (--bench times it). 0 / unset = the default kernels. Speed not measured. Idea: llama.cpp PR 36163.",
    "retire_after": "",
    "retired_in": ""
   },

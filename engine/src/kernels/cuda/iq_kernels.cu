@@ -7590,7 +7590,7 @@ __global__ void __launch_bounds__(256) native_gu_lds_kernel(const unsigned long 
 // ---- 7 (down): the group's q8_1 h rows in LDS, the tokens inside the k loop, the R2 row pairs of mode 2 -
 // the same per-(row, entry) sums in the same order: bitwise the mode-2 output.
 // ONE_PASS (STRATA_MMVQ_ONE_PASS, rows of 32 items: one per lane): 1 leaves the warp pass's k loop after its only pass,
-// 2 also loads the weights of all 8 rows of a warp before the first dot (4 waits for memory become one).  Same bits.
+// 2 also loads the weights of all 8 rows of a warp before the first dot (one wait for memory, not 4).  Same bits meant: native_one_pass_parity.
 template<int TD, int NT = 256, bool SKIP_HOT = false, bool NV16_SUB8 = false, bool HALO_SUB512 = false, int LNT = LDS_NT, bool R97_SUB8 = false, int MAX_CNT = 99999, bool FIXED_IQ = false, bool NVFP4_FAST = false, int ONE_PASS = 0>
 __global__ void __launch_bounds__(NT) native_down_lds_kernel(const unsigned long long* grp_ptr_,
                                                               const int32_t* grp_start_,

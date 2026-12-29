@@ -571,7 +571,8 @@ __device__ __forceinline__ float iq4_xs_q8_dot(const IQ4XSBlock* __restrict__ w,
 }
 
 // IQ4_XS generic MMVQ: QK=256, QI=32, VDR=4,16 blocks per iteration.
-template<bool SmallK>
+// ONE (STRATA_MMVQ_ONE_PASS): the row has at most BLOCKS_PER_ITER blocks, so the K loop is left after its only pass
+template<bool SmallK, bool ONE = false>
 __launch_bounds__(WARPS * WARP, 1)
 __global__ void native_iq4_xs_mmvq_kernel(const IQ4XSBlock* __restrict__ w,
                                          const Q81Block* __restrict__ x,
@@ -592,6 +593,7 @@ __global__ void native_iq4_xs_mmvq_kernel(const IQ4XSBlock* __restrict__ w,
                 tmp[i] += iq4_xs_q8_dot(w + block, x + kby, kqs);
             }
         }
+        if constexpr (ONE) break;
     }
     __shared__ float partial[WARPS - 1][ROWS][WARP];
     if (threadIdx.y > 0) {
@@ -1983,8 +1985,10 @@ bool q8_v70_pair_launch(const Q80Block* w1, const Q80Block* w2, const Q81Block* 
 #endif
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
 // STRATA_MMVQ_ONE_PASS=1 (opt-in, HIP): a row of at most BPI blocks is one pass of the exact layout's K loop, so the host picks the
-// kernel without the loop (idea: llama.cpp PR 36163; this code is our own).  The same dots, sums and reduction as the exact
-// layout, so every output keeps its bits.  One column takes 4 rows a block (the small-K layout) up to and including BPI blocks.
+// kernel without the loop (idea: llama.cpp PR 36163; this code is our own).  The same threads take the same blocks, and the dots,
+// sums and reduction are the exact layout's, which is meant to keep every bit: native_one_pass_parity is the check.  One column
+// takes 4 rows a block (the small-K layout) up to and including BPI blocks.  IQ4_XS with one column keeps its own kernel: its dot
+// multiplies the 6-bit scale into the integer sum, IQ4XSTraits::apply into the float scale, and the two round differently.
 template<typename F>
 constexpr bool kOnePassFmt = std::is_same_v<F, Q4KTraits> || std::is_same_v<F, Q5KTraits> || std::is_same_v<F, IQ4XSTraits> ||
                              std::is_same_v<F, SmallTraits<IQ4NLBlock, 4>>;
@@ -1998,7 +2002,9 @@ bool one_pass_launch(const typename F::Block* w, const Q81Block* x, float* y, in
         if (native_mmvq_one_pass() == 0 || !g_multi_exact || n_in / F::DIV > F::BPI) return false;
         constexpr int ROWS = NCOLS == 1 ? WARPS : 2;
         const dim3 grid(grid_pad(unsigned((std::size_t(n_out) + ROWS - 1) / ROWS), WARP * WARPS)), threads(WARP, WARPS);
-        if (NCOLS > 1 && s26_tsum_on())
+        if constexpr (NCOLS == 1 && std::is_same_v<F, IQ4XSTraits>)
+            native_iq4_xs_mmvq_kernel<true, true><<<unsigned((std::size_t(n_out) + ROWS - 1) / ROWS), threads, 0, s>>>(w, x, y, n_in, n_out);
+        else if (NCOLS > 1 && s26_tsum_on())
             native_mmvq_multi_kernel<F, NCOLS, WARPS, ROWS, (NCOLS > 1), false, true><<<grid, threads, 0, s>>>(w, x, y, n_in, n_out);
         else
             native_mmvq_multi_kernel<F, NCOLS, WARPS, ROWS, false, false, true><<<grid, threads, 0, s>>>(w, x, y, n_in, n_out);
