@@ -338,6 +338,7 @@ them in the server config's `env`, or in the shell.
 | `STRATA_PF_GEMM`, `STRATA_PF_PAD` | gfx11 only | Off | RDNA4 runs neither; the engine does not pad where no kernel reads the stride |
 | `STRATA_PF_BK64_SMALL_TILES=1` | gfx11, with `STRATA_PF_GEMM=1` | Off | Prompt products of 128 to 4,095 rows on 128x128 and 64x64 tiles, so that a product has enough workgroups for the card. On an RX 7900 XT an older version read Qwen4 prompts 12 to 14% faster with it; not measured on this version |
 | `STRATA_PF_DIRECT_Q=1` | gfx11, with `STRATA_PF_GEMM=1` and packed Q8_0 weights | Off | Prompt products read packed Q8_0 weights (`STRATA_Q8_INPLACE=1`) as they are, without an FP16 copy first. Not measured on its own |
+| `STRATA_INK_DEC_FUSE=31` | gfx11, Inkling-2-Mini | Off | Fewer kernel launches in a decode step, the same output bits. RX 7900 XT, 0.2.41: decode 61.2 -> 64.4 tok/s after 4K tokens, 46.8 -> 48.7 after 32K |
 | `STRATA_HIP_ROUTER_OLD=1` | all HIP | Off | Run the portable MoE router kernel instead of the fast one |
 | `STRATA_PREFILL_WARM=0` | all | On | Turn off the warm-up BF16 and FP16 products run while the expert arena loads |
 | `STRATA_HIP_QUEUE_PRIME=0` | gfx1200, gfx1201, Linux | On | Turn off the ordered opening of two GPU queues at start (it avoids slow starts) |
