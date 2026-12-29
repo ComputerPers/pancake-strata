@@ -989,6 +989,11 @@ class UnclosedTagBoundaryTest(unittest.TestCase):
         _, thinking_with_tools, _ = svc.prepare([{"role": "user", "content": "hi"}], tools, D.effort_kwargs("none"))
         self.assertTrue(thinking_with_tools)
 
+    def test_wrap_up_reopens_assistant_header(self):
+        """#11555: normal budget wrap must include <|start|>assistant to match the template on turn N+1."""
+        self.assertEqual(D.WRAP_UP, "<|eom|><|start|>assistant to=user<|message|>")
+        self.assertEqual(D.WRAP_UP_SHORT, "<|eom|> to=user<|message|>")
+
 
 if __name__ == "__main__":
     unittest.main()
