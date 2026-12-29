@@ -194,10 +194,11 @@ STRATA_PROGRAMS = {
     "strata_cli/drafting_cmd.py": 1,      # setup.py --refresh-draft-layer (main sets the quiet env)
     "strata_cli/tier_update_cmd.py": 1,   # setup.py --update-tier (main sets the quiet env)
     "strata_cli/route_move_cmd.py": 1,    # setup.py --move-to-main (main sets the quiet env, like --update-tier)
-    "setup.py": 22,                      # builds, engine probes (including Windows AMD strata-device.exe probe #10245), the helpers it runs (main sets it); the update's git calls (P6: symbolic-ref) and the
+    "setup.py": 23,                      # builds, engine probes (including Windows AMD strata-device.exe probe #10245), the helpers it runs (main sets it); the update's git calls (P6: symbolic-ref) and the
                                           # re-run of the pulled setup.py (it inherits main's environment, Q6); vm_stat on macOS (free RAM for the
                                           # Inkling planner, #6662: read-only, nothing of ours); the engine fetch through `strata.py update` and the
-                                          # `--move-to-main` / refresh helper calls (all with os.environ or a copy of it)
+                                          # `--move-to-main` / refresh helper calls (all with os.environ or a copy of it); run_tune's tune_hipblaslt from
+                                          # the engine folder (--tune, inherits main's environment)
     "strata_control/engine_update.py": 1,  # the newly installed Control's `strata.py update` (quiet_crash_env)
 }
 OTHER_PROGRAMS = {
