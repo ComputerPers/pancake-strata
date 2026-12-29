@@ -322,6 +322,29 @@ line at the start; nothing is refused. If you have an RX 6000 card on Windows an
 `--kv-resident` and tell us in [#3895](https://github.com/Niko1221/Strata/pull/3895) whether the first request answered, with the card and the driver.
 
 
+## Build option: expert sums in registers on gfx11 (`-DSTRATA_HIP_GFX11_DPP=ON`)
+
+The decode kernels of the experts add up 8, 16 or 32 lanes at the end of every row. The usual build moves these values between
+lanes with `ds_bpermute`, which goes through the shared-memory unit. With this CMake option the gfx11 code moves them in registers
+(DPP). It adds the same pairs in the same order, so the output should not change. Only the device code for gfx11 cards is
+different; code for other cards in the same build is not. The option is off by default. **No speed has been measured on this
+version**, and the check on a card is still open. Do not expect much: a similar switch in a fork of an older version gave the same
+bits and no gain above the noise (RX 7900 XT, Qwen3.8-Flash-Next IQ3_S, one start each). Qwen4-35B-A3B was not tried.
+
+It is a build option and not a switch at start, because it changes several hundred compiled kernels and both forms of each would
+have to be in the engine. To check it, build twice, with `ON` and with `OFF`, and compare:
+
+```sh
+./build-dpp/hip_iq_dpp_sums                              # both forms of the sums, bit for bit (any build)
+for b in build-hip build-dpp; do
+  ./$b/native_grouped_parity --digest > $b.digest        # whole expert calls: a hash of every output
+done
+cmp build-hip.digest build-dpp.digest                    # no output: the same bytes
+```
+
+Run the last step a second time with the server's expert switches set, for example `STRATA_RDNA23=1 STRATA_GU_NT512=1` for
+Qwen4-35B-A3B on an RX 7900 XT: they choose other kernels.
+
 ## Speed switches
 
 Switches for the prompt path. A switch you set yourself, to anything, is never overridden by an architecture default. Put
