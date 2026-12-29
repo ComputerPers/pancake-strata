@@ -5,6 +5,15 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
 ## 0. STATE NOW (box clock 2026-12-08 about 03:00; the box clock = local EET after the reboot of 2026-12-07; every time in this file is box clock; the older state-note headers '12-08 hh:mm' from 00:00 on ran 3-4 h ahead of the real clock, T-2329, T-2351)
 
+## STATE 2026-12-29 night: open upstream PRs and left-over items (supersedes the blocks below where they differ)
+
+- Upstream 0.2.45 (233fe3b3d): #11478 and #11390 conflicted; upstream main merged into both, both mergeable, pushed without force. #11390's engine builds (HIP, flash_next) and grammar_guard_test passes; #11478's stdin-lock tests pass. terminal/tests of serve/: the same 23 failures on both branches and on a tree with main's server code, each run cut by a 1800 s limit at about 95%. No upstream CI ran on either new head.
+- #11392 (CAPABILITIES.md) is obsolete: regenerating it gives exactly main's file. Not closed (owner decides).
+- #11483, #11481, #11480, #11419, #11393, #11391: mergeable, no unanswered request for a change.
+- THP threshold: the earlier "+2-8% with the THP check" is not supported by its own logs; in 3 of the 4 runs with the check, huge pages were requested as in the base runs. upstream main already has the half-arena rule (#2126). Direct A/B on 0.2.45 before any PR.
+- Closed upstream PRs against 0.2.45: #9532 (STRATA_DQ_FAST), #9582 (embedding in pieces of 65535 rows) and #9583 (STRATA_SELECT_LONG built for Wave32 HIP) are in main: do not reopen. #9581 (STRATA_EXPERT_GFX11) is not in main. #9580 (EXPDEC tiles) not compared line by line.
+- Moved off the root disk (copied, compared, then replaced by a symlink) to /home/dan/clone-of-d/moved-from-root/: build-0244, build-0244-q4, build-host, build-main-q4, build-mf, build-pr-ink-gfx11-fast, build-pr-ink-gqa-shared, build-pr-q36-flash-attn, build-stock0241-q4, build-stock-q4, build-up, build-up-q4; pancake-fork-kb was moved there too. build-q4k (2.8 GB, regenerable) was deleted before the owner's "move only" instruction.
+
 ## STATE 2026-12-29 evening (supersedes the block below where they differ)
 
 - Fork PR #32 merged (c5eaad7fa): THP check, the open PR branches, completed settings register, gfx1100 prefill test fixes (FMA contraction off), Metal grammar link, CI test fixes, five translated NemoChonk hints. An unknown Qwen4 `--effort` is now an error.
