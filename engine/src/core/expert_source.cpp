@@ -7504,11 +7504,20 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
 #else
     const bool deferred = false;
 #endif
+    // STRATA_ARENA_PIN_SLICE_MIB=N (opt-in): registered in slices of about N MiB, cut between experts, the spare blob in the last
+    const uint64_t pin_slice = by_need || deferred ? 0 : arena_pin_slice_bytes();
+    if (pin_slice > 0) {
+        std::vector<uint64_t> starts;
+        starts.reserve((size_t) (n_layers * n_expert));
+        for (int64_t l = 0; l < n_layers; ++l)
+            for (int64_t e = 0; e < n_expert; ++e) starts.push_back(lay.blob_offset(l, e));
+        bounds = arena_slice_bounds(starts, want + (uint64_t) blob, pin_slice);
+    }
     PinnedArena* a = by_need ? new PinnedArena(arena_bytes + (uint64_t) blob, PinnedArena::ByNeed{}, need_ranges,
                                                max_pinned_bytes, shared_arena_file, pack_hash)
                    : deferred ? new PinnedArena(want + (uint64_t) blob, bounds, PinnedArena::Deferred{})
                               : new PinnedArena(want + (uint64_t) blob, bounds, max_pinned_bytes,
-                                                shared_arena_file, pack_hash);
+                                                shared_arena_file, pack_hash, pin_slice > 0);
     if (!a->valid()) {
         const std::string why = a->note;
         delete a;
@@ -7649,11 +7658,14 @@ bool ArenaExpertSource::open(const std::string& pack_dir, int64_t n_layers, int6
     slice_bytes_ = a->slice_bytes;
     pin_start_.clear(); pin_end_.clear(); pin_dev_.clear(); layer_pcie_.clear();
     ranges_ = false;
-    if (a->by_need) {
+    std::vector<std::pair<uint64_t, uint64_t>> regs = a->pin_ranges;
+    if (pin_slice > 0)   // (the registered slices are the first ones of `bounds`)
+        for (size_t i = 0; i < a->slice_starts.size(); ++i) regs.emplace_back(bounds[i], bounds[i + 1] - bounds[i]);
+    if (a->by_need || pin_slice > 0) {
         // device alias of each registered range's start (device_alias adds the blob's distance from it); one
         // refusal drops the whole table: no PCIe share rather than a wrong pointer
         ranges_ = true;
-        for (const auto& r : a->pin_ranges) {
+        for (const auto& r : regs) {
             void* d = nullptr;
             if (cudaHostGetDevicePointer(&d, (void*) (base_ + r.first), 0) != cudaSuccess) {
                 (void) cudaGetLastError();
