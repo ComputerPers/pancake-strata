@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (961)
+## Switches you can turn on (962)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -625,6 +625,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_MMVQ_IL_PF` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [MMVQ_IL_TABLE.md](MMVQ_IL_TABLE.md) |
 | `STRATA_MMVQ_IL_ROWS` | on / off | NVIDIA and AMD | [MMVQ_IL_TABLE.md](MMVQ_IL_TABLE.md) |
 | `STRATA_MMVQ_KREG` | on / off | Intel Arc | [INTEL.md](INTEL.md) |
+| `STRATA_MMVQ_ONE_PASS` | number | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_MMVQ_WAVE_R` | number | AMD | - |
 | `STRATA_MMVQ_WIDE_32` | number | Intel Arc | [INTEL.md](INTEL.md) |
 | `STRATA_MOE_SH9` | text | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |

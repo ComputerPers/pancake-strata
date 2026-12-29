@@ -1362,7 +1362,8 @@ static bool s26_tsum_on() {
 
 // S26 STRATA_LFUSE (PAIR): blocks n_out.. compute the same rows of w2 into y2 (two matrices of one shape on one
 // input in one launch; each output's code is the single matrix's)
-template<typename F, int NCOLS, int NW, int ROWS, bool TS = false, bool PAIR = false>
+// STRATA_MMVQ_ONE_PASS (ONE): the row has at most BPI blocks, so the K loop is left after its only pass
+template<typename F, int NCOLS, int NW, int ROWS, bool TS = false, bool PAIR = false, bool ONE = false>
 __launch_bounds__(NW * WARP, (ROWS <= 2 ? 4 : 1))
 __global__ void native_mmvq_multi_kernel(const typename F::Block* __restrict__ w, const Q81Block* x_, float* y_,
                                          int n_in, int n_out,
@@ -1425,6 +1426,7 @@ __global__ void native_mmvq_multi_kernel(const typename F::Block* __restrict__ w
                     tmp[j][i] += F::apply(wv, x + std::size_t(j) * x_stride + kby, kqs);
             }
         }
+        if constexpr (ONE) break;
     }
     __shared__ float partial[NW - 1 > 0 ? NW - 1 : 1][NCOLS][ROWS][WARP];
     if (threadIdx.y > 0) {
@@ -1979,11 +1981,44 @@ bool q8_v70_pair_launch(const Q80Block* w1, const Q80Block* w2, const Q81Block* 
     return true;
 }
 #endif
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+// STRATA_MMVQ_ONE_PASS=1 (opt-in, HIP): a row of at most BPI blocks is one pass of the exact layout's K loop, so the host picks the
+// kernel without the loop (idea: llama.cpp PR 36163; this code is our own).  The same dots, sums and reduction as the exact
+// layout, so every output keeps its bits.  One column takes 4 rows a block (the small-K layout) up to and including BPI blocks.
+template<typename F>
+constexpr bool kOnePassFmt = std::is_same_v<F, Q4KTraits> || std::is_same_v<F, Q5KTraits> || std::is_same_v<F, IQ4XSTraits> ||
+                             std::is_same_v<F, SmallTraits<IQ4NLBlock, 4>>;
+void one_pass_said() {
+    static const bool said = std::fprintf(stderr, "strata: STRATA_MMVQ_ONE_PASS=%d: short dense rows on the one-pass kernels\n", native_mmvq_one_pass()) > 0;
+    (void) said;
+}
+template<typename F, int NCOLS>
+bool one_pass_launch(const typename F::Block* w, const Q81Block* x, float* y, int n_in, int n_out, cudaStream_t s) {
+    if constexpr (kOnePassFmt<F> && NCOLS <= 8) {
+        if (native_mmvq_one_pass() == 0 || !g_multi_exact || n_in / F::DIV > F::BPI) return false;
+        constexpr int ROWS = NCOLS == 1 ? WARPS : 2;
+        const dim3 grid(grid_pad(unsigned((std::size_t(n_out) + ROWS - 1) / ROWS), WARP * WARPS)), threads(WARP, WARPS);
+        if (NCOLS > 1 && s26_tsum_on())
+            native_mmvq_multi_kernel<F, NCOLS, WARPS, ROWS, (NCOLS > 1), false, true><<<grid, threads, 0, s>>>(w, x, y, n_in, n_out);
+        else
+            native_mmvq_multi_kernel<F, NCOLS, WARPS, ROWS, false, false, true><<<grid, threads, 0, s>>>(w, x, y, n_in, n_out);
+        strata::dispatch::note("mmvq one pass");
+        one_pass_said();
+        return true;
+    }
+    return false;
+}
+#else
+template<typename F, int NCOLS>
+bool one_pass_launch(const typename F::Block*, const Q81Block*, float*, int, int, cudaStream_t) { return false; }
+#endif
+
 template<typename F, int NCOLS>
 void launch_multi_n(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, cudaStream_t s) {
     const auto* w = static_cast<const typename F::Block*>(weights);
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
     if (b6_launch<F, NCOLS>(w, x, y, n_in, n_out, s)) return;   // STRATA_B6_MMVQ_ROWS
+    if (one_pass_launch<F, NCOLS>(w, x, y, n_in, n_out, s)) return;   // STRATA_MMVQ_ONE_PASS
 #if !defined(__HIPCC__)
     if (q8_v70_launch<F, NCOLS>(w, x, y, n_in, n_out, s)) return;   // STRATA_Q8_V70
 #endif
@@ -3834,6 +3869,7 @@ void small_mmvq(const void* weights, const void* x_q8_1, float* y,
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
     const auto s = static_cast<cudaStream_t>(stream);
     const dim3 threads(WARP, WARPS);
+    if (one_pass_launch<SmallTraits<Weight, Qi>, 1>(w, x, y, n_in, n_out, s)) { launch_check(); return; }   // STRATA_MMVQ_ONE_PASS
     if (n_in / 32 < 2 * WARPS * WARP / Qi) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         native_small_mmvq_kernel<Weight, Qi, true><<<grid_pad(blocks, WARP * WARPS), threads, 0, s>>>(
@@ -5538,6 +5574,13 @@ bool native_mmvq_multi_exact() { return g_multi_exact; }
 void native_mmvq_set_b6_rows(int mode) { g_b6_rows = mode; }
 int native_mmvq_b6_rows() { return b6_rows_mode(); }
 
+namespace { int g_one_pass = -1; }
+void native_mmvq_set_one_pass(int mode) { g_one_pass = mode; }
+int native_mmvq_one_pass() {
+    if (g_one_pass < 0) { const char* v = std::getenv("STRATA_MMVQ_ONE_PASS"); g_one_pass = v ? std::max(0, std::atoi(v)) : 0; }
+    return g_one_pass;
+}
+
 std::size_t native_q8_1_bytes(int n_in, int ncols) {
     validate_shape(n_in, ncols, Q8K, STRATA_VERIFY_MAX_T);
     return std::size_t(ncols) * std::size_t(n_in / Q8K) * sizeof(Q81Block);
@@ -5607,6 +5650,7 @@ void native_q5_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
     const auto s = static_cast<cudaStream_t>(stream);
     const dim3 threads(WARP, WARPS);
+    if (one_pass_launch<Q5KTraits, 1>(w, x, y, n_in, n_out, s)) { launch_check(); return; }   // STRATA_MMVQ_ONE_PASS
     if (n_in / QK < VDR * WARPS * WARP / QI) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         native_q5_k_mmvq_kernel<true><<<grid_pad(blocks, WARP * WARPS), threads, 0, s>>>(w, x, y, n_in, n_out);
@@ -5817,6 +5861,7 @@ void native_iq4_xs_mmvq(const void* weights, const void* x_q8_1, float* y,
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
     const auto s = static_cast<cudaStream_t>(stream);
     const dim3 threads(WARP, WARPS);
+    if (one_pass_launch<IQ4XSTraits, 1>(w, x, y, n_in, n_out, s)) { launch_check(); return; }   // STRATA_MMVQ_ONE_PASS
     if (n_in / 256 < 4 * WARPS * WARP / 32) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         native_iq4_xs_mmvq_kernel<true><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
@@ -5882,6 +5927,7 @@ void native_q4_k_mmvq(const void* weights, const void* x_q8_1, float* y,
     const auto* x = static_cast<const Q81Block*>(x_q8_1);
     const auto s = static_cast<cudaStream_t>(stream);
     const dim3 threads(WARP, WARPS);
+    if (one_pass_launch<Q4KTraits, 1>(w, x, y, n_in, n_out, s)) { launch_check(); return; }   // STRATA_MMVQ_ONE_PASS
     if (n_in / 256 < WARPS * WARP / 16) {
         const unsigned blocks = unsigned((std::size_t(n_out) + WARPS - 1) / WARPS);
         native_q4_k_mmvq_kernel<true><<<blocks, threads, 0, s>>>(w, x, y, n_in, n_out);
