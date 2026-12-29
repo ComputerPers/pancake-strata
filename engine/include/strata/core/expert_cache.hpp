@@ -78,6 +78,7 @@ bool write_expert_profile(const std::string& path, int64_t n_layers, int64_t n_e
 /// and the engine's host side (STRATA_UMA_HEADROOM_GIB).  Elsewhere it is cudaMemGetInfo's.  On Windows with an NVIDIA
 /// card STRATA_VRAM_FREE=device (opt-in) takes the smaller of that and NVML's figure for the whole card: under WDDM
 /// cudaMemGetInfo does not count what other processes hold.  It can only make the figure smaller.
+/// On Linux with HIP the same switch and STRATA_VRAM_LIMIT_MIB lower cudaMemGetInfo itself (strata/hip_compat/cuda_runtime.h).
 size_t device_free_bytes();
 
 /// One piece of an expert blob that lives contiguously in a source's own memory: `n` bytes at `p`, to land `at` bytes into the blob.

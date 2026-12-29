@@ -68,6 +68,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
+- The opt-in count of the whole card's free VRAM on Linux (`STRATA_VRAM_FREE=device`, `STRATA_VRAM_LIMIT_MIB`) is from
+  [carrotciallo/strata-gfx1100](https://github.com/carrotciallo/strata-gfx1100) (commit `2e4feca98`, MIT).
 
 ## License
 

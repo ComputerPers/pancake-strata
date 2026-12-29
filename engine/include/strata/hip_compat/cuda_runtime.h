@@ -107,6 +107,87 @@ namespace strata::hip_compat {
 hipError_t mem_get_info(size_t* free_bytes, size_t* total_bytes);
 }
 #define cudaMemGetInfo ::strata::hip_compat::mem_get_info
+#elif defined(__linux__)
+// Linux: hipMemGetInfo does not count what the desktop holds either.  On an RX 7900 XT that drove a desktop it read
+// 20,428 MiB free where the kernel had 17,933 (carrotciallo's figures, ROCm 7), and VRAM sized by it overfills the card.
+// Two opt-in switches lower the free figure; neither can raise it, and with neither set it is hipMemGetInfo's:
+//   STRATA_VRAM_FREE=device    at most the kernel's figure for the whole card (sysfs mem_info_vram_total - _used)
+//   STRATA_VRAM_LIMIT_MIB=N    at most N MiB less what HIP counts as used
+// They steer what the engine sizes from free VRAM; they do not make an allocation fail.  Inline in this header, so that
+// the builds without src/core/device.cu (the other model families) link unchanged.
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+namespace strata::hip_compat {
+inline bool read_vram_sysfs(const hipDeviceProp_t& p, const char* file, unsigned long long& out) {
+    char path[128];
+    std::snprintf(path, sizeof path, "/sys/bus/pci/devices/%04x:%02x:%02x.0/%s", p.pciDomainID, p.pciBusID,
+                  p.pciDeviceID, file);
+    std::FILE* f = std::fopen(path, "r");
+    if (f == nullptr) return false;
+    const bool ok = std::fscanf(f, "%llu", &out) == 1;
+    std::fclose(f);
+    return ok;
+}
+
+// The whole card's free VRAM; false on an integrated GPU, whose sysfs figure is only the BIOS carve-out.
+inline bool card_free_bytes(size_t& out) {
+    int device = 0;
+    hipDeviceProp_t p{};
+    if (hipGetDevice(&device) != hipSuccess || hipGetDeviceProperties(&p, device) != hipSuccess) {
+        (void) hipGetLastError();
+        return false;
+    }
+    unsigned long long total = 0, used = 0;
+    if (p.integrated || !read_vram_sysfs(p, "mem_info_vram_total", total) ||
+        !read_vram_sysfs(p, "mem_info_vram_used", used))
+        return false;
+    out = total > used ? (size_t) (total - used) : 0;
+    return true;
+}
+
+// STRATA_VRAM_LIMIT_MIB in bytes; 0: no limit
+inline size_t vram_limit_bytes() {
+    static const size_t limit = [] {
+        const char* v = std::getenv("STRATA_VRAM_LIMIT_MIB");
+        if (v == nullptr || *v == '\0') return (size_t) 0;
+        char* end = nullptr;
+        const long mib = std::strtol(v, &end, 10);
+        if (*end == '\0' && mib > 0 && mib <= (1L << 24)) return (size_t) mib << 20;
+        std::fprintf(stderr, "strata: STRATA_VRAM_LIMIT_MIB=%s is not a whole number of MiB above 0: no limit\n", v);
+        return (size_t) 0;
+    }();
+    return limit;
+}
+
+inline hipError_t mem_get_info(size_t* free_bytes, size_t* total_bytes) {
+    const hipError_t e = hipMemGetInfo(free_bytes, total_bytes);
+    static const bool device_wide = [] {
+        const char* v = std::getenv("STRATA_VRAM_FREE");
+        return v != nullptr && std::strcmp(v, "device") == 0;
+    }();
+    const size_t limit = vram_limit_bytes();
+    if (e != hipSuccess || free_bytes == nullptr || total_bytes == nullptr || (!device_wide && limit == 0)) return e;
+    const size_t hip_free = *free_bytes;
+    const size_t held = *total_bytes > hip_free ? *total_bytes - hip_free : 0;
+    size_t card_free = 0;
+    const bool got = device_wide && card_free_bytes(card_free);
+    if (got) *free_bytes = std::min(*free_bytes, card_free);
+    if (limit != 0) *free_bytes = std::min(*free_bytes, limit > held ? limit - held : (size_t) 0);
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true)) {
+        std::fprintf(stderr, "strata: free VRAM is counted as %llu MiB (HIP: %llu MiB", (unsigned long long) (*free_bytes >> 20),
+                     (unsigned long long) (hip_free >> 20));
+        if (got) std::fprintf(stderr, "; whole card: %llu MiB", (unsigned long long) (card_free >> 20));
+        else if (device_wide) std::fprintf(stderr, "; STRATA_VRAM_FREE=device: the kernel's figure was not read");
+        if (limit != 0) std::fprintf(stderr, "; STRATA_VRAM_LIMIT_MIB: %llu", (unsigned long long) (limit >> 20));
+        std::fprintf(stderr, ")\n");
+    }
+    return e;
+}
+}  // namespace strata::hip_compat
+#define cudaMemGetInfo ::strata::hip_compat::mem_get_info
 #else
 #define cudaMemGetInfo hipMemGetInfo
 #endif

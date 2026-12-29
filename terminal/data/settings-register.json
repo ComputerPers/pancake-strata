@@ -112873,9 +112873,16 @@
   {
    "name": "STRATA_VRAM_FREE",
    "backends": [
-    "cuda-hip"
+    "cuda-hip",
+    "hip"
    ],
    "reads": [
+    {
+     "file": "engine/include/strata/hip_compat/cuda_runtime.h",
+     "line": 167,
+     "backend": "hip",
+     "fn": "getenv"
+    },
     {
      "file": "engine/src/core/expert_cache.cpp",
      "line": 155,
@@ -112892,6 +112899,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
+    "docs/AMD_HIP.md:157",
     "docs/DETAILS.md:1896",
     "docs/release-notes-0.2.7.md:53"
    ],
@@ -112903,6 +112911,41 @@
    "status": "opt-in",
    "owner": "core",
    "note": "[auto] documented for users (docs/DETAILS.md:1541), 1 more",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_VRAM_LIMIT_MIB",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/hip_compat/cuda_runtime.h",
+     "line": 153,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:158"
+   ],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "core",
+   "note": "Opt-in, Linux HIP: the free VRAM the engine sizes from is at most N MiB less what HIP counts as used. Keeps room for a desktop on the same card.",
    "retire_after": "",
    "retired_in": ""
   },
