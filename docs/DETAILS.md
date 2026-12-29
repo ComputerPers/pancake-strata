@@ -1736,7 +1736,11 @@ decode, but their greedy output was not yet shown identical to 0.1.75.1, so they
 - **Speculation:** the model's own MTP layer drafts up to 3 tokens and one pass over all 48 layers checks them, for 2.4-3.2 tokens
   per pass on average. When the reply repeats the context (code edits, quoted text), prompt lookup drafts up to 5 tokens from the
   earlier copy, but only where its measured acceptance and cost say it pays. Drafts are checked like the MTP's, so the output is the
-  same.
+  same. A coding agent's prompt holds a file as it was read, with line numbers and from before the later edits. With
+  `STRATA_DRAFT_VFILE=1` (off by default) the server replays the conversation's own read, write and edit calls into the current text
+  of each file, and prompt lookup can copy from that text too. The model does not read it, and it is not part of the prompt. At most
+  32,768 tokens are sent, the files touched last first. An edit the server cannot follow leaves its file as it was, which can only
+  cost speed. Changes made outside these calls (a shell command, an editor) are seen at the next read. Its speed is not measured yet.
 - **Prompts** are processed in chunks of up to 8,192 tokens (`--prefill auto`; 32,768 opt-in) with the experts streamed to the GPU
   over PCIe. The streamed ring is sized in bytes for the pack, and `--prefill auto` picks the largest chunk that keeps that ring
   full. `STRATA_RING_BYTES=0` restores the earlier ring, loan and chunk choice.

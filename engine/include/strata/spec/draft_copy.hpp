@@ -33,6 +33,7 @@ namespace strata::spec {
 inline constexpr int kSourceDraftCopySchema = 6;
 inline constexpr int kSourceDraftCopySource = 7;
 inline constexpr int kSourceSeriesCounter = 8;
+inline constexpr int kSourceDraftFile = 9;   ///< SuffixDrafter::set_draft_file (STRATA_DRAFT_VFILE)
 
 /// Parse an explicit STRATA_DRAFT_COPY value ("1" enables; nullptr, "", "0", or any other value disables).
 inline bool parse_draft_copy_flag(const char* e) {
