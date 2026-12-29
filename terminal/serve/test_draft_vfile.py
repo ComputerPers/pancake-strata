@@ -103,7 +103,7 @@ class Edits(unittest.TestCase):
                            ("edit", {"path": "/r/a.py", "oldText": old, "newText": new}),
                            ("edit_file", {"path": "/r/a.py", "old": old, "new": new}),
                            ("str_replace_based_edit_tool", {"command": "str_replace", "path": "/r/a.py", "old_str": old, "new_str": new}),
-                           ("edit", {"path": "r/a.py", "edits": [{"oldText": old, "newText": new}]})):
+                           ("edit", {"path": "/r/./a.py", "edits": [{"oldText": old, "newText": new}]})):
             with self.subTest(name, keys=sorted(args)):
                 self.assertEqual(self.after(name, args), want)
 
@@ -164,6 +164,33 @@ class Edits(unittest.TestCase):
     def test_a_read_after_an_edit_is_the_truth(self):
         edit = ("Edit", {"file_path": "/r/a.py", "old_string": "return s", "new_string": "return t"}, "done")
         self.assertEqual(files(self.READ, edit, self.READ)["/r/a.py"], ["\n".join(CODE)])
+
+
+class Paths(unittest.TestCase):
+    ROOT = ("Read", {"file_path": "a.py"}, arrow(CODE))
+    EDIT = {"old_string": "return s", "new_string": "return t"}
+    EDITED = "\n".join(CODE[:-1] + ["    return t"])
+
+    def test_files_of_one_name_stay_apart(self):
+        test = "def test_x():\n    return s\n"
+        for root, other in (("a.py", "tests/a.py"), ("a.py", "/r/tests/a.py"), ("/r/a.py", "/r/tests/r/a.py"), ("src/a.py", "/r/lib/src/a.py")):
+            read, write = ("Read", {"file_path": root}, arrow(CODE)), ("Write", {"file_path": other, "content": test}, "ok")
+            edit = ("Edit", {"file_path": root, **self.EDIT}, "ok")
+            with self.subTest(root=root, other=other):
+                self.assertEqual(files(read, write, edit), {root: [self.EDITED], other: [test]})
+                self.assertEqual(files(write, read, edit), {root: [self.EDITED], other: [test]})
+
+    def test_a_relative_path_starts_at_the_folder_the_client_names(self):
+        turns = chat(self.ROOT, ("Write", {"file_path": "/r/tests/a.py", "content": "x"}, "ok"), ("Edit", {"file_path": "/r/a.py", **self.EDIT}, "ok"))
+        for said, folder in (("<env>\n  Working directory: /r\n  Platform: linux\n</env>", "/r"), ("<cwd>/r</cwd>", "/r"),
+                             ("Keep your working directory.\nCurrent Working Directory (/r) Files", "/r"), ("The working directory is /r.", "/r")):
+            with self.subTest(said):
+                got = replay([{"role": "system", "content": said}] + turns)
+                self.assertEqual(got.cwd, folder)
+                self.assertEqual({p: f.texts() for p, f in got.by_path.items()}, {"/r/a.py": [self.EDITED], "/r/tests/a.py": ["x"]})
+        self.assertEqual(replay([{"role": "system", "content": "Working directory: C:\\src\\r\n"}] + chat(self.ROOT)).cwd, "C:/src/r")
+        later = chat(self.ROOT) + [{"role": "user", "content": "Working directory: /other"}]
+        self.assertEqual(list(replay(later).by_path), ["a.py"])
 
 
 class Conversations(unittest.TestCase):
@@ -228,6 +255,19 @@ class Key(unittest.TestCase):
         got = DraftFiles(self.encode).key(chat(big, last)).split(",")
         self.assertLessEqual(len(got), draft_vfile.MAX_TOKENS + 1)
         self.assertEqual(got[-3:], ["-1"] + self.ids("yy").split(","))
+
+    def test_what_is_encoded_and_kept_is_bounded(self):
+        from serve import draft_vfile
+        d, most = DraftFiles(self.encode), draft_vfile.MAX_TOKENS
+        for i in range(30):                                     # the versions of one large file
+            d.key(chat(("Write", {"file_path": "big", "content": f"{i:4d}" + "x" * (10 * most)}, "ok")))
+            self.assertEqual(d.held, sum(map(len, d.seen.values())))
+            self.assertLessEqual(d.held, d.KEEP_IDS)
+        self.assertEqual({len(text) for text in self.encoded}, {draft_vfile.MAX_CHARS})
+        self.assertEqual({len(ids) for ids in d.seen.values()}, {most})
+        for i in range(2 * d.KEEP):
+            d.key(chat(("Write", {"file_path": "small", "content": str(i)}, "ok")))
+        self.assertEqual((len(d.seen), d.held), (d.KEEP, sum(map(len, d.seen.values()))))
 
     def test_only_an_engine_that_takes_the_key_gets_it(self):
         engine, cancel = StrataEngine.__new__(StrataEngine), threading.Event()
