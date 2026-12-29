@@ -70055,6 +70055,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_PF_DIRECT_Q",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/gemm.cu",
+     "line": 2368,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:340",
+    "docs/HOW_IT_WORKS.md:72"
+   ],
+   "status": "opt-in",
+   "owner": "prefill",
+   "note": "gfx11, with STRATA_PF_GEMM=1 and packed Q8_0 weights (STRATA_Q8_INPLACE=1 or STRATA_Q8_PACKED=1): 1 = prompt products read the packed bytes and scales in the matrix-core kernel, without an FP16 copy (AlligatorDan's fork, where it was on by default). Never measured on its own.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_PF_DM16",
    "backends": [
     "cuda-hip"

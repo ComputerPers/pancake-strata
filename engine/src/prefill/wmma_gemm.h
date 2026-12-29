@@ -41,6 +41,10 @@ bool strata_pf_hcdown_exact_bf16(const uint16_t* X, int64_t ldx, const uint16_t*
                                  int64_t K, void* stream = nullptr);
 bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, int64_t ldw, float* Y, int64_t T,
                            int64_t N, int64_t K, int64_t ldy, float beta, void* stream = nullptr);
+/// The same product with the weight as packed Q8_0: qs [N, K] signed bytes and d_half [N, K / 32] FP16 scales (native_q8_0_packed_lookup), no
+/// dequantized copy.  T >= 64, N >= 128, K a multiple of 64.  False (nothing launched) otherwise / off gfx11.
+bool strata_pf_gemm_f16_q8p(const uint16_t* X, int64_t ldx, const int8_t* qs, const uint16_t* d_half, float* Y, int64_t T, int64_t N,
+                            int64_t K, int64_t ldy, float beta, void* stream = nullptr);
 /// True when the products above can run on the current device (the gfx11 matrix cores).  Host code that pads an
 /// activation's row stride for them (STRATA_PF_PAD, prefill.cpp) must ask this first: on another card no kernel takes
 /// a padded X, and Gemm::native would have to copy the rows unpadded.

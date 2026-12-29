@@ -4,6 +4,7 @@
 //    for every tile the switch chooses, with row strides, beta 0 and 1, T and N that do not fill the last tile, and guards behind Y.
 // 2. Random inputs: the first N rows of a product of 4096 rows (kernel_bk64, the default kernel) against the same rows as a product
 //    of N rows (the small tiles): the same bits, because every kernel adds k in the same order.
+// 3. The product that reads packed Q8_0 (STRATA_PF_DIRECT_Q) against the same weights as FP16: the same bits.
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -106,6 +107,38 @@ int same_bits_case(int64_t T, int64_t K) {
     return bad;
 }
 
+int packed_q8_case(int64_t T, int64_t N, int64_t K, int64_t ldx, float beta, uint32_t seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> dx(0.0f, 0.4f);
+    std::uniform_int_distribution<int> dq(-128, 127);
+    std::uniform_real_distribution<float> dd(-0.02f, 0.02f);
+    const int64_t nb = K / 32, ldy = N + 3;
+    std::vector<uint16_t> x((size_t) (T * ldx), half_bits(777.0f)), d((size_t) (N * nb)), w((size_t) (N * K));
+    std::vector<int8_t> q((size_t) (N * K));
+    for (int64_t t = 0; t < T; ++t) for (int64_t k = 0; k < K; ++k) x[(size_t) (t * ldx + k)] = half_bits(dx(rng));
+    for (auto& v : d) v = half_bits(dd(rng));
+    for (auto& v : q) v = (int8_t) dq(rng);
+    for (int64_t n = 0; n < N; ++n)
+        for (int64_t k = 0; k < K; ++k) {
+            const __half_raw raw{d[(size_t) (n * nb + k / 32)]};
+            w[(size_t) (n * K + k)] = half_bits((float) q[(size_t) (n * K + k)] * __half2float(__half(raw)));
+        }
+    std::vector<float> a((size_t) (T * ldy), 0.25f), b(a);
+    Buffer bx(x.size() * 2), bq(q.size()), bd(d.size() * 2), bw(w.size() * 2), ya(a.size() * 4), yb(b.size() * 4);
+    bx.put(x); bq.put(q); bd.put(d); bw.put(w); ya.put(a); yb.put(b);
+    if (!strata_pf_gemm_f16_ld((const uint16_t*) bx.p, ldx, (const uint16_t*) bw.p, K, (float*) ya.p, T, N, K, ldy, beta, nullptr) ||
+        !strata_pf_gemm_f16_q8p((const uint16_t*) bx.p, ldx, (const int8_t*) bq.p, (const uint16_t*) bd.p, (float*) yb.p, T, N, K, ldy, beta, nullptr)) {
+        std::fprintf(stderr, "FAIL: packed Q8_0 T=%ld N=%ld K=%ld was declined\n", (long) T, (long) N, (long) K);
+        return 1;
+    }
+    HIP_CHECK(hipDeviceSynchronize());
+    ya.get(a); yb.get(b);
+    size_t differ = 0;
+    for (size_t i = 0; i < a.size(); ++i) differ += std::memcmp(&a[i], &b[i], 4) != 0;
+    if (differ) std::fprintf(stderr, "FAIL: packed Q8_0 T=%ld N=%ld K=%ld: %zu of %zu values differ from the FP16 weight\n", (long) T, (long) N, (long) K, differ, a.size());
+    return differ != 0;
+}
+
 }  // namespace
 
 int main() {
@@ -128,6 +161,12 @@ int main() {
                 ++n_cases;
             }
     bad += same_bits_case(300, 2048);
-    std::printf("small prompt GEMM tiles: %d exact cases, %d failures\n", n_cases, bad);
+    for (const int64_t T : {64, 300})
+        for (const int64_t N : {128, 640, 1024, 2048, 4096})
+            for (const int64_t K : {64, 640, 2048}) {
+                bad += packed_q8_case(T, N, K, (n_cases & 1) ? K + 64 : K, (n_cases & 2) ? 1.0f : 0.0f, ++seed);
+                ++n_cases;
+            }
+    std::printf("small prompt GEMM tiles: %d cases, %d failures\n", n_cases, bad);
     return bad == 0 ? 0 : 1;
 }

@@ -14,9 +14,7 @@
 #include "strata/prefill/mmq_ids_margin.hpp"
 #include "strata/prefill/moe_mmq.hpp"
 #endif
-#if !defined(__HIPCC__) || defined(STRATA_PREFILL_MMQ)
-#include "strata/kernels/native_mmvq.hpp"   // native_q8_0_is_inplace
-#endif
+#include "strata/kernels/native_mmvq.hpp"   // native_q8_0_is_inplace, native_q8_0_packed_lookup
 
 #ifdef STRATA_USE_HIP
 #include "wmma_gemm.h"
@@ -2364,6 +2362,28 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
     static const bool pad_on = [] { const char* v = std::getenv("STRATA_PF_PAD"); return v && v[0] == '1'; }();
     static const bool pf_on = [] { const char* v = std::getenv("STRATA_PF_GEMM"); return v && v[0] == '1'; }();
     static const int64_t pf_min_t = [] { const char* v = std::getenv("STRATA_PF_SWITCH_MIN_T"); return v ? (int64_t) std::atoll(v) : (int64_t) 0; }();
+    // STRATA_PF_DIRECT_Q=1 (off by default): a Q8_0 matrix that is packed on the card (STRATA_Q8_INPLACE / STRATA_Q8_PACKED) goes to the matrix cores
+    // as it is, without the FP16 copy in the scratch.  The same FP16 values; the order in which k is added is that of kernel_bk64.
+    static const bool direct_q = [] {
+        const char* v = std::getenv("STRATA_PF_DIRECT_Q");
+        const bool on = v && v[0] && v[0] != '0';
+        if (on) std::fprintf(stderr, "strata: STRATA_PF_DIRECT_Q=1: prompt GEMMs read packed Q8_0 weights without an FP16 copy\n");
+        return on;
+    }();
+    if (direct_q && pf_on && ggml_type == 8 && T >= pf_min_t && T >= 64) {
+        const int8_t* qs = nullptr;
+        const void* d_half = nullptr;
+        int p_in = 0, p_out = 0;
+        if (strata::kernels::native_q8_0_packed_lookup(W_blocks, &qs, &d_half, &p_in, &p_out) && p_in == K && p_out == N &&
+            strata_pf_gemm_f16_q8p(X, ldx > 0 ? ldx : K, qs, static_cast<const uint16_t*>(d_half), Y, T, N, K, ldy, beta, stream_)) {
+            static const bool said = [&] {
+                std::fprintf(stderr, "strata: STRATA_PF_DIRECT_Q: in use (first: %lld x %lld)\n", (long long) N, (long long) K);
+                return true;
+            }();
+            (void) said;
+            return;
+        }
+    }
     // (strata_pf_padded_gemm_available(): the CURRENT device runs the padded gfx11 product.  On a gfx1151 + gfx1201 split the process-wide switch
     // is on for both stages; the gfx12 stage would dequantize the weight padded, find no product, and do it again unpadded below.)
     if (pad_on && pf_on && T >= pf_min_t && T >= 64 && N >= 512 && K % 32 == 0 && N * (K + 64) <= scratch_elems_ &&
