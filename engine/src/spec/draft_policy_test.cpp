@@ -49,6 +49,24 @@ int main() {
         check(!p.choose(4, 5, 4).lookup, "buckets are separate: short matches still not taken");
         check(p.choose(4, 20, 30).t <= 6, "never beyond the window cap");
     }
+    {   // rank() (STRATA_MTP_LOOKUP_SKIP): choose()'s pick, and asking counts nothing
+        DraftPolicy p(6);
+        for (int i = 0; i < 50; ++i) p.observe(false, 4, 2, 0, cost(4));
+        for (int t = 2; t <= 6; ++t) p.observe(false, t, 0, 0, cost(t));
+        for (int i = 0; i < 40; ++i) p.observe(true, 6, 0, 4, cost(6));
+        for (int i = 0; i < 40; ++i) p.observe(true, 6, 5, 30, cost(6));
+        const DraftPolicy::Pick r = p.rank(4, 5, 30), k = p.choose(4, 5, 30);
+        check(r.lookup && r.t == k.t && k.lookup, "rank: the window choose() takes");
+        check(!p.rank(4, 0, 0).lookup && p.rank(4, 0, 0).t == 4, "rank: no proposal, the MTP window");
+        bool any = false;
+        for (int i = 0; i < 100; ++i) any = any || p.rank(4, 5, 4).lookup;
+        for (int i = 0; i < 23; ++i) any = any || p.choose(4, 5, 4).lookup;
+        check(!any, "rank: 100 declined questions bring no re-probe nearer");
+        p.note_taken(4);
+        for (int i = 0; i < 23; ++i) any = any || p.choose(4, 5, 4).lookup;
+        check(!any, "note_taken: the declined offers are counted from zero again");
+        check(p.choose(4, 5, 4).lookup, "... and the 24th in a row is still tried");
+    }
     {
         DraftPolicy p(8);
         for (int i = 0; i < 50; ++i) p.observe(false, 3, 2, 0, cost(3));      // a very good MTP: 3 of 3 tokens

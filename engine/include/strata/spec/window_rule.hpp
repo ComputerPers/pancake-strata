@@ -51,6 +51,12 @@ inline int df2_lookup_skip_min(int build_default) {
     return execution::PolicyBinding::get().spec.lookup_skip.value_or(build_default);
 }
 
+/// The same for the MTP chain (match length in tokens; 0 = off, the default).  STRATA_MTP_LOOKUP_SKIP=N ends the chain after its first draft, which
+/// still has to agree with the lookup, so the windows are chosen as without it.  STRATA_MTP_LOOKUP_SKIP_FULL=N makes no draft at all: the first draft's
+/// veto is lost, and the committed rows only update the draft layer's K/V.  Both can be on, _FULL with the longer match.
+inline int mtp_lookup_skip_min() { return execution::PolicyBinding::get().spec.mtp_skip; }
+inline int mtp_lookup_skip_full_min() { return execution::PolicyBinding::get().spec.mtp_skip_full; }
+
 /// STRATA_DF2_SHADOW_SKIP=N (match length in tokens for ShadowSam json/diff matches; 0 = off, >0 = source >= 3
 /// [json+diff shadow], <0 = source == 3 [json shadow only] at threshold -N). Default 8 so transformed shadow copies
 /// skip the redundant DFlash2 draft without removing DFlash2's veto on raw code edits (last_source == 1).
