@@ -94,9 +94,9 @@ class Qwen4RouteOnWindows(unittest.TestCase):
 
     def test_linux_routes_every_card_and_the_other_families_are_unchanged(self):
         self.assertTrue(intel_app.route_here("qwen4", "linux"))
-        for kind in ("inkling", "qwen"):
+        for kind in ("inkling", "qwen", "hy4"):
             self.assertEqual(intel_app.route_here(kind, "win32", adapters=[adapter(0x56a0)]), intel_app.route_here(kind, "win32", adapters=[adapter(0xe223)]), kind)
-        self.assertFalse(intel_app.route_here("hy4", "win32", adapters=[adapter(0xe223)]))
+        self.assertTrue(intel_app.route_here("hy4", "win32", adapters=[adapter(0xe223)]))
 
     def test_the_setup_says_what_0_2_29_said_on_another_card(self):
         import setup
