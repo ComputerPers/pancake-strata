@@ -10,7 +10,8 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 - Fork PR #32 merged (c5eaad7fa): THP check, the open PR branches, completed settings register, gfx1100 prefill test fixes (FMA contraction off), Metal grammar link, CI test fixes, five translated NemoChonk hints. An unknown Qwen4 `--effort` is now an error.
 - Upstream PRs updated: #11390 (Metal link and split-key test), #11391 (review wording), #11393 (SYCL copy of the gdn_gate fix; the kernel file compiles with oneAPI 2026.1, the SYCL parity case was not built).
 - Fork CI still fails: two release-grid tests (Hy4 sources, maintainer decision), test_mac_pre26_metal_env (`ds4_finish.cpp` has no pre-26 guard), Windows connection_deadline and rocm_pins tests, timeouts (py-serve, config snapshot). macOS jobs got no runner: the Metal build is NOT verified.
-- ECAP is still not merged (lossy). hip_prefill_gr_write_norm_parity is fixed; the other kernel tests listed below remain open.
+- Fork PR #33 merged (c971f4bfc): `STRATA_VERIFY_ECAP` and `STRATA_NH_Q4K=1` are opt-in switches, default off. One run each: 18K-token Qwen4 prompt read 3860 tok/s off, 5534 with Q4K (which still fails the quality check). Upstream released 0.2.45; not ported.
+- hip_prefill_gr_write_norm_parity is fixed; the other kernel tests listed below remain open.
 
 ## STATE 2026-12-29 (supersedes the 2026-12-27 block where they differ)
 
