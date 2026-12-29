@@ -52898,7 +52898,7 @@
    "reads": [
     {
      "file": "engine/src/core/verify.cpp",
-     "line": 2584,
+     "line": 2589,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -52911,7 +52911,14 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:361",
+    "docs/AMD_HIP.md:364",
+    "docs/AMD_HIP.md:369",
+    "docs/AMD_HIP.md:370",
+    "docs/AMD_HIP.md:371",
+    "docs/HOW_IT_WORKS.md:72"
+   ],
    "first_commit": "3a0e346db1",
    "first_date": "2026-11-19",
    "since": "v0.2.17",
@@ -52919,7 +52926,7 @@
    "last_date": "2026-12-21",
    "status": "default",
    "owner": "core",
-   "note": "L2 prefetch of the next layer's dense weights while the window waits for CPU experts; on for compute capability 12.0 cards, off elsewhere; bit-exact, window -1.7%, decode +1.4% (RESULTS-BW-C.md); =0 is the way back",
+   "note": "L2 prefetch of the next layer's dense weights while the window waits for CPU experts; on for compute capability 12.0 cards, off elsewhere; bit-exact, window -1.7%, decode +1.4% (RESULTS-BW-C.md); =0 is the way back. HIP (not gfx906): opt-in, a kernel loads the bytes instead of a hint; 1 = the same places, 2 = also after the experts of an all-resident layer; needs STRATA_SH_STREAM=1; same bits expected, speed not measured (idea: Gufo's MALL read-ahead, MIT)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -52931,20 +52938,22 @@
    "reads": [
     {
      "file": "engine/src/kernels/cuda/verify_kernels.cu",
-     "line": 5479,
+     "line": 5499,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
    ],
    "parse": "int",
    "default_state": null,
-   "code_default": "8",
+   "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:372"
+   ],
    "first_commit": "3a0e346db1",
    "first_date": "2026-11-19",
    "since": "v0.2.17",
@@ -52952,7 +52961,7 @@
    "last_date": "2026-11-19",
    "status": "research",
    "owner": "core",
-   "note": "blocks of the L2 prefetch kernel (STRATA_L2_PF); tuning knob (RESULTS-BW-C.md)",
+   "note": "blocks of the L2 prefetch kernel (STRATA_L2_PF); tuning knob (RESULTS-BW-C.md); default 8 on CUDA, 40 on HIP",
    "retire_after": "",
    "retired_in": ""
   },
@@ -52964,20 +52973,22 @@
    "reads": [
     {
      "file": "engine/src/core/verify.cpp",
-     "line": 2592,
+     "line": 2605,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
    ],
    "parse": "int",
    "default_state": null,
-   "code_default": "0",
+   "code_default": "-1",
    "engine_sets": [],
    "engine_defaults": [],
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:371"
+   ],
    "first_commit": "3a0e346db1",
    "first_date": "2026-11-19",
    "since": "v0.2.17",
@@ -52985,7 +52996,7 @@
    "last_date": "2026-11-19",
    "status": "research",
    "owner": "core",
-   "note": "keep only the first N MiB of a layer in the L2 prefetch (STRATA_L2_PF); a cap at 72 MiB measured the same as none (RESULTS-BW-C.md)",
+   "note": "keep only the first N MiB of a layer in the L2 prefetch (STRATA_L2_PF); a cap at 72 MiB measured the same as none (RESULTS-BW-C.md); unset with STRATA_L2_PF=2 (HIP) = 2",
    "retire_after": "",
    "retired_in": ""
   },

@@ -69,6 +69,9 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
 - The opt-in one-pass mat-vec kernels (`STRATA_MMVQ_ONE_PASS`, [AMD_HIP.md](AMD_HIP.md#opt-in-one-pass-mat-vec-kernels-strata_mmvq_one_pass1))
   follow an idea from [llama.cpp PR 36163](https://github.com/ggml-org/llama.cpp/pull/36163) (MIT); the code is Strata's own.
+- The opt-in read-ahead of the next layer on AMD cards (`STRATA_L2_PF`,
+  [AMD_HIP.md](AMD_HIP.md#opt-in-read-ahead-of-the-next-layer-strata_l2_pf)) follows the MALL read-ahead of
+  [Gufo](https://github.com/gufo-org/gufo) (MIT, Copyright (c) 2026 gufo contributors); the code is Strata's own.
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
 
 ## License
