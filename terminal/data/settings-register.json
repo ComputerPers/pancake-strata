@@ -68955,7 +68955,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DETAILS.md:1353"
+    "docs/DETAILS.md:1354"
    ],
    "status": "research",
    "owner": "program",
@@ -69349,7 +69349,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DETAILS.md:1353",
+    "docs/DETAILS.md:1354",
     "docs/HOW_IT_WORKS.md:70"
    ],
    "status": "opt-in",
@@ -78360,6 +78360,36 @@
    "status": "opt-in",
    "owner": "sycl/prefill",
    "note": "[auto] documented for users (docs/INTEL.md:197), 1 more",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PREFILL_FUSED_ROUTES",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 23381,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1350"
+   ],
+   "status": "opt-in",
+   "owner": "program",
+   "note": "[reviewed] The routing of prompt layers on the fused kernels also seeds the adaptive tier's counts (default off); not measured yet.",
    "retire_after": "",
    "retired_in": ""
   },

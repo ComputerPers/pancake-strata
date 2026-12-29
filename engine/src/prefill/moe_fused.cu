@@ -76,7 +76,7 @@ __host__ __device__ __forceinline__ int act_pos(int k) {
 }
 
 struct Tables {
-    int32_t *cnt, *off, *fill, *ts;      // per expert: rows, first row (E + 1), placement cursor, first tile (E + 1)
+    int32_t *cnt, *off, *fill, *ts;      // per expert: rows (first in the scratch: group_counts), first row (E + 1), placement cursor, first tile (E + 1)
     int2* tiles;                         // {expert, first row}, in expert order
 };
 size_t tiles_at(int n_expert) { return ((size_t) (4 * n_expert + 2) * 4 + 15) / 16 * 16; }

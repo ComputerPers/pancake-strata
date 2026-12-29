@@ -337,6 +337,10 @@ public:
     /// 149-prefetch (STRATA_RAM_ADAPT2): a layer's routed expert ids (T x k, -1 = none) after the prompt path downloaded them
     /// for its grouping on the host; a policy may count them. Not called on the paths that keep the ids on the GPU.
     std::function<void(int64_t layer, const int32_t* ids, int64_t n)> on_routes;
+    /// The same for a layer on the fused kernels, whose ids stay on the GPU: how often each expert was routed (`counts`, one per expert)
+    /// among the chunk's `n` ids.  The counts are written to host memory behind the layer's grouping and handed over at the next wait
+    /// for the chunk, so nothing waits for them.  Not set: nothing is written.  One GPU only.
+    std::function<void(int64_t layer, const int32_t* counts, int64_t n)> on_route_counts;
     int64_t stopped_at() const { return stopped_at_; }
     /// KVA: the end of the positions the last run approximated (they are a prefix: chunks from the run's first position
     /// on), i.e. the first position whose final rows are real; 0 when that run approximated nothing.  Raised chunk by
