@@ -15357,6 +15357,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_EXPERT_GFX11",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/iq_kernels.cu",
+     "line": 10373,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md"
+   ],
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "2 or more: the IQ3_S down rows of the grouped expert decode call take native_down_lds_kernel's HALO_SUB512 form (the sub-warp row split STRATA_HALO_Q4 uses for the K-quants; 8 lanes for n_ff 512): the last bits can differ. 0 / unset / 1 = the default launch. Not tied to one architecture despite the name: any card that reaches this launch reads it. Test: native_expert_gfx11_parity.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_EXPERT_I8",
    "backends": [
     "cuda-hip"

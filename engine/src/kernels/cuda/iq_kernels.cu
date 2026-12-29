@@ -7662,7 +7662,8 @@ __global__ void __launch_bounds__(NT) native_down_lds_kernel(const unsigned long
 #endif
     const bool use_sub8 = NT == 256 && kCanSub8 && (n_items == 40 || n_items == 20 || n_items == 24 ||
                                      (NV16_SUB8 && (TD == 40 || kStageSplit) && n_items == 16) ||
-                                     (R97_SUB8 && (TD == 10 || TD == 11 || TD == 21 || TD == 23 || TD == 42) && n_items == 16));
+                                     (R97_SUB8 && (TD == 10 || TD == 11 || TD == 21 || TD == 23 || TD == 42) && n_items == 16) ||
+                                     (HALO_SUB512 && TD == 21 && n_items == 16));   // STRATA_EXPERT_GFX11=2 (IQ3_S down, n_ff 512)
     const bool use_sub16 = (FIXED_IQ || NT == 256) && kCanSub16 && !use_sub8 &&
                            (n_items == 80 || n_items == 16 || n_items == 48 || (HALO_SUB512 && (n_items == 32 || n_items == 64)));
     for (int ci = (int) blockIdx.y; ci < n_total; ci += (int) gridDim.y) {
@@ -10362,6 +10363,27 @@ bool hip_exp8_expdec_down_on() {
     return on;
 }
 #endif
+// STRATA_EXPERT_GFX11=2 (opt-in; contributed by Patrick (AlligatorDan)): the IQ3_S down experts of the grouped decode call take
+// native_down_lds_kernel's HALO_SUB512 form (the sub-warp row split STRATA_HALO_Q4 uses for the K-quants): rows of 16 q8_1 blocks
+// on 8-lane sub-warps, rows of 32 and 64 on 16-lane ones.  Other lanes share a row, so the last bits can differ.
+// Unset, 0 or 1: the launch is unchanged.
+std::atomic<int> g_exp_gfx11_set{-1};           // native_expert_set_gfx11 (the parity test); -1 = the environment's
+std::atomic<long long> g_exp_gfx11_count{0};    // down calls that took the form
+bool exp_gfx11_on() {
+    static const int env = [] { const char* v = std::getenv("STRATA_EXPERT_GFX11"); return v ? std::atoi(v) : 0; }();
+    const int set = g_exp_gfx11_set.load(std::memory_order_relaxed);
+    return set < 0 ? env >= 2 : set != 0;
+}
+void exp_gfx11_taken() {
+    static const bool said = [] {
+        std::fprintf(stderr, "strata: STRATA_EXPERT_GFX11=2: the IQ3_S down experts take the sub-warp row split (the last bits can differ)\n");
+        return true;
+    }();
+    (void) said;
+    g_exp_gfx11_count.fetch_add(1, std::memory_order_relaxed);
+}
+void native_expert_set_gfx11(int on) { g_exp_gfx11_set.store(on, std::memory_order_relaxed); }
+long long native_expert_gfx11_launches() noexcept { return g_exp_gfx11_count.load(std::memory_order_relaxed); }
 void native_expert_set_mode(int mode, int phase) {
 #if STRATA_EXP_LAYOUTS
     g_exp_mode = mode;
@@ -11988,6 +12010,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
                         if (wide) launch_pdl(native_down_lds_kernel<21, 512, false, false, false, LDS_NT, false, 99999, true>, gl, dim3(512), sh, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, (const int32_t*) nullptr);
                         else launch_pdl(native_down_lds_kernel<21, 256, false, false, false, LDS_NT, false, 99999, true>, gl, dim3(256), sh, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, (const int32_t*) nullptr);
                     } else if (wide && L.n_embd == 2048 && L.n_ff == 512) STRATA_DOWN_LDS_PDL_512(21);
+                    else if (exp_gfx11_on()) { exp_gfx11_taken(); STRATA_DOWN_LDS_PDL_H(21); }
                     else STRATA_DOWN_LDS_IQ(21);
                 }
                 break;

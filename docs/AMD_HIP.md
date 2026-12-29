@@ -342,6 +342,17 @@ them in the server config's `env`, or in the shell.
 | `STRATA_PLE_AUTO_RAM=0` | all | On where the RAM fits | Keep the n-gram table in RAM when `--ple-io` was not given (RDNA4: 8K prompt +22.5%, see [RDNA4](#rdna4-gfx1201)); `=0` keeps the direct reads |
 | `STRATA_TOPK_OLD=1`, `STRATA_TOPK_STREAM=0` | HIP | Off | Run the original top-k kernel, or the register kernel in the 90K-135K band |
 
+### Opt-in IQ3_S down row split (`STRATA_EXPERT_GFX11=2`)
+
+For models whose routed experts have **IQ3_S down weights**, for example Qwen4-35B-A3B GSQ-RCO IQ3_S. The decode kernel
+of those rows takes the other sub-warp split that the Strix Halo switch `STRATA_HALO_Q4` uses for the K-quants: with an
+expert feed-forward width of 512, eight lanes work on a row instead of sixteen. Contributed by Patrick (AlligatorDan).
+
+It is off unless you set it. The last bits of the output can differ. No speed or quality number has been measured for it
+on the current engine. It does nothing for a model without IQ3_S down experts: IQ3_S gate and up weights do not count, and
+the Qwen3.8-Flash-Next GSQ-RCO files have IQ4_NL and Q2_0 down weights. The engine prints one line when the switch is used.
+`native_expert_gfx11_parity` compares it with the default kernel on synthetic weights.
+
 ### Opt-in in-place Q8_0 packing (`STRATA_Q8_INPLACE=1`)
 
 On gfx11 the default `STRATA_Q8_PACKED=1` keeps a second, packed copy of the dense Q8_0 matrices for decode. On Qwen4-35B-A3B

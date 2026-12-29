@@ -172,6 +172,11 @@ bool native_expert_nib_variant_attr(int v, int gu_type, int* regs, int* local_by
 /// (0 all, 1 gate/up + SwiGLU + quantize, 2 down, 3 gate/up only).
 void native_expert_set_mode(int mode, int phase);
 
+/// The parity test only: STRATA_EXPERT_GFX11=2's IQ3_S down launch on (1), off (0) or as the environment says (-1);
+/// native_expert_gfx11_launches counts the down calls that have taken it.  Set before graph capture.
+void native_expert_set_gfx11(int on);
+long long native_expert_gfx11_launches() noexcept;
+
 /// APR (prism.hadamard): y = H_block (signs * x) per block of `block` values of each of `rows` rows of `width`
 /// (x == y allowed).  `signs`: a device vector of `width` signs, or nullptr (identity).  The same floats as the CPU's
 /// hadamard_rotate.  The f16 form rotates in place, computing in float.
