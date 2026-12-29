@@ -33,7 +33,7 @@ import threading
 import time
 import uuid
 
-from serve.frontend import Event, WRITTEN_CALLS, _late_system_to_user, _name_tool_results, _parts_of, cut_arguments, declared_parameters, effort_kwargs
+from serve.frontend import Event, WRITTEN_CALLS, _late_system_to_user, _name_tool_results, _parts_of, cut_arguments, declared_parameters, effort_kwargs, safe_json_dumps, sanitize_json_value
 from serve.server_parts.base import _json_dumps_bytes, _json_dumps_str, _json_loads, _orjson_enabled
 
 ENCRYPTED_PREFIX = "strata.r1:"                   # our own reasoning replay strings; others' are ignored
@@ -428,9 +428,8 @@ def request_tools(req: dict):
              if isinstance(item, dict) and item.get("type") == "additional_tools" and isinstance(item.get("tools"), list)
              for t in item["tools"]]
     _declare_tools(list(given) + extra, "tools", tools, names, skipped)
-    choice = req.get("tool_choice")
-    if choice == "none":
-        return None, names, skipped
+    # #8649 / #7546: tool_choice "none" keeps its tools too: the prompt stays the conversation's cached prefix;
+    # the route reads no calls (parse_tools=False) and bans the dialect's opener instead of hiding the tools.
     return tools or None, names, skipped
 
 
@@ -885,12 +884,12 @@ class Assembler:
                 out += self._open(self._call_item(ev))
                 item = self.item
                 if item["type"] == "function_call":
-                    item["arguments"] = _json_dumps_str(ev.call.arguments)
+                    item["arguments"] = _json_dumps_str(sanitize_json_value(ev.call.arguments))
                     out.append(self.event("response.function_call_arguments.delta", item_id=item["id"],
                                           output_index=self.index, delta=item["arguments"]))
             if item["type"] == "custom_tool_call":
                 value = ev.call.arguments.get("input") if isinstance(ev.call.arguments, dict) else None
-                item["input"] = value if isinstance(value, str) else _json_dumps_str(ev.call.arguments)
+                item["input"] = value if isinstance(value, str) else _json_dumps_str(sanitize_json_value(ev.call.arguments))
                 out.append(self.event("response.custom_tool_call_input.delta", item_id=item["id"],
                                       output_index=self.index, delta=item["input"]))
             elif item["type"] == "tool_search_call":    # the client reads an object, sent whole: no argument deltas
