@@ -455,6 +455,12 @@ struct GpuPlanSink {
     /// prompt, batch and pipelined window): off.  Verifier::run sets it around its own pool call only.
     int ecap = -1;
     int ecap_first = 1;
+    /// STRATA_VERIFY_DEFER_CPU_BELOW (verify.cpp, core/defer_rank.hpp): the group's routing weights as the doorbell published
+    /// them (entry token * k + j).  With `partial` set and heavy > 0 the pool computes the experts of the CPU entries that are heavy
+    /// (weight >= heavy, or top-N by weight) first and calls partial(ctx) before the others.  Null / 0: one pass, as always.
+    const float* weights = nullptr;
+    float heavy = 0.0f;
+    void (*partial)(void* ctx) = nullptr;
 };
 
 /// Verifier::set_pcie_balance: a verify window's costs, fitted to each layer's measured times (ms, least squares with

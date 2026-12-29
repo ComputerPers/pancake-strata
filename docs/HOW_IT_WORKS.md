@@ -70,6 +70,9 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
 - `STRATA_VERIFY_ECAP` (off by default, changes the output): the idea is from upstream PR #3545 and
   [jmnargi/Strata-V100](https://github.com/jmnargi/Strata-V100).
+- `STRATA_VERIFY_DEFER_CPU` (off by default, changes the output): the deferral and its heavy / late split are by
+  [lask3802](https://github.com/lask3802) (upstream PRs #2689 and #2690); the idea and the rank guard are from the Expert Deferral of
+  [KTransformers](https://github.com/kvcache-ai/ktransformers).
 
 ## License
 

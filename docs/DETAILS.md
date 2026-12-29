@@ -1336,6 +1336,36 @@ slightly from a run without it.
   with it on is 0.96, 0.97, 0.98 and 0.98 of skip off at 4K, 16K, 32K and 65K tokens. Earlier measurements on 2-3-bit packs are in
   [History](#history--older-measurements) (KL 0.0058 / 0.0056 on an RTX 3060 and 0.0032 / 0.0030 on an RTX A4000).
 
+### Draft-row expert cap (`STRATA_VERIFY_ECAP`) and deferred CPU rows (`STRATA_VERIFY_DEFER_CPU`): both off, both change the answers
+
+Two opt-in switches for a card that holds only some of the experts, so the CPU computes the rest. Both are lossy: the answers differ
+from a run without them. Neither has been measured on this version yet, for speed or for quality.
+
+- **`STRATA_VERIFY_ECAP=<n>`** (a count, 0 to 63). In a speculative-decoding window the first row is the last committed token and the
+  other rows are drafts. With the cap on, each draft row reads at most `n` CPU experts that the first row and the rows before it do not
+  read anyway; the entries of the other experts are skipped like a skipped tail expert (a zero row, no renormalisation). A draft row
+  keeps every expert that is in VRAM. `STRATA_VERIFY_ECAP_MIN_ROWS=<N>` (default 2) sets the shortest window the cap acts in; a larger
+  value keeps the short windows exact. It does nothing in a prompt read, a merged first window, a batch or a pipelined window, and it
+  is refused (one log line) with `--remote-expert-opt` or `STRATA_ROUTE_TAIL_RENORM`. Start-up prints `STRATA_VERIFY_ECAP=<n> (changes
+  the output)`; the server logs the number of skipped experts.
+- **`STRATA_VERIFY_DEFER_CPU=1`**. A decode layer normally waits for the CPU's expert rows before it goes on. With this switch it
+  combines without them; the next layer runs its attention or recurrent part and then adds the CPU rows to the residual before its own
+  expert read, so the CPU works while the GPU runs that part. The last layer of a stage, and layer 0 when layer 1 has the PLE block,
+  are not deferred. `=check` runs the same steps but adds the rows back in their own layer (no deferral), which checks the late
+  addition. A window that cannot defer runs as usual, and the first such window prints why: a batch, a draft tree, two token groups
+  (`--spec-split`, or a lookup window of 9 to 16 tokens), all experts in VRAM, `STRATA_VERIFY_LAYER_AR`, a device plan,
+  `STRATA_VERIFY_DEVICE_HITS`, `STRATA_DEVICE_PCIE_FILL`, `STRATA_PCIE_BALANCE`, a peer card, a loop adapter, the DFlash 2 drafter
+  (it reads finished layer outputs) or a control vector.
+  `STRATA_VERIFY_DEFER_CPU_BELOW=<w>` (default 0.1) keeps the CPU rows of routing weight `w` or more on time: the pool computes them
+  first and the layer waits only for them; `w` of 1 or more defers every CPU row. `STRATA_VERIFY_DEFER_CPU_TOP=<N>` also keeps a
+  token's `N` heaviest entries on time, `STRATA_VERIFY_DEFER_CPU_FOLD=<n>` runs a layer's at most `n` light jobs in the heavy pass, and
+  `STRATA_VERIFY_DEFER_CHECK=1` reports where the first non-finite value in a late addition was.
+
+The two work together: the cap drops its entries first, and the deferral then splits the CPU rows that are left. The deferral is the work
+of lask3802 (closed pull requests 2689 and 2690), after the Expert Deferral of
+[KTransformers](https://github.com/kvcache-ai/ktransformers); the cap rule is written for the CPU pool and follows the idea of the cap in
+the closed pull request 3545.
+
 ### Opt-in switches
 
 None changes the default answers unless the table says so. Each was measured against the default with interleaved off/on
