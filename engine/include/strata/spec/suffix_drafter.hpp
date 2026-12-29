@@ -72,7 +72,7 @@ struct SamProposal {
     uint32_t occ_count           = 0;  ///< total occurrences of matched suffix with a continuation
     uint32_t most_recent_end_pos = 0;  ///< most recent end position of matched suffix in history
     uint32_t hist_len            = 0;  ///< history length at query time (for recency computation)
-    int32_t  source              = 0;  ///< 0=none, 1=sam_raw, 2=numeric, 3=json_shadow, 4=diff_shadow
+    int32_t  source              = 0;  ///< 0=none, 1=sam_raw, 2=numeric, 3=json_shadow, 4=diff_shadow, 9=draft_file
     int32_t  n_branches          = 0;  ///< 0..3 distinct continuation branches, sorted best-first
     SamBranch branches[kMaxBranches];
 };
@@ -165,6 +165,11 @@ public:
     void set_shadow_codec(ShadowCodec codec);
     /// Mark where the prompt ends and the reply begins (cue scanning inspects only indices >= prompt_len).
     void set_prompt_len(size_t prompt_len);
+    /// Text the reply may copy that is not in the history: the files of a coding conversation as they are now (STRATA_DRAFT_VFILE).
+    /// The model never reads these tokens; they are only proposed, as source 9.  A negative id ends a segment (a file), and no
+    /// proposal runs across it.  Where two places match equally well the later one is proposed.  Kept across reset() and
+    /// set_prompt_len(); an empty list clears it.  The same list again costs a comparison, not a new index.
+    void set_draft_file(const std::vector<int32_t>& tokens);
     /// Feed verification outcome for the last proposal into per-shadow silence trackers.
     /// `source_override >= 0` attributes to that specific source (useful for pipelined windows).
     void observe(int proposed, int accepted, int source_override = -1);
@@ -189,7 +194,7 @@ public:
     /// Length of the match behind the last proposal (0 if none); a numeric proposal reports max_match.
     int last_match() const { return last_match_; }
     /// 0 = none, 1 = raw suffix lookup, 2 = numeric progression, 3 = json_shadow, 4 = diff_shadow, 5 = line_shadow,
-    /// 6 = draft_copy_schema, 7 = draft_copy_source, 8 = series_counter
+    /// 6 = draft_copy_schema, 7 = draft_copy_source, 8 = series_counter, 9 = draft_file
     int last_source() const { return last_source_; }
     size_t size() const { return hist_.size(); }
     const std::vector<int32_t>& history() const { return hist_; }
