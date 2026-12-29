@@ -494,6 +494,7 @@ def _flow_control_handoff(ctx: "updater.Context", say: Callable[[str], None], em
         import subprocess
         import sys
         from strata_cli import handover, update_cmd
+        from strata_control.childenv import quiet_crash_env
         info = out.get("control_handoff") or {}
         ver = info.get("version") or "new"
         say(f"Control {ver} installed; finishing engine update with Control {ver}...")
@@ -508,7 +509,7 @@ def _flow_control_handoff(ctx: "updater.Context", say: Callable[[str], None], em
                "--components-dir", str(ctx.components)]
         if feed or ctx.source:
             cmd += ["--feed", str(feed or ctx.source)]
-        env = handover._child_env(ctx.environ)
+        env = quiet_crash_env(handover._child_env(ctx.environ))     # the new Control is a Strata program: no debugger on a user's machine
         env[update_cmd.ENV_AFTER_CONTROL_UPDATE] = "1"
         try:
             done = subprocess.run(cmd, env=env, capture_output=True, text=True, errors="replace",

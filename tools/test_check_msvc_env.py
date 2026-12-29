@@ -1,4 +1,5 @@
 """tools/check msvc_env(): invoke vcvars64.bat when cl.exe is on PATH without the Windows SDK tools/variables (rc, mt, INCLUDE, LIB)."""
+import os
 import importlib.machinery
 import importlib.util
 import subprocess
@@ -38,7 +39,8 @@ class MsvcEnvTests(unittest.TestCase):
 
     def test_cl_without_sdk_tools_invokes_vcvars_and_normalizes_keys(self):
         base = {"PATH": r"C:\vc\bin"}
-        bat = r"C:\VS\VC\Auxiliary\Build\vcvars64.bat"
+        # joined as msvc_env joins what vswhere answers, so the test also holds on a system whose separator is "/"
+        bat = os.path.join(r"C:\VS", "VC", "Auxiliary", "Build", "vcvars64.bat")
 
         def fake_which(name, path=None):
             return r"C:\vc\bin\cl.exe" if name == "cl" else None

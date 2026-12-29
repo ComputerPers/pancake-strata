@@ -129,12 +129,16 @@ class Page(unittest.TestCase):
         self.assertEqual(out["none_tip"], "", "a pair the file does not rank gets no rank")
 
     def test_the_tab_shows_only_when_the_model_saves_its_profile(self):
+        # The web redesign (8adbe5398) replaced the Experts tab with a card in Monitor; it stays hidden unless a profile is configured.
         html = (WEB / "index.html").read_text(encoding="utf-8")
-        self.assertRegex(html, r'id="tab-btn-experts"[^>]*data-tab="experts" hidden>')
+        self.assertRegex(html, r'id="monitor-experts" hidden[ >]')
+        self.assertNotIn('data-tab="experts"', html)
         self.assertLess(html.index("web/experts.js"), html.index("web/app.js"))
+        self.assertIn('view.hidden = !heat?.configured;', (WEB / "experts.js").read_text(encoding="utf-8"))
         app = (WEB / "app.js").read_text(encoding="utf-8")
-        self.assertIn('$("tab-btn-experts").hidden = !on;', app)
-        self.assertIn('if (tab === "experts") StrataExperts.start($("view-experts")); else StrataExperts.stop();', app)
+        self.assertIn('if (tab !== "monitor") return StrataExperts.stop();', app)
+        self.assertIn('StrataExperts.start($("monitor-experts"), requestedView === "experts");', app)
+        self.assertIn('if (name === "experts") name = "monitor";', app)
 
 
 if __name__ == "__main__":
