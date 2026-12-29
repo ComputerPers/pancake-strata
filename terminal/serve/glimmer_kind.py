@@ -6,7 +6,7 @@ serve integration, supporting both `component:strata-glimmer` and `component:str
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from serve import muse_kind as _mk
 from strata_control import glimmer_family as fam
@@ -45,7 +45,7 @@ def is_glimmer_exe(exe) -> bool:
 def is_glimmer_model_path(path) -> bool:
     if _mk.is_muse_model_path(path):
         return True
-    p = Path(str(path or ""))
+    p = PureWindowsPath(str(path or ""))                 # splits on both separators, so a Windows path is read on any OS
     name = p.name.lower()
     if name in ("2.5.gguf", "2.75.gguf", "3.0.gguf", "3.25.gguf"):
         parent = p.parent.name.lower()

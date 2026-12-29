@@ -86,7 +86,10 @@ function list() {
       b = document.createElement("button");
       b.className = "request";
       b.dataset.request = r.id;
-      b.innerHTML = '<span class="row"><span></span><span class="tag"></span></span><span class="endpoint"></span><span class="small"></span>';
+      const span = cls => Object.assign(document.createElement("span"), {className: cls});
+      const head = span("row");
+      head.append(span(""), span("tag"));
+      b.append(head, span("endpoint"), span("small"));
       b.setAttribute("aria-controls","selection");
       buttons.set(r.id, b);
     }
