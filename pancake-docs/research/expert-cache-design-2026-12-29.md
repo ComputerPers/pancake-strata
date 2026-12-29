@@ -179,3 +179,20 @@ Not applied, or only in part:
 Not checked: the uncommitted prefetch rework, the availability of the T-2064 simulator branch, and the old simulation figures themselves.
 
 Applicability: section 4 applies to both models; section 5 only where the arena exceeds the pin limit. Q4S packs and the other engines are out of scope.
+
+## Appendix: check of the proposed C++ skeleton
+
+The skeleton arrived after this design was written.
+
+Checked by compiling and running it (g++, host only):
+- It does not compile: `SlotMeta` holds `std::atomic` members, so `table_[key] = meta` uses a deleted assignment.
+- With the atomics replaced by plain fields, 400 demands against an empty 64-slot cache issued 0 NVMe reads and 0 copies. A slot is only obtained by evicting a resident expert, and there is no free list.
+
+Found by reading only:
+- The entry is marked as in VRAM before its copy completes, and a later hit waits on no fence.
+- The NVMe path never sets `out_fence`, so a demand miss does not wait either.
+- `dma_inflight` is never cleared, so a filled cache could not evict.
+- A failed slot request returns silently and leaves the expert missing.
+- `ewma_freq` only rises and is not used for eviction; the score formula is not implemented.
+- Eviction looks only at the probation list; a demoted entry goes to its victim end.
+- `publish_expert_ptr` is never called and the RAM tier is a TODO.
