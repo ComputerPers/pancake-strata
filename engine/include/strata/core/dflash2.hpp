@@ -382,6 +382,7 @@ private:
     uint8_t* dhead_ = nullptr;      ///< the draft vocabulary's head rows (owned), or null with head_w_ the whole head
     SharedHead shared_;             ///< offered by the MTP drafter (DF-05)
     bool dhead_shared_ = false;     ///< dhead_ / dvocab_ are the MTP drafter's, not freed here
+    int64_t dhead_planar_q4_rows_ = 0;   ///< STRATA_DF2_HEAD_Q4=2: > 0 when dhead_ is in df2_gemm's planar Q4_0 layout (rows padded to 16)
     bool bound_ = false;
 
     // device buffers

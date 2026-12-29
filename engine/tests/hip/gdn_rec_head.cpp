@@ -6,6 +6,7 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -89,7 +90,28 @@ int main() {
                 for (size_t i = 0; i < st.size(); ++i) dsn += std::memcmp(&st[i], &st_ref[i], 4) != 0;
                 // (y, the FP32 scratch, is not part of the contract: 0.1.39's norm kernel no longer stores the normalized value there,
                 // while the head kernels store it unless STRATA_GDN_NOY; what the out projection reads is y16, and the state)
-                const bool ok = d16 == 0 && dsn == 0;
+                bool ok = d16 == 0 && dsn == 0;
+                // STRATA_GDN_REC_XOR=1 (variant 5 only) adds the group sum in another order: rounding-level differences,
+                // bounded here against the largest magnitude (a first bound, not yet measured)
+                const char* xor_env = std::getenv("STRATA_GDN_REC_XOR");
+                if (variant == 5 && xor_env != nullptr && xor_env[0] == '1') {
+                    auto half = [](uint16_t b) {
+                        const int e = (b >> 10) & 31, m = b & 1023;
+                        const float v = e == 0 ? std::ldexp((float) m, -24) : std::ldexp((float) (m | 1024), e - 25);
+                        return (b & 0x8000) ? -v : v;
+                    };
+                    float s16 = 0, d16v = 0, sst = 0, dstv = 0;
+                    for (size_t i = 0; i < y16.size(); ++i) {
+                        s16 = std::max(s16, std::fabs(half(y16_ref[i])));
+                        d16v = std::max(d16v, std::fabs(half(y16[i]) - half(y16_ref[i])));
+                    }
+                    for (size_t i = 0; i < st.size(); ++i) {
+                        sst = std::max(sst, std::fabs(st_ref[i]));
+                        dstv = std::max(dstv, std::fabs(st[i] - st_ref[i]));
+                    }
+                    ok = d16v <= 2e-3f * s16 && dstv <= 1e-5f * sst;
+                    std::printf("  variant 5 with STRATA_GDN_REC_XOR: y16 %.3g of %.3g, state %.3g of %.3g\n", d16v, s16, dstv, sst);
+                }
                 failures += !ok;
                 std::printf("%s T %lld variant %d vs 0: y %zu, y16 %zu, state %zu values differ\n", ok ? "PASS" : "FAIL",
                             (long long) T, variant, dy_n, d16, dsn);

@@ -68,6 +68,13 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
+- [Alon-W/Strata](https://github.com/Alon-W/Strata) (MIT, a fork of Strata): small HIP kernels, each opt-in. The fused
+  router for 1 to 8 rows (`e08436b44`, `STRATA_ROUTER_FUSED=1`), the shared expert's Q8 reuse on HIP (`6a705feba`,
+  `STRATA_SH_Q8_REUSE=1`), the planar DFlash2 Q4_0 draft head (`6fbc1c124`, `STRATA_DF2_HEAD_Q4=2`), the control vector
+  in the prompt write-back kernels (`8d9635474`, `STRATA_PF_CVEC_FUSE_TOK=1`), the butterfly-shuffle GDN recurrence
+  (`f27fbe690`, `STRATA_GDN_REC_XOR=1`) and the packed-FP16 Q4_0 prompt attention (`29a120e7b`,
+  `STRATA_ATTN_PRE75_F16=1`). `STRATA_WMMA_SMALL_T=1` (9 to 14 token prompt GEMMs on the matrix cores) follows an
+  observation of [llama.cpp PR 34229](https://github.com/ggml-org/llama.cpp/pull/34229), with no code from it.
 
 ## License
 

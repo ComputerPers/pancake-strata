@@ -2959,6 +2959,44 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_ATTN_PRE75_F16",
+   "backends": [
+    "cuda-hip",
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/qsa_prompt_attn_parity.cpp",
+     "line": 54,
+     "backend": "hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/kernels/cuda/qsa_decode_attn.cu",
+     "line": 1222,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:76"
+   ],
+   "status": "opt-in",
+   "owner": "cuda-hip",
+   "note": "Opt-in (=1): packed-FP16 Q4_0 prompt attention on HIP (fork Alon-W/Strata 29a120e7b); --kv q4_0 only, default off, unmeasured here.",
+   "retire_after": "",
+   "retired_in": "",
+   "since": null
+  },
+  {
    "name": "STRATA_ATTN_PRE75_PIPE",
    "backends": [
     "cuda-hip"
@@ -10462,6 +10500,37 @@
    "note": "[auto] on unless set to 0 (src/core/dflash2.cpp:524)",
    "retire_after": "",
    "retired_in": ""
+  },
+  {
+   "name": "STRATA_DF2_HEAD_Q4",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/dflash2.cpp",
+     "line": 1030,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:73"
+   ],
+   "status": "opt-in",
+   "owner": "cuda-hip",
+   "note": "Opt-in DFlash2 Q4_0 draft head on HIP (1 = the existing head on any card, 2 = planar layout, fork Alon-W/Strata 6fbc1c124); default off, unmeasured here.",
+   "retire_after": "",
+   "retired_in": "",
+   "since": null
   },
   {
    "name": "STRATA_DF2_HEAD_TC_V2",
@@ -18479,6 +18548,37 @@
    "note": "[reviewed] Warp recurrence is the measured-fast Volta path; chunk variant opt-in; arch tuning switch. [src comment v100/gdn-chunk]",
    "retire_after": "",
    "retired_in": ""
+  },
+  {
+   "name": "STRATA_GDN_REC_XOR",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/kernels.cu",
+     "line": 7293,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:75"
+   ],
+   "status": "opt-in",
+   "owner": "cuda-hip",
+   "note": "Opt-in (=1): butterfly-shuffle prompt GDN recurrence on HIP (fork Alon-W/Strata f27fbe690); rounding-level output differences, default off, unmeasured here.",
+   "retire_after": "",
+   "retired_in": "",
+   "since": null
   },
   {
    "name": "STRATA_GDN_SPLIT",
@@ -69991,6 +70091,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_PF_CVEC_FUSE_TOK",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/prefill.cpp",
+     "line": 1423,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:74"
+   ],
+   "status": "opt-in",
+   "owner": "cuda-hip",
+   "note": "Opt-in (=1, with STRATA_CVEC_FUSE): in-kernel control vector also on tokenwise and merged-epilogue write-backs (fork Alon-W/Strata 8d9635474); default off, unmeasured here.",
+   "retire_after": "",
+   "retired_in": "",
+   "since": null
+  },
+  {
    "name": "STRATA_PF_DENSE_FP4",
    "backends": [
     "cuda-hip"
@@ -100587,7 +100718,7 @@
    "last_date": "2026-12-21",
    "status": "research",
    "owner": "core",
-   "note": "Opt-in (=1, off by default): reuses quantized shared-expert Q8 activations across verify sub-ops.",
+   "note": "Opt-in (=1, off by default): reuses quantized shared-expert Q8 activations across verify sub-ops; CUDA and HIP wave32 (HIP from fork Alon-W/Strata 6a705feba, unmeasured here).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -113494,6 +113625,37 @@
    "note": "[auto] off unless set, not documented for users",
    "retire_after": "",
    "retired_in": ""
+  },
+  {
+   "name": "STRATA_WMMA_SMALL_T",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/gemm.cu",
+     "line": 1829,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:76"
+   ],
+   "status": "opt-in",
+   "owner": "cuda-hip",
+   "note": "Opt-in (=1): prompt GEMMs of 9..14 tokens on the WMMA kernel instead of hipBLASLt (RDNA3); default off, unmeasured (tests/hip/prefill_small_t_bench.cpp).",
+   "retire_after": "",
+   "retired_in": "",
+   "since": null
   },
   {
    "name": "STRATA_WORKLOAD_TRACE_DECODE_ONLY",

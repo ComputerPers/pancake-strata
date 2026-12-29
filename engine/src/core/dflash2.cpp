@@ -883,8 +883,9 @@ bool Dflash2Drafter::bind_raw(EmbedFn embed, const void* head_w, int head_type, 
     }
     if ((n_dvocab_ + kernels::kDf2TopBlocks - 1) / kernels::kDf2TopBlocks > 4096) { err = "dflash2: the head has too many rows for the top-k"; return false; }
     const size_t logits_rows = r9700_q4_draft_active() ? (size_t) (2 * kDrafts) : (size_t) kDrafts;
-    if (!logits_ && cudaMalloc((void**) &logits_, logits_rows * (size_t) n_dvocab_ * 4) != cudaSuccess) { err = "dflash2: the draft logits do not fit"; return false; }
-    vram_ += (uint64_t) kDrafts * (uint64_t) n_dvocab_ * 4;
+    const size_t logits_stride = (size_t) (dhead_planar_q4_rows_ > 0 ? dhead_planar_q4_rows_ : n_dvocab_);
+    if (!logits_ && cudaMalloc((void**) &logits_, logits_rows * logits_stride * 4) != cudaSuccess) { err = "dflash2: the draft logits do not fit"; return false; }
+    vram_ += (uint64_t) kDrafts * (uint64_t) logits_stride * 4;
     if (df2_head_tc_v2_on() && head_type_ == GGML_Q8_0) {
         kernels::native_q8_0_tc_exact_v2_prepare(cs_);
         std::fprintf(stderr, "strata dflash2: STRATA_DF2_HEAD_TC_V2=1 active (0-ULP q8_0_tc_exact_v2 draft head over %lld tokens)\n",
@@ -1021,8 +1022,16 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
     int eff_head_type = head->type();
     int64_t eff_row_bytes = row_bytes;
 #ifdef STRATA_DF2_Q4_HEAD
+    // STRATA_DF2_HEAD_Q4 (opt-in, HIP; default 0; fork Alon-W/Strata 6fbc1c124): 1 = the Q4_0 draft head on any card,
+    // 2 = the same rows in df2_gemm's planar layout, run by the drafter's own GEMM.  2 is not taken where another head
+    // path runs (R9700 2-branch / tree, an Eagle pack); tree mode and batched slot drafts are refused with it.
+    int df2_hq4_mode = 0;
+#if defined(STRATA_USE_HIP) || defined(__HIPCC__)
+    if (const char* v = std::getenv("STRATA_DF2_HEAD_Q4"); v != nullptr && (v[0] == '1' || v[0] == '2')) df2_hq4_mode = v[0] - '0';
+#endif
     if (!vocab.empty() && dhead_ != nullptr && !dhead_shared_ && eff_head_type != GGML_Q4_0 && (N_ % 32) == 0 &&
-        (r9700_q4_draft_part("STRATA_R9700_Q4_DF2_HEAD_Q4", true) || strata::core::kqp_amd_active())) {
+        (df2_hq4_mode != 0 || r9700_q4_draft_part("STRATA_R9700_Q4_DF2_HEAD_Q4", true) || strata::core::kqp_amd_active())) {
+        const bool want_planar = df2_hq4_mode == 2 && (N_ % 512) == 0 && !has_eagle_proj_ && !r9700_q4_draft_active();
         const size_t in_rb = (size_t) row_bytes;
         const size_t out_rb = (size_t) (N_ / 32) * 18;
         if (out_rb < in_rb) {
@@ -1035,7 +1044,38 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
                     if (!df2_to_float(eff_head_type, hsrc.data() + (size_t) r * in_rb, frow.data(), N_)) { qok = false; break; }
                     df2_quant_q4_0(frow.data(), hdst.data() + (size_t) r * out_rb, N_);
                 }
-                if (qok) {
+                if (qok && want_planar) {
+                    // rows padded to a multiple of 16 (df2_gemm's n_out) with zero blocks, then the drafter's own tiling
+                    const int64_t padded = (head_rows + 15) & ~(int64_t) 15;
+                    const int64_t blocks = padded * (N_ / 32);
+                    const size_t q_bytes = (size_t) padded * (size_t) (N_ / 2);
+                    const size_t total = q_bytes + (size_t) blocks * 2;
+                    hdst.resize((size_t) padded * out_rb, 0);
+                    uint8_t *tmp = nullptr, *planar = nullptr;
+                    bool made = cudaMalloc((void**) &tmp, hdst.size()) == cudaSuccess &&
+                                cudaMalloc((void**) &planar, total) == cudaSuccess &&
+                                cudaMemcpy(tmp, hdst.data(), hdst.size(), cudaMemcpyHostToDevice) == cudaSuccess;
+                    if (made) {
+                        kernels::df2_q4_tile(tmp, planar, planar + q_bytes, (int) N_, blocks, nullptr);
+                        made = cudaDeviceSynchronize() == cudaSuccess;
+                    }
+                    if (tmp != nullptr) cudaFree(tmp);
+                    if (made) {
+                        cudaFree(dhead_);
+                        vram_ -= (uint64_t) hsrc.size();
+                        dhead_ = planar;
+                        vram_ += (uint64_t) total;
+                        hw = dhead_;
+                        eff_head_type = GGML_Q4_0;
+                        eff_row_bytes = (int64_t) out_rb;
+                        dhead_planar_q4_rows_ = padded;
+                        std::fprintf(stderr, "strata dflash2: planar Q4_0 draft head over %lld tokens (padded %lld, %.1f MiB read/pass, was %.1f MiB)\n",
+                                     (long long) head_rows, (long long) padded, (double) total / 1048576.0, (double) hsrc.size() / 1048576.0);
+                    } else {
+                        (void) cudaGetLastError();
+                        if (planar != nullptr) cudaFree(planar);
+                    }
+                } else if (qok) {
                     uint8_t* q4_dev = nullptr;
                     if (cudaMalloc((void**) &q4_dev, hdst.size()) == cudaSuccess &&
                         cudaMemcpy(q4_dev, hdst.data(), hdst.size(), cudaMemcpyHostToDevice) == cudaSuccess) {
@@ -1046,7 +1086,7 @@ bool Dflash2Drafter::bind(const WeightTable& wt, const NativeHead* head, const s
                         hw = dhead_;
                         eff_head_type = GGML_Q4_0;
                         eff_row_bytes = (int64_t) out_rb;
-                        std::fprintf(stderr, "strata dflash2: R9700 Q4_0 draft head over %lld tokens (%.1f MiB read/pass, was %.1f MiB)\n",
+                        std::fprintf(stderr, "strata dflash2: Q4_0 draft head over %lld tokens (%.1f MiB read/pass, was %.1f MiB)\n",
                                      (long long) head_rows, (double) hdst.size() / 1048576.0, (double) hsrc.size() / 1048576.0);
                     } else if (q4_dev != nullptr) {
                         cudaFree(q4_dev);
@@ -1324,7 +1364,7 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
         }
         if (has_eagle_proj_ && fn_save_ != nullptr)
             cudaMemcpyAsync(fn_save_, fn_, (size_t) B * (size_t) N_ * sizeof(float), cudaMemcpyDeviceToDevice, cs);
-        native_quantize_q8_1(fn_ + N_, xq_, N_, ndraft_, cs);   // rows 1..7, the head's format
+        if (dhead_planar_q4_rows_ == 0) native_quantize_q8_1(fn_ + N_, xq_, N_, ndraft_, cs);   // rows 1..7, the head's format
         // Opt-in STRATA_DF2_KV_FUSE=1: layer L_-1's df2_conv_rms_quant already planar-quantized rows 0..7 of fn_
         // into xqp_/xdp_ bit-identically; reuse rows 1..ndraft_ at +N_ / +(N_/32) when xdp_ has >= 9 rows capacity.
         const size_t block_width_q = std::max({(size_t) N_, (size_t) NH_ * (size_t) HD_, (size_t) I_});
@@ -1354,7 +1394,14 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
                     fn_ + N_, N_, ndraft_, short_scratch_, topval_, toptok_, cs);
             }
 #endif
-            if (!fused_short_done) {
+            if (!fused_short_done && dhead_planar_q4_rows_ > 0) {
+                // STRATA_DF2_HEAD_Q4=2: the head from the selector's planar activations, rows padded to 16
+                const Df2Mat hm{head_w_, logits_, (int) dhead_planar_q4_rows_, true};
+                df2_gemm(&hm, 1, sel_xq, sel_xd, (int) N_, ndraft_, cs, false);
+                stamp("native_mmvq");
+                df2_topk_ld(logits_, (int) n_dvocab_, (int) dhead_planar_q4_rows_, dvocab_, ndraft_, topscratch_, topval_, toptok_, cs);
+                stamp("df2_topk");
+            } else if (!fused_short_done) {
                 // Opt-in STRATA_DF2_HEAD_TC_V2=1: 0-ULP Q8_0 INT8 Tensor Core v2 draft head (handles odd n_dvocab such as 106,299).
                 const bool head_tc_v2_done =
                     df2_head_tc_v2_on() && head_type_ == GGML_Q8_0 && ndraft_ >= 5 &&
@@ -1376,7 +1423,8 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
             }
         } else {
             stamp("native_mmvq");
-            df2_topk(logits_, (int) n_dvocab_, dvocab_, ndraft_, topscratch_, topval_, toptok_, cs);
+            df2_topk_ld(logits_, (int) n_dvocab_, (int) (dhead_planar_q4_rows_ > 0 ? dhead_planar_q4_rows_ : n_dvocab_), dvocab_,
+                        ndraft_, topscratch_, topval_, toptok_, cs);
             stamp("df2_topk");
         }
         if (hs_fork) cudaStreamWaitEvent(cs, ev_hs_[1], 0);
@@ -1530,6 +1578,7 @@ bool Dflash2Drafter::clone_bind(const Dflash2Drafter& parent, std::string& err) 
     const OnDevice on_device(device_);
     embed_ = parent.embed_; head_w_ = parent.head_w_; head_type_ = parent.head_type_; n_dvocab_ = parent.n_dvocab_;
     dvocab_ = parent.dvocab_; dhead_ = parent.dhead_; dhead_shared_ = true;
+    dhead_planar_q4_rows_ = parent.dhead_planar_q4_rows_;
     ndraft_ = parent.ndraft_;
     if (parent.short_i8_ != nullptr && parent.short_base_ > 0) {
         const size_t n_blk_s = (size_t) ((parent.short_base_ + 63) / 64);
@@ -1547,8 +1596,9 @@ bool Dflash2Drafter::clone_bind(const Dflash2Drafter& parent, std::string& err) 
             short_scratch_ = nullptr;
         }
     }
-    if (cudaMalloc((void**) &logits_, (size_t) kDrafts * (size_t) n_dvocab_ * 4) != cudaSuccess) { err = "dflash2: the slot drafter's draft logits do not fit"; return false; }
-    vram_ += (uint64_t) kDrafts * (uint64_t) n_dvocab_ * 4;
+    const size_t logits_stride = (size_t) (dhead_planar_q4_rows_ > 0 ? dhead_planar_q4_rows_ : n_dvocab_);
+    if (cudaMalloc((void**) &logits_, (size_t) kDrafts * logits_stride * 4) != cudaSuccess) { err = "dflash2: the slot drafter's draft logits do not fit"; return false; }
+    vram_ += (uint64_t) kDrafts * (uint64_t) logits_stride * 4;
     bound_ = true;
     return true;
 }
@@ -1686,6 +1736,10 @@ void Dflash2Drafter::set_max_drafts(int n) {
 }
 
 void Dflash2Drafter::set_tree_mode(bool on, bool tail_sink) {
+    if (on && dhead_planar_q4_rows_ > 0) {
+        std::fprintf(stderr, "strata dflash2: tree mode is not available with the planar draft head (STRATA_DF2_HEAD_Q4=2)\n");
+        return;
+    }
 #if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL) && defined(CUDART_VERSION) && CUDART_VERSION >= 11010
     if (on) spec_ctx_cancel();
 #endif
@@ -1701,6 +1755,10 @@ void Dflash2Drafter::set_tree_mode(bool on, bool tail_sink) {
 }
 
 void Dflash2Drafter::set_tree16_mode(bool on, bool tail_sink) {
+    if (on && dhead_planar_q4_rows_ > 0) {
+        std::fprintf(stderr, "strata dflash2: tree mode is not available with the planar draft head (STRATA_DF2_HEAD_Q4=2)\n");
+        return;
+    }
     if (on == tree16_mode_ && on == tree_mode_ && tail_sink == tree_sink_) return;
     if (device_ >= 0) {
         const OnDevice on_device(device_);
@@ -3945,7 +4003,7 @@ bool Dflash2Drafter::can_draft_slots(const BatchSlotItem* items, int n_items) co
         const Dflash2Drafter* s = items[i].slot;
         if (s == nullptr || !s->bound_ || s->device_ != device_ || s->ring_bf16_ != ring_bf16_ ||
             s->L_ != L_ || s->N_ != N_ || s->NH_ != NH_ || s->NKV_ != NKV_ || s->HD_ != HD_ ||
-            s->I_ != I_ || s->tree_mode_ || s->sparse_kv_on_ || s->split_head_ || items[i].n_new < 1 ||
+            s->I_ != I_ || s->tree_mode_ || s->sparse_kv_on_ || s->split_head_ || s->dhead_planar_q4_rows_ > 0 || items[i].n_new < 1 ||
             items[i].out_drafts == nullptr) {
             return false;
         }

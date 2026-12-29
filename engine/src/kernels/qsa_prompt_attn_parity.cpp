@@ -47,7 +47,19 @@ template <typename T> T* up(const std::vector<T>& h) {
 float h2f(uint16_t b) { __half h; *reinterpret_cast<uint16_t*>(&h) = b; return __half2float(h); }
 uint16_t f2h(float f) { __half h = __float2half(f); return *reinterpret_cast<uint16_t*>(&h); }
 
+// STRATA_ATTN_PRE75_F16=1 on HIP: Q4_0 KV goes to the packed-FP16 kernel (qsa_prompt_attn_q4_f16_batch), whose scores are
+// FP16 products: its bounds are wider (2e-2 of the output scale; a first bound, not yet measured).
+bool f16_q4_on() {
+#if defined(__HIPCC__) || defined(STRATA_USE_HIP)
+    const char* e = std::getenv("STRATA_ATTN_PRE75_F16");
+    return e != nullptr && e[0] == '1';
+#else
+    return false;
+#endif
+}
+
 int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2 q4_0
+    const bool f16q = fmt == 2 && f16_q4_on();
 #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP)
     if (fmt == 2) {   // mode 4 (Q4_0 KV) runs on sm_80 and newer only: below that the dispatcher keeps the old kernel
         int dev = 0, major = 0;
@@ -220,7 +232,9 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
     // int8 KV: v2 here, and the opt-in INT8-MMA kernel (STRATA_PROMPT_ATTN_IMMA) checked and timed below beside it
     if (fmt == 1) k::qsa_prompt_attn_set_imma(0);
     auto new_run = [&]() {
-        if (!k::qsa_prompt_attn_batch(d_q, pl, d_ids, d_steps, cap, s, d_new, nq, nullptr)) {
+        const bool took = f16q ? k::qsa_prompt_attn_q4_f16_batch(d_q, pl, d_ids, d_steps, cap, s, d_new, nq, nullptr)
+                               : k::qsa_prompt_attn_batch(d_q, pl, d_ids, d_steps, cap, s, d_new, nq, nullptr);
+        if (!took) {
             std::fprintf(stderr, "qsa_prompt_attn_batch refused the pools\n");
             std::exit(2);
         }
@@ -484,8 +498,35 @@ int run(int fmt, int64_t ctx, int64_t nq, int reps) {   // fmt 1 int8, 0 fp16, 2
         cudaFree(d_o16);
         cudaFree((void*) d_qf);
     }
-    const bool ok1 = err_new <= std::max(4.0 * err_old, 1e-6 * ref_scale) && ok_im && ok_gate;
-    const bool ok2 = diff <= 1e-4 * scale;
+    if (f16q) {   // the fused epilogue (norm-free, no KV rotation) against gate_attn on the unfused output
+        std::vector<float> qf((size_t) (nq * NH * 2 * HD));
+        std::normal_distribution<float> gd(0.f, 2.f);
+        for (size_t i = 0; i < qf.size(); ++i) qf[i] = (i / HD) % 2 == 0 ? q[(i / (2 * HD)) * HD + i % HD] : gd(rng);
+        const float* d_qf = up(qf);
+        const size_t n16 = (size_t) (nq * NH * HD);
+        uint16_t *d_o16 = nullptr, *d_ref16 = nullptr;
+        ck(cudaMalloc(&d_o16, n16 * sizeof(uint16_t)), "malloc o16");
+        ck(cudaMalloc(&d_ref16, n16 * sizeof(uint16_t)), "malloc ref16");
+        float* d_tmp = nullptr;
+        ck(cudaMalloc(&d_tmp, n16 * sizeof(float)), "malloc tmp");
+        const bool took = k::qsa_prompt_attn_q4_f16_batch(d_q, pl, d_ids, d_steps, cap, s, d_tmp, nq, nullptr, d_qf, d_o16, NH * HD);
+        k::qsa_prompt_attn_gate_ref_for_parity(d_new, d_qf, d_ref16, nq, NH, HD, NH * HD, nullptr);
+        ck(cudaDeviceSynchronize(), "gated q4 f16");
+        std::vector<uint16_t> a16(n16), b16(n16);
+        ck(cudaMemcpy(a16.data(), d_o16, n16 * sizeof(uint16_t), cudaMemcpyDeviceToHost), "o16 down");
+        ck(cudaMemcpy(b16.data(), d_ref16, n16 * sizeof(uint16_t), cudaMemcpyDeviceToHost), "ref16 down");
+        double gd16 = 0, gs16 = 0;
+        for (size_t i = 0; i < n16; ++i) {
+            gd16 = std::max(gd16, (double) std::fabs(h2f(a16[i]) - h2f(b16[i])));
+            gs16 = std::max(gs16, (double) std::fabs(h2f(b16[i])));
+        }
+        ok_gate = took && gd16 <= 2e-3 * gs16;
+        std::printf("%s q4_0 packed-FP16 fused epilogue ctx %lld, %lld queries: vs unfused + gate %.3g (scale %.3g)\n",
+                    ok_gate ? "PASS" : "FAIL", (long long) ctx, (long long) nq, gd16, gs16);
+        cudaFree((void*) d_qf); cudaFree(d_o16); cudaFree(d_ref16); cudaFree(d_tmp);
+    }
+    const bool ok1 = (f16q ? err_new <= 2e-2 * ref_scale : err_new <= std::max(4.0 * err_old, 1e-6 * ref_scale)) && ok_im && ok_gate;
+    const bool ok2 = diff <= (f16q ? 2e-2 : 1e-4) * scale;
     uint64_t sum = 1469598103934665603ull;   // the new kernel's output bits: two builds of it compare by this
     for (float f : nw) {
         uint32_t b;
@@ -736,6 +777,12 @@ int main(int argc, char** argv) {
 #endif
     fails += run(1, 1500, std::min<int64_t>(nq, 1500), reps);   // short context: the selection is every cell
     fails += run(1, 2100, std::min<int64_t>(nq, 256), reps);    // the identity-to-sparse edge
+#if defined(__HIP_PLATFORM_AMD__)
+    if (f16_q4_on()) {   // STRATA_ATTN_PRE75_F16=1: the packed-FP16 Q4_0 kernel
+        fails += run(2, ctx, nq, reps);
+        fails += run(2, 1500, std::min<int64_t>(nq, 1500), reps);
+    }
+#endif
     std::printf("FAILURES: %d\n", fails);
     return fails;
 }
