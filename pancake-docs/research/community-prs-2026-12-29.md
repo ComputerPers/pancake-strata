@@ -138,15 +138,17 @@ already upstream: 14, resolved: 60, skipped: 17.
 
 ## Group C: the larger conflicting ones (176)
 
-72 resolved (6 where only the generated settings page, register or line endings conflicted, 66 by hand), 4 skipped, 100 not attempted.
+83 resolved (6 where only the generated settings page, register or line endings conflicted, 77 by hand), 7 skipped, 86 not attempted.
 
 | PR | Title (author) | State | Branch |
 |---|---|---|---|
 | 10428 | [Engine] nemochonk: fix MXFP4 W1 warp divergence and validate FP8 F32 scales (sdroege) | resolved, not compiled | `community/pr-10428` |
 | 10543 | [Engine] --cvec-combine separate (rank-2 projection) and the Qwen4-35B-A3B experimental-speed-projection package, off by default (HanJammer) | resolved, not compiled | `community/pr-10543` |
 | 10657 | [Engine] ncx_cpuexp: optimize AVX2 int8 kernels, add selective quantizer and multi-RHS dot (oberdfr) | resolved, not compiled | `community/pr-10657` |
+| 10670 | [Engine] ncx: Turing sm_75 FP16 MMA for GDP WY C=16 and Q4_0/Q8_0 MQA prefill (oberdfr) | resolved, not compiled | `community/pr-10670` |
 | 10741 | [Engine] hip: pipeline 2x8 MiB pinned bounce ring and batched async staging for conversation snapshots (discochuck) | resolved, not compiled | `community/pr-10741` |
 | 10793 | [Engine] metal: add opt-in NVFP4-G16 KV cache (-45.5% KV RAM), compact draft token_embd subset (-785 MB), and lossless F32->BF16 router narrowing (Silhouette-my) | resolved, not compiled | `community/pr-10793` |
+| 10815 | [GUI] Add Italian language support (paki81) | resolved, not compiled | `community/pr-10815` |
 | 10840 | [Engine] Restrict Blackwell grouped kernels to the probed GPU (yarik1390) | resolved, not compiled | `community/pr-10840` |
 | 10860 | [Engine] add an opt-in CUDA and HIP hybrid build (sakuumomo) | resolved, not compiled | `community/pr-10860` |
 | 10861 | [Engine] let a HIP helper read pinned expert rows in place (sakuumomo) | resolved, not compiled | `community/pr-10861` |
@@ -163,6 +165,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 11063 | [Engine] Glimmer: reclaim CUDA vision cache when elastic KV growth fails (sankerXD) | resolved, not compiled | `community/pr-11063` |
 | 11064 | [Engine] glimmer: include 512 in planner kCandidates for Windows RDNA3/3.5 (AlligatorDan) | resolved, not compiled | `community/pr-11064` |
 | 11065 | [Engine] glimmer(hip): direct-on-load lossless IQ repack via single staging buffer (AlligatorDan) | resolved, not compiled | `community/pr-11065` |
+| 11085 | [Engine] CUDA: opt-in bit-exact faster hyper-connection read for decode (STRATA_HC_FAST) (router0mail) | resolved, not compiled | `community/pr-11085` |
 | 11135 | [TUI] Read Glimmer picture settings from the installed projector arguments (luke-opus) | resolved, not compiled | `community/pr-11135` |
 | 11151 | [Engine] Try nearby CPU and GPU miss shares during single-token decode (luke-opus) | resolved, not compiled | `community/pr-11151` |
 | 11166 | [Engine] metal: add control-vector (ESP) support across decode and prefill (Silhouette-my) | resolved, not compiled | `community/pr-11166` |
@@ -188,6 +191,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 11624 | [Engine] serve: make MuseDialect channel delimiters token-aware (feed_token) (fec123) | resolved, not compiled | `community/pr-11624` |
 | 11644 | [Engine] ncx: time the real copy path when choosing CPU experts on HIP (Lokza) | resolved, not compiled | `community/pr-11644` |
 | 11673 | [Engine] HIP gfx103x (opt-in): dense prompt GEMMs as W8A8 int8 on v_dot4 (STRATA_DENSE_I8) — V620-certified, rebased to main (WhatIsMyOldUserName) | resolved, not compiled | `community/pr-11673` |
+| 11700 | [Engine] ncx(spec2): opt-in lossless speculative tree verification (NCX_SPEC_TREE=1/2) (Alon-W) | resolved, not compiled | `community/pr-11700` |
 | 11713 | [Engine] Add opt-in DFlash2 drafting for Qwen3.6-35B-A3B (Thymos2027) | resolved, not compiled | `community/pr-11713` |
 | 11724 | [GUI] Add Arabic (ar) UI translation (zxstack) | resolved, not compiled | `community/pr-11724` |
 | 11738 | [Engine] Add opt-in immediate conversation cache release endpoint (#7749) (nussdk) | resolved, not compiled | `community/pr-11738` |
@@ -195,16 +199,23 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 11751 | [Engine] add opt-in split-VRAM IQ4_NL PLE table over NVLink (klosixgaming-arch) | resolved, not compiled | `community/pr-11751` |
 | 11762 | [Engine] support logprobs, token-id prompts, return_token_ids, and cache/spec usage on /v1/completions (pcie16) | resolved, not compiled | `community/pr-11762` |
 | 11779 | [Engine] Accept Q8_0 vision projectors in Glimmer’s CUDA BF16 path (t04dJ14n9) | resolved, not compiled | `community/pr-11779` |
+| 11788 | [Engine] Run partially resident Qwen4 experts across CPU and GPU on SYCL BMG (Compact v3 Q4S on B580: 11% lower total time at 1K and 4K) (xiangyuT) | resolved, not compiled | `community/pr-11788` |
+| 11792 | [Engine] Reduce Qwen4 long-context QSA selection and attention work on SYCL BMG (Compact v3 Q4S on B580: 3–5% lower TPOT at 4K and 32K) (xiangyuT) | resolved, not compiled | `community/pr-11792` |
 | 11822 | [Engine] conversation spill: check the disk minimum on every SSD write, and end the endless idle writes (penica) | resolved, not compiled | `community/pr-11822` |
 | 11824 | [TUI] launch: --set names the engine does not list are warned and dropped, never fabricated into engine flags (jheide44) | resolved, not compiled | `community/pr-11824` |
 | 11833 | [Engine] Add opt-in sm_75 INT8 Tensor Core hc_up kernel over SoA128 (STRATA_HC_TC_SM75=1) (klosixgaming-arch) | resolved, not compiled | `community/pr-11833` |
+| 11838 | [Engine] ncx: opt-in Leviathan-Chen speculative sampling (NCX_SPEC_SAMPLED=2) (abenzerps) | resolved, not compiled | `community/pr-11838` |
 | 11852 | [Engine] Flash-Next: opt-in expert helper on a second card, also of another vendor (Linux) (router0mail) | resolved, not compiled | `community/pr-11852` |
+| 11862 | [Engine] Restore prefill chunk size after the last decoding slot finishes (Famyoff) | resolved, not compiled | `community/pr-11862` |
 | 11879 | [Engine] dsv41: opt-in DS4_DOWN_FIRST / DS4_CPU_FAST (decode CPU-lane overlap + block sizing) (0x1a27) | resolved, not compiled | `community/pr-11879` |
+| 11898 | [Engine] dsv41: opt-in RDNA2 prompt tiles, 34% faster DeepSeek V4.1 Flash prompts on an RX 6800 (tehut-io) | resolved, not compiled | `community/pr-11898` |
 | 11916 | [Engine] dsv41: accept F16 dense raw .weight tensors with kFmtF16 (#11890) (lil-sassy) | resolved, not compiled | `community/pr-11916` |
 | 11918 | [Engine] ncx(rdna2): double-buffered 2D 64x64 sdot4 grouped MoE prefill (Alon-W) | resolved, not compiled | `community/pr-11918` |
 | 11932 | [Engine] ncx(hip): LDS-cache IQ2/IQ3 grid LUTs + persistent grid-stride fast3k GEMV (Alon-W) | resolved, not compiled | `community/pr-11932` |
 | 11936 | [Engine] gfx11: keep HC_Q8 off by default (fix gfx1101 verify warm-up crash) (fredme01) | resolved, not compiled | `community/pr-11936` |
 | 11942 | [GUI] Use the resolved backend for component launches (Burntgogi) | resolved, not compiled | `community/pr-11942` |
+| 11966 | [Engine] Prune Q6_K scores for exact Qwen4 argmax on SYCL BMG (UD-IQ4_XS on B70: 3.4–3.5% lower DFlash 2 TPOT) (xiangyuT) | resolved, not compiled | `community/pr-11966` |
+| 11967 | [Engine] Batch Qwen4 draft projections and shortlist tokens on SYCL BMG (UD-IQ4_XS on B70: 5.4–6.1% lower DFlash 2 TPOT) (xiangyuT) | resolved, not compiled | `community/pr-11967` |
 | 11999 | [Engine] gfx906: opt-in W8A8 dense prompt GEMM stack (STRATA_GFX906_DENSE_W8=1) (zxhdt) | resolved, not compiled | `community/pr-11999` |
 | 12000 | [Engine] gfx906: opt-in 32/64-row wide lookup windows (STRATA_GFX906_WIDE_*=1) (zxhdt) | resolved, not compiled | `community/pr-12000` |
 | 12011 | [Engine] Add mixed gfx1030 W8A8 for Qwen4 with FP16 K, V and indexer projections (Xipong) | resolved, not compiled | `community/pr-12011` |
@@ -215,7 +226,10 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 12184 | [Engine] Allow a wider CUDA Q6_K grid for single-token head refinement (zacharyblasczyk) | resolved, not compiled | `community/pr-12184` |
 | 12229 | [Other] app host: publish reasoning metadata in /v1/models for native models (nikola-andrijevic) | resolved, not compiled | `community/pr-12229` |
 | 10777 | [Engine] HIP/QSA: opt-in packed-FP16 Q4_0 decode & single-pass prompt attention (STRATA_ATTN_PRE75_F16=1, -952ms 16K) (Alon-W) | skipped: upstream restructured the prompt attention dispatch; porting the new path into it needs the author | - |
+| 11028 | [Engine] strata-glimmer: long prompt reads give way, and a client that leaves no longer ends other answers (router0mail) | skipped: upstream restructured the chunked prompt loop the new code sits in; needs the author | - |
 | 11161 | [Engine] nemochonk: cross-chunk INT8 super-prefill experts and LUT-free S3_K decode (warc0s) | skipped: upstream changed the accumulator it writes into from float to double; the new kernel would need porting | - |
+| 11236 | [Engine] dsv41 & quant/x86: sm_80+ PTX MMA/WMMA prefill, AVX2 dot/Q1_0 decode, and multi-GPU borrow/DMA pipeline (RubenTorney) | skipped: upstream and the PR choose opposite RTX 3090 kernel settings (fat_rows); only the author can re-measure | - |
+| 11279 | [GUI] fix host/UI errors, add compressed async static serving, and optimize i18n & bundle splitting (Mosky87) | skipped: upstream extended the inline static file handler the PR moves into its own module; needs porting by the author | - |
 | 11447 | [Engine] glimmer(hip): fix Windows WDDM 0-free-VRAM fallback and add Q8_0/fused-GELU/SMEM vision (rimuwu1) | skipped: upstream restructured the HIP vision weight upload; porting the Q8_0 path into it needs the author | - |
 | 12068 | q4lite: park conversations in host RAM (cjdell) | skipped: upstream deleted the q4lite files it changes | - |
 
@@ -223,20 +237,6 @@ Not attempted (conflicting hunks outside generated files / conflicting files), s
 
 | PR | Hunks | Files | Title (author) |
 |---|---|---|---|
-| 11700 | 1 | 1 | [Engine] ncx(spec2): opt-in lossless speculative tree verification (NCX_SPEC_TREE=1/2) (Alon-W) |
-| 11898 | 1 | 1 | [Engine] dsv41: opt-in RDNA2 prompt tiles, 34% faster DeepSeek V4.1 Flash prompts on an RX 6800 (tehut-io) |
-| 11862 | 3 | 1 | [Engine] Restore prefill chunk size after the last decoding slot finishes (Famyoff) |
-| 10670 | 3 | 2 | [Engine] ncx: Turing sm_75 FP16 MMA for GDP WY C=16 and Q4_0/Q8_0 MQA prefill (oberdfr) |
-| 11085 | 3 | 2 | [Engine] CUDA: opt-in bit-exact faster hyper-connection read for decode (STRATA_HC_FAST) (router0mail) |
-| 11236 | 3 | 2 | [Engine] dsv41 & quant/x86: sm_80+ PTX MMA/WMMA prefill, AVX2 dot/Q1_0 decode, and multi-GPU borrow/DMA pipeline (RubenTorney) |
-| 11788 | 3 | 2 | [Engine] Run partially resident Qwen4 experts across CPU and GPU on SYCL BMG (Compact v3 Q4S on B580: 11% lower total time at 1K and 4K) (xiangyuT) |
-| 11792 | 3 | 2 | [Engine] Reduce Qwen4 long-context QSA selection and attention work on SYCL BMG (Compact v3 Q4S on B580: 3–5% lower TPOT at 4K and 32K) (xiangyuT) |
-| 11838 | 3 | 2 | [Engine] ncx: opt-in Leviathan-Chen speculative sampling (NCX_SPEC_SAMPLED=2) (abenzerps) |
-| 10815 | 3 | 3 | [GUI] Add Italian language support (paki81) |
-| 11028 | 3 | 3 | [Engine] strata-glimmer: long prompt reads give way, and a client that leaves no longer ends other answers (router0mail) |
-| 11279 | 3 | 3 | [GUI] fix host/UI errors, add compressed async static serving, and optimize i18n & bundle splitting (Mosky87) |
-| 11966 | 3 | 4 | [Engine] Prune Q6_K scores for exact Qwen4 argmax on SYCL BMG (UD-IQ4_XS on B70: 3.4–3.5% lower DFlash 2 TPOT) (xiangyuT) |
-| 11967 | 3 | 4 | [Engine] Batch Qwen4 draft projections and shortlist tokens on SYCL BMG (UD-IQ4_XS on B70: 5.4–6.1% lower DFlash 2 TPOT) (xiangyuT) |
 | 10759 | 4 | 1 | [Engine] ncx: borrow prefill trunk/WY scratch from expert pool and prequantize grouped INT8 activations (pro100andrey) |
 | 11536 | 4 | 1 | [Engine] nemochonk metal: --dflash2, draft greedy replies with a DFlash2 block drafter (opt-in) (hotocoo) |
 | 11562 | 4 | 1 | [Engine] Fuse DeepSeek TP4 decode operations for resident experts (Zhunbao138) |
