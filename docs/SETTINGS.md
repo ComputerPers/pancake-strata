@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (879)
+## Switches you can turn on (882)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -547,6 +547,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_MTP_STOCH_TAU` | on / off | NVIDIA and AMD | - |
 | `STRATA_NATIVE_DENSE_ARENA` | text | NVIDIA and AMD | - |
 | `STRATA_NC_CUDA_GRAPH` | number | NVIDIA and AMD | - |
+| `STRATA_NH_Q4K` | on / off | NVIDIA and AMD | - |
 | `STRATA_NIB_GU_PROTO` | number | NVIDIA and AMD | [OLDER_GPUS.md](OLDER_GPUS.md) |
 | `STRATA_NO_ARENA_THP` | on / off | NVIDIA and AMD, Intel Arc | [TROUBLESHOOTING.md](TROUBLESHOOTING.md), [QWEN4_35B.md](QWEN4_35B.md), [README.md](bench-results/2026-12-03-qwen4-35b-a3b-3x-v100/README.md) |
 | `STRATA_NO_AVXVNNI` | on / off | CPU | [DETAILS.md](DETAILS.md) |
@@ -881,6 +882,8 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_USM_HOST_CHUNK_MIB` | number | Intel Arc | - |
 | `STRATA_VERIFY_ALL_SLOTS` | on / off | Intel Arc | [INTEL.md](INTEL.md) |
 | `STRATA_VERIFY_EARLY_PLE_FLAG` | number | NVIDIA and AMD | [release-notes-0.2.2.md](release-notes-0.2.2.md) |
+| `STRATA_VERIFY_ECAP` | number | NVIDIA and AMD | - |
+| `STRATA_VERIFY_ECAP_MIN_ROWS` | number | NVIDIA and AMD | - |
 | `STRATA_VERIFY_ENGRAM_SHA` | number | Mac | - |
 | `STRATA_VERIFY_NO_HOST` | on / off | Intel Arc | [INTEL_ARC.md](INTEL_ARC.md), [A770_SPEED_SPEC.md](A770_SPEED_SPEC.md), [INTEL.md](INTEL.md) |
 | `STRATA_VERIFY_TIMEOUT_S` | number | NVIDIA and AMD | - |

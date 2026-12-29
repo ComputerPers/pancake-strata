@@ -58844,6 +58844,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NH_Q4K",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/moe_fused_iq.cu",
+     "line": 3714,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "a2de74120a",
+   "first_date": "2026-12-24",
+   "since": null,
+   "last_commit": "c3edc9f4b2",
+   "last_date": "2026-12-24",
+   "status": "opt-in",
+   "owner": "core",
+   "note": "STRATA_NH_Q4K=1: a Q4_K down takes the gfx11 F16 expert kernel (needs STRATA_PF_F16=2). Faster prompt read, but it failed the quality check (KL 0.158, top-1 83.3% against the same build with it off). Unset: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NIB_GU_PROTO",
    "backends": [
     "cuda-hip"
@@ -103776,6 +103809,72 @@
    "status": "opt-in",
    "owner": "core",
    "note": "[auto] documented for users (docs/release-notes-0.2.2.md:47)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_VERIFY_ECAP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/verify.cpp",
+     "line": 1488,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": "a2de74120a",
+   "first_date": "2026-12-24",
+   "since": null,
+   "last_commit": "c3edc9f4b2",
+   "last_date": "2026-12-24",
+   "status": "opt-in",
+   "owner": "core",
+   "note": "Lossy, changes the output. In a decode verify window each draft row reads at most N experts outside VRAM beyond what the committed row and earlier rows read; the others give zero rows. N in 0..63; unset: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_VERIFY_ECAP_MIN_ROWS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/verify.cpp",
+     "line": 6708,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "2",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "core",
+   "note": "With STRATA_VERIFY_ECAP: the cap acts only in windows of at least this many rows (default 2, which is every window with a draft row).",
    "retire_after": "",
    "retired_in": ""
   },
