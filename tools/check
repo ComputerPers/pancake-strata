@@ -18,7 +18,7 @@ Runs, each in its own step with its own timeout, in a scratch folder (build tree
   host-typecheck  app/host: npm run typecheck
   host-test       app/host: npm test (a per-test timeout, so a hang fails one test instead of the run)
   host-build      app/host: npm run build
-  snapshot        pytest terminal/tests/snapshot (the config snapshot of the four entry points; needs Node 24)
+  snapshot        pytest terminal/tests/snapshot (the config snapshot of the four entry points; needs Node 26)
   app-gate        tools/release/app_mode_install_gate.py: the desktop app's install mode (setup.CONTROL) for every family, source and machine profile with the app's own settings; no download
   docs            local links in the current pages (tools/check_links.py), the release manifest, the capability table and the bench results index (--check)
 

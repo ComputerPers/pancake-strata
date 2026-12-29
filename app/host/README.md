@@ -6,7 +6,7 @@ repository; see [docs/SOURCE_INSTALL.md](../../docs/SOURCE_INSTALL.md) and [pack
 
 ## Start from a fresh clone
 
-You need **Node 24.12 or newer** (`engines` in `package.json`) and npm. Nothing else: no model, no engine, no GPU, no
+You need **Node 26 or newer** (`engines` in `package.json`) and npm. Nothing else: no model, no engine, no GPU, no
 sibling design folder.
 
 ```sh
