@@ -22536,6 +22536,43 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_GUMBEL_FAST",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/sampler.cu",
+     "line": 1588,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/core/mtp.cpp",
+     "line": 1411,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": "off",
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:371",
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "",
+   "note": "with STRATA_SPEC_GUMBEL=1: the drafted token in one launch; ported from routhjim/Strata, not measured here yet",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_GU_LANES",
    "backends": [
     "sycl"
@@ -113694,6 +113731,43 @@
    "status": "rollback",
    "owner": "prefill",
    "note": "[auto] on unless set to 0 (src/prefill/prefill.cpp:2011); rollback wording at code; name first appears in v0.1.45",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_XTX_FUSE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/xtx_fuse.hpp",
+     "line": 39,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [
+    {
+     "file": "engine/src/kernels/xtx_expert_bench.cpp",
+     "line": 21
+    }
+   ],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:357",
+    "docs/AMD_HIP.md:360",
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "",
+   "note": "a sum of bits (engine/include/strata/core/xtx_fuse.hpp); ported from routhjim/Strata, not measured here yet",
    "retire_after": "",
    "retired_in": ""
   },

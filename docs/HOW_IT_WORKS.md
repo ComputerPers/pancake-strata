@@ -68,6 +68,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
+- The joined decode and draft launches for AMD RDNA3 (`STRATA_XTX_FUSE`, `STRATA_GUMBEL_FAST`) are ported from
+  [routhjim/Strata](https://github.com/routhjim/Strata), branch `xtx-qwen4` (MIT).
 
 ## License
 

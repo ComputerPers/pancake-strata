@@ -49,6 +49,12 @@ bool ad102_qsa_gate_quantize(const float* a, const float* q, void* dst, int rows
 void native_quantize_q8_1(const float* x, void* x_q8_1, int n_in, int ncols,
                           void* stream);
 
+// HIP (STRATA_XTX_FUSE & 33554432): the draft layer's input projections + sum; its Q4_0 head; its two input norms + q8_1 images
+bool rdna_mtp_fc(const void* we, const void* wh, const void* xe, const void* xh, float* out, int n, int hc, int n_tok, void* stream);
+bool rdna_q40_head(const void* w, const void* xq, float* y, int n_in, int n_out, void* stream);
+void native_mtp_norm_quantize(const float* emb, const float* gamma_e, void* xq_e, const float* hid, const float* gamma_h, void* xq_h, int n, int hc,
+                              int n_tok, float eps, void* stream);
+void native_qsa_gate_quantize(const float* attn, const float* q_full, void* x_q8_1, int n_head, int head_dim, void* stream);
 void native_swiglu_quantize_q8_1(const float* gate, const float* up, void* x_q8_1,
                                  int n_in, int ncols, void* stream);
 
@@ -247,4 +253,21 @@ bool native_q8_0_tc_exact_w32_multi(const void* x_q8_1, int n_in, int ncols,
                                     const void* w2, float* y2, int n2,
                                     void* stream);
 
+/// HIP (gfx11/12 wave32; STRATA_XTX_FUSE): up to three Q8_0 matrices [n_out[i]][n_in] on one q8_1 input in one launch,
+/// y[i] = [ncols][n_out[i]].  A row does not depend on ncols (1..8) or its segment.  false: not taken (nothing launched).
+bool rdna_q80_seg_mmvq(const void* const* w, float* const* y, const int* n_out, int nseg, const void* xq, int n_in, int ncols,
+                       void* stream);
+/// HIP (STRATA_XTX_FUSE & 8): two matrices of one K-quant type (12, 13 or 23; n0 % 8 == 0) on one q8_1 input in one launch, on the kernel
+/// native_q4_k_mmvq / native_q5_k_mmvq / native_iq4_xs_mmvq run one matrix at a time (the same bits).  false: not taken (nothing launched).
+bool native_kq_pair_mmvq(int ggml_type, const void* w0, float* y0, int n0, const void* w1, float* y1, int n1, const void* x_q8_1,
+                         int n_in, int ncols, void* stream);
+/// HIP (STRATA_XTX_FUSE & 256): logits [ncols][n_expert] = w_router (BF16) x, sg [ncols] = w_gate_inp (BF16) x, and the shared
+/// expert's gate / up [ncols][n_ff] (Q8_0 on xq, x's q8_1 rows), one launch.  x = [ncols][n_in] f32, 16-byte aligned.  false: not taken.
+bool rdna_route_shared(const float* x, int n_in, const uint16_t* w_router, float* logits, int n_expert, const uint16_t* w_gate_inp,
+                       float* sg, const void* xq, const void* w_gate, const void* w_up, float* gate, float* up, int n_ff, int ncols,
+                       void* stream);
+/// HIP (STRATA_XTX_FUSE & 1024 / 2048): BF16 matrices by[i] = [ncols][bn[i]] on x and Q8_0 matrices y[i] = [ncols][n_out[i]] on xq
+/// (x's q8_1 rows), one launch.  dt, ssm_a != nullptr: by[0] / by[1] are the GDN gate / beta (gdn_ab_multi).  false: not taken.
+bool rdna_seg_mix(const uint16_t* const* bw, float* const* by, const int* bn, int nbf, const void* const* w, float* const* y, const int* n_out,
+                  int nq8, const float* x, const void* xq, int n_in, int ncols, const float* dt, const float* ssm_a, void* stream);
 } // namespace strata::kernels
