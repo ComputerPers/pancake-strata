@@ -393,7 +393,10 @@ def safe_card_env(
         # 3. RX 6800+/7000/9000 when model + packed copies exceed VRAM (#10966, #11202, A13).
         if not _is_retired("a13", retired) and k_packed_spills and _has_prefix(a_set, ("gfx1030", "gfx1031", "gfx110", "gfx120")):
             recs["STRATA_Q8_PACKED"] = "0"
-            recs["STRATA_Q6_PACKED"] = "0"
+            # STRATA_Q6_INPLACE=1 needs the packed kernels and keeps one copy of the Q6_K heads; on one GPU the engine itself
+            # leaves out the other Q6_K copies when the experts do not all fit.
+            if not (str(existing.get("STRATA_Q6_INPLACE") or "") == "1" and n_gpus <= 1):
+                recs["STRATA_Q6_PACKED"] = "0"
         # 4. Linux AMD with experts in RAM: prevent driver eviction corruption (#5949, A14).
         if not _is_retired("a14", retired) and _is_linux(platform) and streaming_experts:
             recs["HSA_USERPTR_FOR_PAGED_MEM"] = "0"

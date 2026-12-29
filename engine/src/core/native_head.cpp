@@ -250,7 +250,10 @@ bool NativeHead::load(const std::vector<std::string>& shards, int64_t n_in, int6
         // spill whole; every logits row then reads it over PCIe (about 18 ms per row at 28 GB/s), so decode is slower, but the start works.  Taken only when the
         // allocation in VRAM fails (or STRATA_HEAD_HOST=1 asks for it); the GEMV kernels read the same pointer either way.  Q5_K and the plain MMVQ types: the
         // repacked Q6_K / SM60 layouts rewrite the weights in place and stay in VRAM.
-        cudaError_t status = ask_host ? cudaErrorMemoryAllocation : cudaMalloc(&weights, bytes);
+        // STRATA_Q6_INPLACE=1: the packed planes go into this very allocation (they are aligned: a few hundred bytes more at most)
+        const bool q6_inplace = !ask_host && tensor->type == 14 && strata::kernels::native_q6_k_inplace_eligible((int) n_in, (int) n_out);
+        const size_t alloc_bytes = q6_inplace ? std::max<size_t>((size_t) bytes, strata::kernels::native_q6_k_packed_bytes((int) n_in, (int) n_out)) : (size_t) bytes;
+        cudaError_t status = ask_host ? cudaErrorMemoryAllocation : cudaMalloc(&weights, alloc_bytes);
         bool discrete = false;
         { int d = 0; cudaDeviceProp pr{}; if (cudaGetDevice(&d) == cudaSuccess && cudaGetDeviceProperties(&pr, d) == cudaSuccess) discrete = strata::spill_allowed(strata::kSpillMetalBuild, pr.integrated != 0); else (void) cudaGetLastError(); }
         if (status != cudaSuccess && discrete && std::getenv("STRATA_HEAD_HOST_OFF") == nullptr && !strata::kernels::native_q6_k_packed_enabled()) {
@@ -292,7 +295,9 @@ bool NativeHead::load(const std::vector<std::string>& shards, int64_t n_in, int6
         type_ = (int) tensor->type;
         deferred_q6_pack_ = false;
         if (type_ == 14 && strata::kernels::native_q6_k_packed_enabled()) {   // STRATA_Q6_PACKED=1
-            if (defer_packed && host_ == nullptr) {
+            if (q6_inplace && host_ == nullptr && strata::kernels::native_q6_k_pack_in_place(weights_, n_in_, n_out_, "output head")) {
+                // one copy: nothing to defer (A13), and the draft heads rebuild their rows from the planes
+            } else if (defer_packed && host_ == nullptr) {
                 deferred_q6_pack_ = true;
             } else {
                 strata::kernels::native_q6_k_pack(weights_, n_in_, n_out_, "output head");
@@ -338,8 +343,9 @@ bool NativeHead::load(const std::vector<std::string>& shards, int64_t n_in, int6
 }
 
 bool NativeHead::to_host(std::string& err) {
+    const bool q6_inplace = type_ == 14 && weights_ != nullptr && strata::kernels::native_q6_k_is_inplace(weights_);   // STRATA_Q6_INPLACE=1: movable, its GGUF rows are rebuilt
     if (is_split() || weights_ == nullptr || host_ != nullptr ||
-        (type_ == 14 && strata::kernels::native_q6_k_packed_enabled() && !deferred_q6_pack_) ||
+        (type_ == 14 && strata::kernels::native_q6_k_packed_enabled() && !deferred_q6_pack_ && !q6_inplace) ||
         (type_ == 8 && strata::core::env_flag_is_exact_1(std::getenv("STRATA_Q8_SM60")))) return false;   // (repacked/split stays in VRAM)
     deferred_q6_pack_ = false;
     if (bitplane_) { strata::kernels::vhead_bitplane_destroy(bitplane_); bitplane_ = nullptr; ++bitplane_gen_; }
@@ -351,12 +357,21 @@ bool NativeHead::to_host(std::string& err) {
         err = "native head: no pinned host memory for the head";
         return false;
     }
-    if (cudaHostGetDevicePointer(&dp, hp, 0) != cudaSuccess || cudaMemcpy(hp, weights_, bytes_, cudaMemcpyDeviceToHost) != cudaSuccess) {
+    bool moved = cudaHostGetDevicePointer(&dp, hp, 0) == cudaSuccess;
+    if (moved && q6_inplace) {   // the host head is read by the GGUF-layout kernels, as a head that was never packed
+        std::vector<int32_t> rows((size_t) n_out_);
+        for (int r = 0; r < n_out_; ++r) rows[(size_t) r] = r;
+        moved = strata::kernels::native_q6_k_inplace_rows(weights_, rows.data(), (int64_t) n_out_, hp);
+    } else if (moved) {
+        moved = cudaMemcpy(hp, weights_, bytes_, cudaMemcpyDeviceToHost) == cudaSuccess;
+    }
+    if (!moved) {
         (void) cudaGetLastError();
         cudaFreeHost(hp);
         err = "native head: the head could not be moved to host memory";
         return false;
     }
+    if (q6_inplace) strata::kernels::native_q6_k_unpack(weights_);   // forget the planes before their allocation goes
     cudaFree(weights_);
     weights_ = dp;
     host_ = hp;

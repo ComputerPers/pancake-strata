@@ -12076,7 +12076,8 @@ int main(int argc, char** argv) {
             if (size >= 4 && size % 4 == 0) {
                 bytes += (int64_t) (size / 4) * (int64_t) native_head.row_bytes() + (int64_t) size;
                 if (native_head.type() == 14 && strata::kernels::native_q6_k_packed_enabled() && !strata::core::r9700_q4_draft_active())   // the packed copy, as MtpDrafter::bind_bytes (#11214)
-                    bytes += (int64_t) strata::kernels::native_q6_k_packed_bytes((int) g.n_embd, (int) (size / 4));
+                    bytes += (int64_t) strata::kernels::native_q6_k_packed_bytes((int) g.n_embd, (int) (size / 4)) -
+                             (strata::kernels::native_q6_k_inplace_eligible((int) g.n_embd, (int) (size / 4)) ? (int64_t) (size / 4) * (int64_t) native_head.row_bytes() : 0);   // STRATA_Q6_INPLACE=1: the planes alone
             }
         }
         return bytes;

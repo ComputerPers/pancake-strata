@@ -4989,7 +4989,13 @@ bool q6_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
     auto& registry = q6_packed_registry();
     if (registry.empty() || g_q6_bypass || (ncols > 1 && !g_multi_exact)) return false;
     const auto found = registry.find(weights);
-    if (found == registry.end() || found->second.n_in != n_in || found->second.n_out != n_out) return false;
+    if (found == registry.end() || found->second.n_in != n_in) return false;
+    Q6Packed w = found->second;
+    if (w.n_out != n_out) {
+        // an in-place matrix has no blocks to fall back to: its first n_out rows (the 2-tier draft vocabulary) from the planes
+        if (static_cast<const void*>(w.ql) != weights || n_out <= 0 || n_out > w.n_out) return false;
+        w.n_out = n_out;
+    }
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
     const int q6_max_cols = (strata::core::r9700_q4_q6p_r97() || strata::core::kqp_amd_dec()) ? 128 : MAX_NCOLS;
 #else
@@ -5003,7 +5009,6 @@ bool q6_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
     const auto s = static_cast<cudaStream_t>(stream);
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
     if (ncols > 16 && (strata::core::r9700_q4_q6p_r97() || strata::core::kqp_amd_dec())) {
-        const auto& w = found->second;
         const int grid = (std::min)(w.n_out, q6p_grid());
         const std::size_t x_col_blk = std::size_t(n_in / Q8K);
         for (int c0 = 0; c0 < ncols; c0 += 32) {
@@ -5024,30 +5029,30 @@ bool q6_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
 #endif
 #if !defined(__HIPCC__)
     if (ncols == 1 && q6_packed_w1_on()) {
-        q6_packed_w1_launch<1>(found->second, static_cast<const int*>(x_q8_1), nullptr, y, s);
+        q6_packed_w1_launch<1>(w, static_cast<const int*>(x_q8_1), nullptr, y, s);
         launch_check();
         return true;
     }
 #endif
     switch (ncols) {
-        case 1: q6_packed_launch<1>(found->second, x, y, s); break;
-        case 2: q6_packed_launch<2>(found->second, x, y, s); break;
-        case 3: q6_packed_launch<3>(found->second, x, y, s); break;
-        case 4: q6_packed_launch<4>(found->second, x, y, s); break;
-        case 5: q6_packed_launch<5>(found->second, x, y, s); break;
-        case 6: q6_packed_launch<6>(found->second, x, y, s); break;
-        case 7: q6_packed_launch<7>(found->second, x, y, s); break;
-        case 8: q6_packed_launch<8>(found->second, x, y, s); break;
+        case 1: q6_packed_launch<1>(w, x, y, s); break;
+        case 2: q6_packed_launch<2>(w, x, y, s); break;
+        case 3: q6_packed_launch<3>(w, x, y, s); break;
+        case 4: q6_packed_launch<4>(w, x, y, s); break;
+        case 5: q6_packed_launch<5>(w, x, y, s); break;
+        case 6: q6_packed_launch<6>(w, x, y, s); break;
+        case 7: q6_packed_launch<7>(w, x, y, s); break;
+        case 8: q6_packed_launch<8>(w, x, y, s); break;
 #if STRATA_VERIFY_MAX_T > 8
-        case 9: q6_packed_launch<9>(found->second, x, y, s); break;
-        case 10: q6_packed_launch<10>(found->second, x, y, s); break;
-        case 11: q6_packed_launch<11>(found->second, x, y, s); break;
-        case 12: q6_packed_launch<12>(found->second, x, y, s); break;
+        case 9: q6_packed_launch<9>(w, x, y, s); break;
+        case 10: q6_packed_launch<10>(w, x, y, s); break;
+        case 11: q6_packed_launch<11>(w, x, y, s); break;
+        case 12: q6_packed_launch<12>(w, x, y, s); break;
 #if STRATA_VERIFY_MAX_T > 12
-        case 13: q6_packed_launch<13>(found->second, x, y, s); break;
-        case 14: q6_packed_launch<14>(found->second, x, y, s); break;
-        case 15: q6_packed_launch<15>(found->second, x, y, s); break;
-        case 16: q6_packed_launch<16>(found->second, x, y, s); break;
+        case 13: q6_packed_launch<13>(w, x, y, s); break;
+        case 14: q6_packed_launch<14>(w, x, y, s); break;
+        case 15: q6_packed_launch<15>(w, x, y, s); break;
+        case 16: q6_packed_launch<16>(w, x, y, s); break;
 #endif
 #endif
         default: throw std::invalid_argument("native MMVQ requires 1 <= ncols <= MAX_NCOLS");
@@ -5410,6 +5415,86 @@ void native_q6_k_unpack(const void* weights) {
     if (found == registry.end()) return;
     if (found->second.base != nullptr) cudaFree(found->second.base);
     registry.erase(found);
+}
+
+bool native_q6_k_inplace_enabled() {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_Q6_INPLACE");
+        if (v == nullptr || v[0] != '1' || v[1] != '\0') return false;
+        const char* why = !native_q6_k_packed_enabled() ? "STRATA_Q6_PACKED=1 is not set"
+                        : strata::core::halo_q4_fast() ? "STRATA_HALO_Q4 reads the head's GGUF blocks"
+                        : strata::core::kqp_amd_active() || strata::core::r9700_q4_active()
+                              ? "the matrix-core kernels of STRATA_KQP_* / STRATA_R9700_Q4 read the head's GGUF blocks"
+                              : nullptr;
+        if (why != nullptr) std::fprintf(stderr, "strata: STRATA_Q6_INPLACE=1 has no effect: %s\n", why);
+        return why == nullptr;
+    }();
+    return on;
+#else
+    return false;
+#endif
+}
+
+bool native_q6_k_inplace_eligible(int n_in, int n_out) {
+    return n_in > 0 && n_in % 256 == 0 && n_in / 256 >= WARPS * WARP / 32 && n_out >= 2048 && native_q6_k_inplace_enabled();
+}
+
+bool native_q6_k_is_inplace(const void* weights) {
+    const auto& registry = q6_packed_registry();
+    if (registry.empty() || weights == nullptr) return false;
+    const auto found = registry.find(weights);
+    return found != registry.end() && static_cast<const void*>(found->second.ql) == weights;
+}
+
+bool native_q6_k_pack_in_place(void* weights, int n_in, int n_out, const char* what) {
+    if (weights == nullptr || !native_q6_k_inplace_eligible(n_in, n_out)) return false;
+    if (q6_packed_registry().count(weights)) return native_q6_k_is_inplace(weights);
+    const std::size_t bytes = std::size_t(n_in / 256) * std::size_t(n_out) * sizeof(Q6KBlock);
+    const std::size_t total = native_q6_k_packed_bytes(n_in, n_out);
+    std::vector<uint8_t> blocks(bytes), planes(total);
+    if (cudaMemcpy(blocks.data(), weights, bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        std::fprintf(stderr, "strata: STRATA_Q6_INPLACE=1: reading the %s failed; it keeps the GGUF layout\n", what);
+        return false;
+    }
+    native_q6_k_pack_host(blocks.data(), planes.data(), n_in, n_out);
+    if (cudaMemcpy(weights, planes.data(), total, cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        if (cudaMemcpy(weights, blocks.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess)   // a partial write: neither layout
+            throw std::runtime_error(std::string("STRATA_Q6_INPLACE=1: writing the packed ") + what + " failed and its GGUF blocks could not be restored");
+        std::fprintf(stderr, "strata: STRATA_Q6_INPLACE=1: writing the packed %s failed; it keeps the GGUF layout\n", what);
+        return false;
+    }
+    native_q6_k_packed_register(weights, weights, n_in, n_out);
+    std::fprintf(stderr, "strata: STRATA_Q6_INPLACE=1 packed the %s in place (%d x %d, %.1f MiB, no second copy)\n", what, n_out,
+                 n_in, double(total) / 1048576.0);
+    return true;
+}
+
+bool native_q6_k_inplace_rows(const void* weights, const int32_t* rows, int64_t n, void* gguf_rows) {
+    if (!native_q6_k_is_inplace(weights) || rows == nullptr || gguf_rows == nullptr || n < 0) return false;
+    const Q6Packed w = q6_packed_registry().find(weights)->second;
+    const std::size_t nbr = std::size_t(w.n_in / 256);
+    std::vector<uint8_t> planes(native_q6_k_packed_bytes(w.n_in, w.n_out));
+    if (cudaMemcpy(planes.data(), weights, planes.size(), cudaMemcpyDeviceToHost) != cudaSuccess) { cudaGetLastError(); return false; }
+    const auto* base = static_cast<const uint8_t*>(weights);
+    const uint8_t* ql = planes.data();
+    const uint8_t* qh = ql + (reinterpret_cast<const uint8_t*>(w.qh) - base);
+    const uint8_t* sc = ql + (reinterpret_cast<const uint8_t*>(w.sc) - base);
+    const uint8_t* d = ql + (reinterpret_cast<const uint8_t*>(w.d) - base);
+    auto* dst = static_cast<Q6KBlock*>(gguf_rows);
+    for (int64_t r = 0; r < n; ++r) {
+        if (rows[r] < 0 || rows[r] >= w.n_out) return false;
+        for (std::size_t i = 0; i < nbr; ++i, ++dst) {
+            const std::size_t b = std::size_t(rows[r]) * nbr + i;
+            std::memcpy(dst->ql, ql + b * 128, 128);
+            std::memcpy(dst->qh, qh + b * 64, 64);
+            std::memcpy(dst->scales, sc + b * 16, 16);
+            std::memcpy(&dst->d, d + b * 2, 2);
+        }
+    }
+    return true;
 }
 
 bool native_q45_k_packed_enabled() {
@@ -5909,9 +5994,12 @@ void native_q4_k_f32(const void* weights, const float* x, void* scratch_q8_1,
 void native_q6_k_mmvq(const void* weights, const void* x_q8_1, float* y,
                       int n_in, int n_out, int ncols, void* stream) {
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
-    if (strata::core::halo_q4_fast() && rdna_q6k_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
+    if (strata::core::halo_q4_fast() && !native_q6_k_is_inplace(weights) &&
+        rdna_q6k_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
 #endif
     if (q6_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;   // STRATA_Q6_PACKED=1 heads
+    if (native_q6_k_is_inplace(weights))   // every kernel below reads GGUF blocks
+        throw std::logic_error("native Q6_K MMVQ: a matrix packed in place (STRATA_Q6_INPLACE=1) has no GGUF blocks for this call");
     validate_shape(n_in, ncols, 256);
     if (n_out <= 0) throw std::invalid_argument("native MMVQ requires n_out > 0");
     validate_pointer(weights);
@@ -6455,6 +6543,11 @@ static bool dense_i8_tc_q8_only_allow(int ggml_type, int n_out, int ncols) {
     return ggml_type == 8 || (ggml_type == 14 && n_out >= 16384);
 }
 
+// packed in place (STRATA_Q8_INPLACE / STRATA_Q6_INPLACE): only the packed kernels can read it
+static inline bool mmvq_planes_only(int ggml_type, const void* weights) {
+    return (ggml_type == 8 && native_q8_0_is_inplace(weights)) || (ggml_type == 14 && native_q6_k_is_inplace(weights));
+}
+
 void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* y,
                  int n_in, int n_out, int ncols, void* stream) {
 #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL) && !defined(SYCL_LANGUAGE_VERSION)
@@ -6517,7 +6610,7 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
         dense_i8_tc_type_ok(ggml_type) && dense_i8_tc_decode_enabled() &&
         dense_i8_tc_q8_only_allow(ggml_type, n_out, ncols) &&
         !q8_tc_exact::blocks_dense_tc(q8_tc_exact_mode(), ggml_type, ncols, MAX_NCOLS) &&
-        !(ggml_type == 8 && native_q8_0_is_inplace(weights))) {   // an in-place Q8_0 matrix has no GGUF blocks for the TC reader
+        !mmvq_planes_only(ggml_type, weights)) {   // a matrix packed in place has no GGUF blocks for the TC reader
         if (dense_i8_tc_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream)) {
             strata::dispatch::kernel(strata::dispatch::kDense, 30, ggml_type, n_in, n_out, ncols);
             return;
@@ -6527,7 +6620,7 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
     if (n_out >= 256 && ncols <= 128 &&
         ((strata::core::kqp_amd_wmma_dense() && ncols >= 4) ||
          (strata::core::r9700_q4_dense_exact_wmma() && ncols >= strata::core::r9700_q4_dense_wmma_min_t() && ncols <= 64)) &&
-        !(ggml_type == 8 && native_q8_0_is_inplace(weights))) {
+        !mmvq_planes_only(ggml_type, weights)) {
         if (dense_i8_tc_mmvq_exact_r97(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream)) {
             strata::dispatch::kernel(strata::dispatch::kDense, 30, ggml_type, n_in, n_out, ncols);
             return;
@@ -6543,7 +6636,7 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
     // W=128 (ncols in 65..128): run ceil(ncols / 64) passes of dense_i8_tc_mmvq(64) instead of falling through to MAX_NCOLS=16.
     if (ncols > 64 && n_out >= 256 && dense_i8_tc_type_ok(ggml_type) && dense_i8_tc_decode_enabled() &&
         dense_i8_tc_q8_only_allow(ggml_type, n_out, 64) &&
-        !(ggml_type == 8 && native_q8_0_is_inplace(weights))) {
+        !mmvq_planes_only(ggml_type, weights)) {
         const std::size_t col_blocks = std::size_t(n_in / Q8K);
         for (int j = 0; j < ncols; j += 64) {
             const int nj = (ncols - j < 64) ? (ncols - j) : 64;
@@ -7247,7 +7340,7 @@ void native_mmvq_il(int ggml_type, const void* weights, const void* x_q8_1, cons
         return;
     }
 #endif
-    if (!native_mmvq_il_supported(ggml_type, ncols, n_out)) {
+    if (!native_mmvq_il_supported(ggml_type, ncols, n_out) || (ggml_type == 14 && native_q6_k_is_inplace(weights))) {
         native_mmvq(ggml_type, weights, x_q8_1, y, n_in, n_out, ncols, stream);
         return;
     }

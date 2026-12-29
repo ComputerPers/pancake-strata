@@ -1277,8 +1277,11 @@ uint64_t MtpDrafter::bind_bytes(uint64_t head_row_bytes, int64_t n_vocab) const 
                 // STRATA_Q6_PACKED=1 (#11214): bind() keeps a packed copy beside the Q6_K rows. Not added where r9700_q4_draft_active():
                 // bind() then cuts the subset to about 50000 rows, so the default file's 106299 priced above cover both copies.
                 if (head_row_bytes == (uint64_t) (g_->n_embd / 256 * 210) && !q4_head_ &&
-                    strata::kernels::native_q6_k_packed_enabled() && !strata::core::r9700_q4_draft_active())
+                    strata::kernels::native_q6_k_packed_enabled() && !strata::core::r9700_q4_draft_active()) {
                     dhead_bytes += strata::kernels::native_q6_k_packed_bytes((int) g_->n_embd, (int) dvocab_n);
+                    if (strata::kernels::native_q6_k_inplace_eligible((int) g_->n_embd, (int) dvocab_n))   // STRATA_Q6_INPLACE=1: the planes alone
+                        dhead_bytes -= (uint64_t) dvocab_n * head_row_bytes;
+                }
             }
         }
     }
@@ -1546,8 +1549,13 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
             const int64_t row_bytes = (int64_t) head->row_bytes();   // a vocabulary row of the native head
             // #5841: --mtp-q4 head/all rewrites the subset as Q4_0 rows in place; a head in IQ4_XS has the narrower row, so the buffer takes the wider one
             const int64_t head_cap = strata::core::mtp_draft_head_row_cap(row_bytes, g_->n_embd, q4_head_);
+            // STRATA_Q6_INPLACE=1: the subset's planes replace its rows in this allocation (aligned: a few hundred bytes more)
+            const bool q6_inplace = head->type() == 14 && !q4_head_ &&
+                                    strata::kernels::native_q6_k_inplace_eligible((int) (row_bytes / 210) * 256, (int) n_dvocab_);
+            const size_t dhead_cap = q6_inplace ? strata::kernels::native_q6_k_packed_bytes((int) (row_bytes / 210) * 256, (int) n_dvocab_)
+                                                : (size_t) (n_dvocab_ * head_cap);
             if (cudaMalloc((void**) &dvocab_, raw.size()) != cudaSuccess ||
-                cudaMalloc((void**) &dhead_, (size_t) (n_dvocab_ * head_cap)) != cudaSuccess) {
+                cudaMalloc((void**) &dhead_, dhead_cap) != cudaSuccess) {
                 err = "mtp: the draft head does not fit";
                 draft_head_hint(n_dvocab_, row_bytes);
                 return false;
@@ -1556,7 +1564,15 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
             dvocab_host_.resize((size_t) n_dvocab_);
             std::memcpy(dvocab_host_.data(), raw.data(), raw.size());
             const int head_dev = head->device();
-            if (head_dev >= 0 && head_dev != device_) {
+            if (strata::kernels::native_q6_k_is_inplace(head->weights())) {   // no GGUF rows on the device: rebuilt from the planes
+                std::vector<uint8_t> rows((size_t) (n_dvocab_ * row_bytes));
+                if (!strata::kernels::native_q6_k_inplace_rows(head->weights(), dvocab_host_.data(), n_dvocab_, rows.data()) ||
+                    cudaMemcpy(dhead_, rows.data(), rows.size(), cudaMemcpyHostToDevice) != cudaSuccess) {
+                    (void) cudaGetLastError();
+                    err = "mtp: the draft head's rows could not be rebuilt from the output head packed in place (STRATA_Q6_INPLACE=1)";
+                    return false;
+                }
+            } else if (head_dev >= 0 && head_dev != device_) {
                 // the main head is on another card (the drafter on the first stage of a layer split, 0.1.44): the rows are
                 // gathered where the head is and the subset copied over once
                 void* tmp = nullptr;
@@ -1584,7 +1600,7 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
                 strata::kernels::gather_rows((const uint8_t*) head->weights(), row_bytes, dvocab_, n_dvocab_, dhead_, nullptr);
             }
             cudaDeviceSynchronize();
-            vram_ += (uint64_t) (n_dvocab_ * head_cap) + raw.size();
+            vram_ += (uint64_t) dhead_cap + raw.size();
             std::fprintf(stderr, "strata mtp: draft head over %lld tokens (%.1f MiB)\n", (long long) n_dvocab_,
                          (double) (n_dvocab_ * row_bytes) / 1048576.0);
             dhead_type_ = head->type();
@@ -1593,7 +1609,8 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
             if (dhead_type_ == 14 && strata::kernels::native_q6_k_packed_enabled()) {   // STRATA_Q6_PACKED=1
                 dhead_plain_ = false;
                 const int n_in = (int) (row_bytes / 210) * 256;
-                if (strata::kernels::native_q6_k_pack(dhead_, n_in, (int) n_dvocab_, "MTP draft head"))
+                if (!(q6_inplace && strata::kernels::native_q6_k_pack_in_place(dhead_, n_in, (int) n_dvocab_, "MTP draft head")) &&
+                    strata::kernels::native_q6_k_pack(dhead_, n_in, (int) n_dvocab_, "MTP draft head"))
                     vram_ += strata::kernels::native_q6_k_packed_bytes(n_in, (int) n_dvocab_);
             }
             // STRATA_MTP_Q8_SM60=1: the subset on the Pascal GEMV like the main head, but packed in place - nothing but

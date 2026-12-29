@@ -32,7 +32,7 @@ public:
     void set_max_rows(int rows) { max_rows_ = rows; }
     void unload();
     /// Moves the loaded weights from VRAM to mapped pinned host memory (a card too short for it: every logits row then reads them over PCIe).  False: not loaded, already
-    /// on the host, or a repacked layout that stays in VRAM.
+    /// on the host, or a repacked layout that stays in VRAM.  A head packed in place (STRATA_Q6_INPLACE=1) moves: its GGUF rows are rebuilt.
     bool to_host(std::string& err);
     bool on_host() const { return host_ != nullptr; }
     bool run(const float* mixed, float* logits, void* stream, std::string& err) const;
