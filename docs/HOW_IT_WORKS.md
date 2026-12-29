@@ -67,6 +67,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - Built with parts of [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) (MIT). Ideas from
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
+- Looking again at the CPU / PCIe split when the CPU gets slower (`STRATA_PCIE_RECALIB`) follows an idea of
+  [Kinetic](https://github.com/Veloresearch/kinetic) (Apache-2.0): a running slowdown of the host's cost. No code was taken.
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
 
 ## License

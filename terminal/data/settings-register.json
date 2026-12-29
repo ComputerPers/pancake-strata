@@ -69170,6 +69170,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_PCIE_RECALIB",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 21503,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1355",
+    "docs/HOW_IT_WORKS.md:70"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "1: after the start-up calibration has settled on a hybrid share, the CPU pool's time per missed expert is still read (every 48 windows and 240 experts, smoothed 0.7 / 0.3); beyond x1.25 or below 1/1.25 of the time at the settled share, and if the share rule would answer differently, the three-reading calibration runs again. --draft-costs then neither fixes nor stores a PCIe share. Changes the last bits when the share changes. Unset: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_PCIE_SHARE_MAX",
    "backends": [
     "cuda-hip"
