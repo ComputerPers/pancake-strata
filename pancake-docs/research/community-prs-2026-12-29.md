@@ -138,7 +138,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 
 ## Group C: the larger conflicting ones (176)
 
-96 resolved (6 where only the generated settings page, register or line endings conflicted, 90 by hand), 17 skipped, 63 not attempted.
+98 resolved (6 where only the generated settings page, register or line endings conflicted, 92 by hand), 17 skipped, 61 not attempted.
 
 | PR | Title (author) | State | Branch |
 |---|---|---|---|
@@ -165,6 +165,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 10999 | [Engine] Report Hy4 expert placement in /v1/status (doctor-phil) | resolved, not compiled | `community/pr-10999` |
 | 11000 | [Engine] glimmer: build the CUDA 12 package for Pascal sm_61 (randomchaos7800-hub) | resolved, not compiled | `community/pr-11000` |
 | 11039 | [Engine] build_hip_linux.sh: build against ROCm 10.x (grooby) | resolved, not compiled | `community/pr-11039` |
+| 11049 | [Engine] serve: add opt-in STRATA_ORJSON fast JSON serialization (yidinghan) | resolved, not compiled | `community/pr-11049` |
 | 11051 | [Engine] core: add opt-in ConversationCache idle TTL and throttled malloc_trim (yidinghan) | resolved, not compiled | `community/pr-11051` |
 | 11063 | [Engine] Glimmer: reclaim CUDA vision cache when elastic KV growth fails (sankerXD) | resolved, not compiled | `community/pr-11063` |
 | 11064 | [Engine] glimmer: include 512 in planner kCandidates for Windows RDNA3/3.5 (AlligatorDan) | resolved, not compiled | `community/pr-11064` |
@@ -174,6 +175,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 11151 | [Engine] Try nearby CPU and GPU miss shares during single-token decode (luke-opus) | resolved, not compiled | `community/pr-11151` |
 | 11166 | [Engine] metal: add control-vector (ESP) support across decode and prefill (Silhouette-my) | resolved, not compiled | `community/pr-11166` |
 | 11215 | [Engine] add opt-in repeated edit lookup for Qwen4 (yarik1390) | resolved, not compiled | `community/pr-11215` |
+| 11239 | [Engine] read the tags a reply writes about (bellkin) | resolved, not compiled | `community/pr-11239` |
 | 11277 | [Engine] glimmer(hip): WMMA split-KV decode/verify for GQA16 (petzlux) | resolved, not compiled | `community/pr-11277` |
 | 11308 | [Engine] ncx: sm_70 FP16 WMMA attention, indexer and top-k prefill (aleesposito85) | resolved, not compiled | `community/pr-11308` |
 | 11312 | [Engine] Windows HIP: pad size-1 GEMMs for the ROCm 10.2 wheels (gfx1103) (likemusic) | resolved, not compiled | `community/pr-11312` |
@@ -268,8 +270,6 @@ Not attempted (conflicting hunks outside generated files / conflicting files), s
 | 11005 | 4 | 4 | [Engine] Runtime LoRA: --lora/--lora-scaled on 12 layers + output head, MTP draft head, wide single-pass head (S-Litvinov) |
 | 11739 | 4 | 4 | [Engine] add opt-in FV51 Neutrino-2 family to the Inkling engine, terminal and app (vargha1) |
 | 12065 | 5 | 1 | [Engine] nemochonk metal dflash2: measured draft depth, copy drafts, draft sampled requests (hotocoo) |
-| 11049 | 5 | 2 | [Engine] serve: add opt-in STRATA_ORJSON fast JSON serialization (yidinghan) |
-| 11239 | 5 | 2 | [Engine] read the tags a reply writes about (bellkin) |
 | 11413 | 5 | 2 | [Engine] ncsy: CPU Pixtral vision (--vision PACK, --vision-mode cpu) (sheigl) |
 | 10866 | 5 | 4 | [Engine] session-file v3: incremental append saves under --session-save-append (sakuumomo) |
 | 10870 | 5 | 4 | [Engine] stream session files through bounded staging — abort-to-watermark restore, the fleet's v3 append log included (sakuumomo) |
