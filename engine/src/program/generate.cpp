@@ -12219,6 +12219,11 @@ int main(int argc, char** argv) {
     // note in `pinned.cu`.
     strata::core::FileExpertSource src;
     bool io_pf_by_default = false;   // the Linux file-tier defaults turned io prefetch on (no STRATA_IO_PREFETCH given)
+    // Join the warm-up thread when main() returns, before any static destructor runs.  g_warm_join alone joins too late:
+    // statics that hipBLAS / rocBLAS construct on that thread are destroyed before it, while the warm-up may still be
+    // running (an early return, or a fixed --expert-cache N, with which main() joins it nowhere else), and the process
+    // can then hang at exit (reported on ROCm 10.2, not reproduced here).
+    WarmJoin local_warm_join;
     {   // the card, and whether this build has code for it (a binary built for other GPUs fails at its first kernel
         // otherwise, after the whole expert arena has loaded) - before the arena starts loading
         int dev = 0;
