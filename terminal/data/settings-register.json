@@ -69963,6 +69963,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_PF_BK64_SMALL_TILES",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/wmma_gemm.cu",
+     "line": 79,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:339",
+    "docs/HOW_IT_WORKS.md:70"
+   ],
+   "status": "opt-in",
+   "owner": "prefill",
+   "note": "gfx11, with STRATA_PF_GEMM=1: 1 = the prompt's FP16 products of 128 to 4095 rows on 128x128 / 64x64 tiles instead of 256- and 128-row blocks (kernels by moro-mugi, #8433, through AlligatorDan's fork). Same bits for 512 rows and more by construction; 128 to 511 rows ran on the library before. RX 7900 XT, v0.2.29 line: Qwen4 prompts +12 to +14 % at 3K / 10K / 64K, n=3 twice. Not measured on this base.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_PF_COMBINE16",
    "backends": [
     "hip"

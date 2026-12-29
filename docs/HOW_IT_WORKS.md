@@ -67,6 +67,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - Built with parts of [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) (MIT). Ideas from
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
+- `STRATA_PF_BK64_SMALL_TILES`: the kernels are by moro-mugi ([#8433](https://github.com/Niko1221/Strata/pull/8433)), taken over through
+  [AlligatorDan/Strata-7900XTX](https://github.com/AlligatorDan/Strata-7900XTX) (MIT).
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
 
 ## License
