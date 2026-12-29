@@ -14,6 +14,16 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 - Closed upstream PRs against 0.2.45: #9532 (STRATA_DQ_FAST), #9582 (embedding in pieces of 65535 rows) and #9583 (STRATA_SELECT_LONG built for Wave32 HIP) are in main: do not reopen. #9581 (STRATA_EXPERT_GFX11) is not in main. #9580 (EXPDEC tiles) not compared line by line.
 - Moved off the root disk (copied, compared, then replaced by a symlink) to /home/dan/clone-of-d/moved-from-root/: build-0244, build-0244-q4, build-host, build-main-q4, build-mf, build-pr-ink-gfx11-fast, build-pr-ink-gqa-shared, build-pr-q36-flash-attn, build-stock0241-q4, build-stock-q4, build-up, build-up-q4; pancake-fork-kb was moved there too. build-q4k (2.8 GB, regenerable) was deleted before the owner's "move only" instruction.
 
+## STATE ECAP check (2026-12-29 night, Qwen4-35B UD-IQ4_XS, q4_lite, fork main c971f4bfc, RX 7900 XT)
+
+Verdict: keep `STRATA_VERIFY_ECAP` opt-in; do not turn it on for daily use. No quality loss was seen, but the speed gain is small and depends on the prompt.
+
+- Token forcing (`terminal/tools/force_check.py`, `bench/quality/set-v2.json`, 48 requests, 9410 positions, two off arms): mismatch off 12.944 / 12.848 %, ECAP=1 12.721, ECAP=0 12.954, ECAP=0 + MIN_ROWS=5 12.880; all PASS the rate rule. The continuations were written by another engine, so the large-margin event rule had no power here (delta 10.75, no events in any arm).
+- Same top-1 as the first off arm: off repeat 98.385 %, ECAP=1 98.523, ECAP=0 98.204, ECAP=0 + MIN_ROWS=5 98.363.
+- Task check (18 fixed tasks x 3, `task_gate.py` from positives-v0229): off 52/54, ECAP=1 52/54, ECAP=0 51/54; every failure is the tool-pick task.
+- Decode tok/s, 2 runs, change against the off mean, edit / code / explain / list: ECAP=0 +4.5 / +0.6 / +5.8 / -1.7 %; ECAP=1 +1.6 / +3.0 / -1.2 / -2.2 %; ECAP=0 + MIN_ROWS=5 +6.6 / -3.2 / -3.4 / -4.2 %. The off arm itself differs by up to 5 % between its runs.
+- Not measured: Flash-Next (no quality or speed run on this base), ECAP=2 and ECAP=1 + MIN_ROWS=5.
+
 ## STATE 2026-12-29 evening (supersedes the block below where they differ)
 
 - Fork PR #32 merged (c5eaad7fa): THP check, the open PR branches, completed settings register, gfx1100 prefill test fixes (FMA contraction off), Metal grammar link, CI test fixes, five translated NemoChonk hints. An unknown Qwen4 `--effort` is now an error.
