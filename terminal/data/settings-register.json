@@ -16747,6 +16747,38 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_FORK_CKPT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 29538,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1358",
+    "docs/HOW_IT_WORKS.md:75",
+    "docs/PROMPT_CACHE_TAIL.md:41"
+   ],
+   "status": "opt-in",
+   "owner": "program",
+   "note": "N > 0: when a text prompt shares its first tokens with the live or a parked conversation and leaves it at least N tokens past the last place its read stops at, the read also stops there and saves a checkpoint, so the next prompt that branches there resumes from it (experts outside VRAM: at the last whole prompt chunk before the branch when one fits). One log line per such prompt. One GPU, --prompt-cache 3 or more. Can change the last bits (an extra chunk boundary). Unset or 0: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_FS_ADMIT",
    "backends": [
     "cuda-hip"
