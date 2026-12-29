@@ -103,14 +103,14 @@ class Table(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         for flag in ("qwen4-35b-a3b", "--ple", "--effort", "--loop", "--thinking", "Compact"):
             self.assertIn(flag, r.stdout)
-        self.assertIn("off|low|high|xhigh", r.stdout)
+        self.assertIn("off|low|medium|high|xhigh|max", r.stdout)        # one --effort for Qwen4, Muse-Glimmer and DeepSeek-V4.1; Qwen4 refuses the levels it lacks (below)
         bad = subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--effort", "medium", "--yes", "--no-start"], capture_output=True, text=True, timeout=120)
         self.assertEqual(bad.returncode, 2)
         # --model UD-Q4_K_XL is accepted by the parser (the only complaint is the bad effort), and a name nobody has is refused
         r = subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--model", "UD-Q4_K_XL", "--effort", "medium", "--yes", "--no-start"], capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 2)
         self.assertIn("--effort", r.stderr)
-        self.assertIn("argument --effort: invalid choice", r.stderr)               # (the usage line names every flag; the error line is the one complaint)
+        self.assertIn("error: --effort medium is not a Qwen4-35B-A3B level", r.stderr)  # (the usage line names every flag; the error line is the one complaint)
         self.assertNotIn("argument --model", r.stderr)
         r = subprocess.run([sys.executable, str(HERE.parent / "setup.py"), "--family", "qwen4-35b-a3b", "--model", "UD-Q9", "--yes", "--no-start"], capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 2)

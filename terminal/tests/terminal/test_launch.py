@@ -150,10 +150,15 @@ class CatalogRules(unittest.TestCase):
             kq = set(qwen4_family.KQ_BUILDS) if qwen4_family.KQ_PUBLIC else set()          # ISTA-DASLab's kquants, once their repo is public (they run on a Mac too)
             self.assertEqual(set(rows) - kq, {"Q2_0", "IQ3_XXS", "IQ3_S", "Gyro-S", "Gyro-M", "UD-IQ1_M",
                                 "UD-Q2_0", "UD-IQ2_XS", "UD-Q2_K_XL", "UD-IQ3_XXS", "UD-Q3_K_XL", "UD-IQ4_XS-v31", "UD-Q4_K_XL", "UD-Q5_K_XL", "UD-Q6_K_XL", "UD-Q8_K_XL",
-                                "SQ-64", "SQ-96", "SQ-128",
+                                "SQ-96",                                              # Ling-3.2-Air
+                                "IQ2_CH", "IQ2_AH", "Q4_K_M",                          # Hy4.1-Flash GGUF (the old Hy4 .strata builds have no download source any more)
+                                "GSQ-RCO-IQ2_S", "GSQ-RCO-IQ2_XS", "GSQ-RCO-IQ2_XXS", "CHiPS-Ultra", "CHiPS-Compact",     # NemoChonk
+                                "NVFP4", "Q8_0", "BF16", "INT4-Q4_K", "GSQ-RCO-CHiPS-IQ2_XS", "GSQ-RCO-CHiPS-IQ2_S", "GSQ-RCO-CHiPS-IQ3_XXS", "GSQ-RCO-CHiPS-IQ3_S",   # Muse-Glimmer 1.5
+                                "CHiPS-NVFP4", "CHiPS-UD-Q4_K_XL", "CHiPS-UD-IQ4_XS", "CHiPS-UD-Q5_K_XL", "CHiPS-UD-Q6_K_XL", "CHiPS-Q8_0", "CHiPS-BF16",
+                                "GSQ-RCO-IQ1_S", "GSQ-RCO-IQ1_M",                      # DeepSeek-V4.1-Flash (with GSQ-RCO-IQ2_XXS above)
                                 "SQ-20", "SQ-15", "SQ-10", "GSQ-RCO-IQ3_S", "GSQ-RCO-IQ3_XXS", "GSQ-RCO-IQ3_XXS-abliterated",
                                 "GSQ-RCO-Q4_K_S-abliterated", "UkisAI-GSQ-RCO-IQ3_XXS", "UkisAI-GSQ-RCO-IQ3_S",
-                                "Compact", "Balanced", "Ultra", "UD-IQ4_XS", "UD-Q4_K_M"})   # 0.2.26: Qwen4-35B-A3B's tiers and its UD-IQ4_XS (released); UD-Q4_K_M (#7902) as UD-Q4_K_XL; Unsloth's sets + Hy4-Flash + Inkling-2-Mini's offered builds on Mac (UD-Q4_K_XL is both Qwen's Unsloth size and Inkling's); the other Inkling quants are not offered
+                                "Compact", "Balanced", "Ultra", "UD-IQ4_XS", "UD-Q4_K_M"})   # 0.2.26: Qwen4-35B-A3B's tiers and its UD-IQ4_XS (released); UD-Q4_K_M (#7902) as UD-Q4_K_XL; Unsloth's sets + Inkling-2-Mini's offered builds on Mac (UD-Q4_K_XL is both Qwen's Unsloth size and Inkling's); the other Inkling quants are not offered
             self.assertLessEqual(kq, set(rows))
             self.assertEqual([r.model for r in rows.values() if r.recommended], ["Q2_0"])
             self.assertEqual((rows["Q2_0"].verdict, rows["Q2_0"].words), ("slower", "may run slower"))

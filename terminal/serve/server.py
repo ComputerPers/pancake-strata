@@ -477,6 +477,7 @@ def popen(what: str, args: list, role: str = "engine", **kw):
 
 # How long close() gives the engine at each step of ending it (seconds). Module values so that a test can shorten them.
 ENGINE_QUIT_WAIT_S, ENGINE_TERM_WAIT_S, ENGINE_KILL_WAIT_S = 20, 5, 20
+CLOSE_WLOCK_WAIT_S = 5.0          # close(): how long to wait for another thread's stdin write
 
 
 def end_leftover_engines(exe: str) -> None:
@@ -1689,8 +1690,12 @@ class StrataEngine:
         if device is not None and reserve_mib is None:   # per-GPU (#533): a device only makes sense with an explicit reserve.
             raise ValueError("VRAM with a device needs an explicit reserve_mib")
         cmd = "VRAM" + ("" if reserve_mib is None else f" {int(reserve_mib)}" + (f" {int(device)}" if device is not None else ""))
-        self.proc.stdin.write(cmd + "\n")
-        self.proc.stdin.flush()
+        try:                                             # a pipe that is gone (or a close() on another thread) is the engine ending, not a 500
+            with (getattr(self, "wlock", None) or contextlib.nullcontext()):
+                self.proc.stdin.write(cmd + "\n")
+                self.proc.stdin.flush()
+        except (OSError, ValueError, AttributeError):
+            raise EngineDied("the engine ended before the VRAM command") from None
         deadline = time.time() + timeout
         while True:
             try:
@@ -1851,7 +1856,7 @@ class StrataEngine:
         keys += StrataEngine._penalty_keys(sampling)
         seed = sampling.get("seed")
         if isinstance(seed, int) and seed == -1:        # standard convention: -1 asks for a fresh seed
-            seed = time.time_ns() & 0x7fffffffffffffff or 1
+            seed = secrets.randbits(63) or 1        # not the clock: Windows ticks in about 15 ms, so two requests got the same seed
         if isinstance(seed, int) and seed > 0:
             keys += f" seed={seed}"
         if hy4 or inkling:
@@ -3554,8 +3559,9 @@ class StrataEngine:
             head = "GEN 0 prefill=1"
         line = f"{head} {','.join(str(int(t)) for t in ids)}\n"   # (a bad id stays the request's own ValueError)
         try:
-            self.proc.stdin.write(line)
-            self.proc.stdin.flush()
+            with (getattr(self, "wlock", None) or contextlib.nullcontext()):
+                self.proc.stdin.write(line)
+                self.proc.stdin.flush()
         except (OSError, ValueError, AttributeError, EngineDied):   # the pipe is gone: the engine died (not the client)
             if getattr(self, "closing", False):         # #6055: or close() closed it (a write then raises ValueError)
                 raise EngineClosing("this instance is draining; retry against the next instance") from None
@@ -3680,9 +3686,10 @@ class StrataEngine:
                     proc = None
                 if self.can_stop and proc is not None:
                     try:
-                        proc.stdin.write(stop_line)
-                        proc.stdin.flush()
-                    except (OSError, ValueError):
+                        with (getattr(self, "wlock", None) or contextlib.nullcontext()):
+                            proc.stdin.write(stop_line)
+                            proc.stdin.flush()
+                    except (OSError, ValueError, AttributeError):
                         pass
                 # #481: never an untimed wait here - it holds the request FIFO, and an engine that lost step never
                 # answers.  An engine that honours STOP gets the current allowance in all (a STOP during a prompt
@@ -3809,9 +3816,10 @@ class StrataEngine:
         if action not in ("save", "restore") or any(c in path for c in "\r\n\0"):
             raise ValueError("invalid session command")
         try:
-            self.proc.stdin.write(f"{'SAVE' if action == 'save' else 'RESTORE'} {path}\n")
-            self.proc.stdin.flush()
-        except OSError:
+            with (getattr(self, "wlock", None) or contextlib.nullcontext()):
+                self.proc.stdin.write(f"{'SAVE' if action == 'save' else 'RESTORE'} {path}\n")
+                self.proc.stdin.flush()
+        except (OSError, ValueError, AttributeError):     # (ValueError / AttributeError: close() took the pipe on another thread)
             raise self._engine_died() from None
         silence = float(self.silence_s or 0)
         heard = time.monotonic()
@@ -3906,9 +3914,16 @@ class StrataEngine:
                     # engine reads stdin on its own thread; QUIT behind a long answer would sit in its queue).
                     # #6055: marked first, so that request fails (EngineClosing) instead of ending as a reply
                     self.closing = True
-                    self.proc.stdin.write("STOP\nQUIT\n")
-                    self.proc.stdin.flush()
-                    self.proc.stdin.close()  # Windows' detached stdin reader must see EOF before shutdown
+                    # a writer stuck on a full pipe must not hang close(): after the timeout, write without the lock
+                    lock = getattr(self, "wlock", None)
+                    held = lock is not None and lock.acquire(timeout=CLOSE_WLOCK_WAIT_S)
+                    try:
+                        self.proc.stdin.write("STOP\nQUIT\n")
+                        self.proc.stdin.flush()
+                        self.proc.stdin.close()  # Windows' detached stdin reader must see EOF before shutdown
+                    finally:
+                        if held:
+                            lock.release()
                     self.proc.wait(timeout=ENGINE_QUIT_WAIT_S)
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     self.proc.terminate()
@@ -9313,6 +9328,7 @@ def make_handler(svc: Service):
 
         record = None                                       # #332: this request's monitor record, if kept
         watch_done = None                                   # #430 #431: stops this request's disconnect watcher
+        watch_lock = None                                   # set with watch_done (_watch_client)
         cancel_event = None                                 # active generation owned by this handler
         body_read = False                                   # whether a handler took this request's body
         DRAIN_SECONDS = 5                                   # the longest an unread body is read and dropped
@@ -9499,6 +9515,9 @@ def make_handler(svc: Service):
             was done.  Every 0.5 s: the socket readable with nothing to read (EOF) means the client closed it.  A
             request is HTTP/1.0 and fully read here, so no later bytes are expected - data is not a hang-up."""
             done = self.watch_done = threading.Event()
+            # one lock serializes the watcher's EOF decision with _json retiring a finished response, so a client that
+            # closes right after the last body byte is not logged (and cancelled) as disconnected
+            self.watch_lock = threading.Lock()
             self.cancel_event = cancel
             # #5004 (the config's "api_keys"): carry the key this request arrived on to Service.run(), where the
             # per-key limits count it.  Every inference path watches its cancel Event right after creating it.
@@ -9516,9 +9535,12 @@ def make_handler(svc: Service):
                         gone = True
                     except (OSError, ValueError):            # the socket was closed here: the request has ended
                         return
-                    if gone and not done.is_set():
-                        self._note(outcome="disconnected")
-                        svc.note_client_disconnect(cancel, "the client closed its connection (seen by the 0.5 s watcher)")
+                    if gone:
+                        with self.watch_lock:                # decided against a retiring _json
+                            if done.is_set():
+                                return
+                            self._note(outcome="disconnected")
+                            svc.note_client_disconnect(cancel, "the client closed its connection (seen by the 0.5 s watcher)")
                         return
 
             threading.Thread(target=watch, daemon=True, name="strata-client-watch").start()
@@ -9579,6 +9601,11 @@ def make_handler(svc: Service):
                     for key in ("error", "usage", "timings"):
                         if key in obj:
                             self.record[key] = obj[key]
+            # the response is complete; a client may close right after its last Content-Length byte, so the watcher retires
+            # first (a failed send is still recorded by _post() as outcome="disconnected")
+            if self.watch_done is not None:
+                with self.watch_lock:
+                    self.watch_done.set()
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             for k, v in (headers or {}).items():

@@ -1251,6 +1251,14 @@ int main(int argc, char** argv) {
                 (void)cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, 0);
                 major = strata::cc_major_of(major);   // (STRATA_EMULATE_CC=75 on a bigger card: the pairs Turing has no kernels for are skipped as on the real card)
                 if ((major < 8 || turing_pair || q50_pair) && (!only || turing_only)) { std::printf("%s: not set up on this device (skipped)\n", p.name); continue; }
+#if defined(__HIPCC__) || defined(STRATA_USE_HIP)
+                // the Q6_K / Q8_0 pair is set up on gfx12 only (STRATA_PF_FUSED_Q6K, an opt-in there): on an older card this is a skip
+                if (p.gu == GGML_TYPE_Q6_K) {
+                    cudaDeviceProp prop{};
+                    ck(cudaGetDeviceProperties(&prop, 0), "properties");
+                    if (std::strncmp(prop.gcnArchName, "gfx12", 5) != 0) { std::printf("%s: gfx12 only (skipped on %s)\n", p.name, prop.gcnArchName); return 77; }
+                }
+#endif
                 throw std::runtime_error(std::string(p.name) + ": not covered by the native kernels");
             }
             ++pairs_run;

@@ -24,8 +24,10 @@ class Resolve(unittest.TestCase):
             self.assertEqual(self.cat.resolve(b, None), ("nemochonk", b))
 
     def test_the_community_sizes_of_a_file_the_person_has(self):
+        # IQ3_S .. IQ2_XXS are also the short names of the official GSQ-RCO GGUFs, which win (464a7bde8).
+        official = {b[len("GSQ-RCO-"):]: b for b in F.GSQRCO_BUILDS}
         for s in F.COMMUNITY_SIZES:
-            self.assertEqual(self.cat.resolve(s.lower(), "nemochonk"), ("nemochonk", s))
+            self.assertEqual(self.cat.resolve(s.lower(), "nemochonk"), ("nemochonk", official.get(s, s)))
         self.assertEqual(self.cat.resolve("bf16-mxfp4", "nemochonk"), ("nemochonk", "BF16-MXFP4"))
 
     def test_an_unknown_size_is_still_an_error_with_the_offered_ones(self):

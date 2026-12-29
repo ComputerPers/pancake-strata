@@ -1,4 +1,5 @@
 """Elastic encoder failures reach clients, can be retried, and do not prevent recovery."""
+import base64
 import json
 from pathlib import Path
 import sys
@@ -113,12 +114,16 @@ class EncoderFailureHTTP(unittest.TestCase):
                              'elastic': True}, lazy=True)
             self.addCleanup(vision.unload)
             self.svc.vision = vision
+            # The real Vision checks the bytes before it starts the encoder, so they must look like a picture (a PNG
+            # signature passes through untouched); anything else is a 400 and no child is started.
+            png = base64.b64encode(b'\x89PNG\r\n\x1a\n').decode()
             cases = [
-                ('/v1/chat/completions', self.chat_picture()),
+                ('/v1/chat/completions', {'model': 'm', 'max_tokens': 8, 'messages': [{'role': 'user', 'content': [
+                    {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + png}}]}]}),
                 ('/v1/messages', {'model': 'm', 'max_tokens': 8, 'messages': [{'role': 'user', 'content': [
-                    {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': 'eA=='}}]}]}),
+                    {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': png}}]}]}),
                 ('/v1/responses', {'model': 'm', 'max_output_tokens': 8, 'input': [{'role': 'user', 'content': [
-                    {'type': 'input_image', 'image_url': 'data:image/png;base64,eA=='}]}]}),
+                    {'type': 'input_image', 'image_url': 'data:image/png;base64,' + png}]}]}),
             ]
             for path, body in cases:
                 for stream in (False, True):

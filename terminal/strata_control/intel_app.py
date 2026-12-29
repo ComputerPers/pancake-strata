@@ -174,7 +174,8 @@ def route_here(kind: str, platform: str | None = None, model: str | None = None,
         return nemochonk_family.backend_shipped("sycl")
     if kind == "glimmer":
         from strata_control import glimmer_family
-        return glimmer_family.backend_shipped("sycl")
+        host = "windows-x86_64" if plat.startswith("win") else "macos-arm64" if plat == "darwin" else "linux-x86_64"     # the platform asked about, not this host: a Mac never
+        return glimmer_family.backend_shipped("sycl", host)
     if kind == "dsv41":
         from strata_control import dsv41_family
         host = "windows-x86_64" if plat.startswith("win") else "macos-arm64" if plat == "darwin" else "linux-x86_64"

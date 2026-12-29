@@ -600,7 +600,9 @@ class Flags(unittest.TestCase):
                 os.chdir(previous)
 
     def test_bad_values_are_refused_in_plain_words(self):
-        for argv in (("--effort", "medium"), ("--effort", "lots"), ("--loop", "maybe"), ("--ple", "q5")):
+        # "medium" is a level of other families behind the same flag (Muse-Glimmer, NemoChonk: cmd._effort), so the parser takes it
+        self.assertEqual(self.parse("--effort", "medium").effort, "medium")
+        for argv in (("--effort", "lots"), ("--loop", "maybe"), ("--ple", "q5")):
             with self.assertRaises(SystemExit):
                 with mock.patch("sys.stderr"):
                     self.parse(*argv)
