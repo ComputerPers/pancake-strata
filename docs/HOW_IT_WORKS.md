@@ -68,6 +68,9 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
+- `STRATA_MTP_DROP_TAIL` and `STRATA_MTP_MIN_CUM_P` (both off by default; they make the MTP helper's guessed run
+  shorter when its confidence in the run is low): the idea and the names are from upstream PR #7936 by
+  [xinhi6716](https://github.com/xinhi6716). The output is the same, since every guess is still checked.
 
 ## License
 
