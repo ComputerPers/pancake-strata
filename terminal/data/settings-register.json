@@ -836,6 +836,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_ADAPT_BOUNCE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 22731,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1349"
+   ],
+   "status": "opt-in",
+   "owner": "program",
+   "note": "[reviewed] The blocking adaptive tier's copies from memory that is not page-locked go through a page-locked ring on a helper thread (default off); not measured yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_ADAPT_CALLBACK_WARMUP",
    "backends": [
     "cuda-hip"
@@ -1676,6 +1706,36 @@
    "status": "rollback",
    "owner": "program",
    "note": "[reviewed] \"STRATA_ADAPT_SIGNAL=host brings the callback back\"; v0.1.43.1 stream-order copy is the new default. [release-v0.1.43.1.md:10]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ADAPT_TIMING",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 21913,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1349"
+   ],
+   "status": "research",
+   "owner": "program",
+   "note": "[reviewed] Prints per request where the adaptive tier's rounds spend their time, and whether a copy from pageable memory held the calling thread.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -68881,7 +68941,7 @@
    "reads": [
     {
      "file": "engine/src/program/generate.cpp",
-     "line": 21275,
+     "line": 21440,
      "backend": "cuda-hip",
      "fn": "value"
     }
@@ -68895,7 +68955,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DETAILS.md:1352"
+    "docs/DETAILS.md:1353"
    ],
    "status": "research",
    "owner": "program",
@@ -69289,7 +69349,7 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DETAILS.md:1352",
+    "docs/DETAILS.md:1353",
     "docs/HOW_IT_WORKS.md:70"
    ],
    "status": "opt-in",
