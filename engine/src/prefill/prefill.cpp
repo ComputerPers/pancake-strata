@@ -7977,7 +7977,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 !strata::kernels::qsa_prompt_attn_batch_gated(
                                     m.q + off*kQW, pools, m.sel_ids + off*m.cap,
                                     m.steps_dev + off*strata::kernels::kStepCount, m.cap, s,
-                                    m.Qf + off*kQFull, m.attn_h + off*ld, ld, T-off, m.cs, qsa_o_bf16_ptr)) {
+                                    m.Qf + off*kQFull, m.attn_h + off*ld, ld, T-off, m.cs, qsa_o_bf16_ptr,
+                                    m.attn, (uint64_t) m.T * ZV * sizeof(float))) {
                                 err="16-bit terminal suffix launch failed";
                                 return false;
                             }
@@ -7993,7 +7994,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     if (!gated && !pruned_rows) {
                         gated = !old_attn && !st.kv_rot && !st.kv_hybrid && qsa_fuse_gate() &&
                                 strata::kernels::qsa_prompt_attn_batch_gated(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s, m.Qf,
-                                                                             m.attn_h, ld_a > 0 ? ld_a : ZV, T, m.cs, qsa_o_bf16_ptr);
+                                                                             m.attn_h, ld_a > 0 ? ld_a : ZV, T, m.cs, qsa_o_bf16_ptr,
+                                                                             m.attn, (uint64_t) m.T * ZV * sizeof(float));   // (m.attn: free until this call)
                     }
                     {
                         static bool told = false;   // once: which of the two fusions this run took
@@ -12689,7 +12691,8 @@ bool Prefill::run_suffix_batch(const std::vector<Seg>& segs, std::string& err) {
                     const int64_t ld_a = pf_pad() && sl.n >= std::max<int64_t>(pf_switch_min_t(), 64) ? ZV + ZV_PAD : 0;
                     const bool gated = !old_attn && !st.kv_rot && !st.kv_hybrid && qsa_fuse_gate() &&
                                        strata::kernels::qsa_prompt_attn_batch_gated(m.q, pools, m.sel_ids, steps_s_dev, m.cap, s,
-                                                                                    m.Qf, m.attn_h, ld_a > 0 ? ld_a : ZV, sl.n, cs);
+                                                                                    m.Qf, m.attn_h, ld_a > 0 ? ld_a : ZV, sl.n, cs, nullptr,
+                                                                                    m.attn, (uint64_t) m.T * ZV * sizeof(float));
                     if (!gated && (old_attn || !strata::kernels::qsa_prompt_attn_batch(m.q, pools, m.sel_ids, steps_s_dev, m.cap, s, m.attn, sl.n, cs))) {
                         for (int64_t t0 = 0; t0 < sl.n; t0 += m.attn_batch) {
                             const int64_t nb = std::min(m.attn_batch, sl.n - t0);
@@ -14150,7 +14153,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                         bool qsa_o_bf16 = false;
                         const bool gated = !old_attn && !st.kv_rot && !st.kv_hybrid && qsa_fuse_gate() &&
                                            strata::kernels::qsa_prompt_attn_batch_gated(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s,
-                                                                                        m.Qf, m.attn_h, ZV, T, cs, &qsa_o_bf16);
+                                                                                        m.Qf, m.attn_h, ZV, T, cs, &qsa_o_bf16,
+                                                                                        m.attn, (uint64_t) m.T * ZV * sizeof(float));
                         if (!gated && (old_attn || !strata::kernels::qsa_prompt_attn_batch(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s,
                                                                                             m.attn, T, cs)))
                             for (int64_t q0 = 0; q0 < T; q0 += m.attn_batch) {

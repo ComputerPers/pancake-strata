@@ -335,6 +335,7 @@ them in the server config's `env`, or in the shell.
 | `STRATA_SELECT_WMMA=1` | gfx12 | Off | Matrix-core block scorer for the QSA top-k; selects slightly differently |
 | `STRATA_HC_Q8` | gfx12, gfx11 (RX 7000), gfx1151 | On | 8-bit hyper-connection weights; `=0` restores the bf16 read ([below](#strix-halo-8-bit-hyper-connection-weights-default-on-gfx1151)) |
 | `STRATA_GDN_CHUNKED=1` | gfx11 | Off | Chunked prompt GDN (next section) |
+| `STRATA_PA_PAIRS=1` | gfx1100 | Off | QSA prompt attention for two queries at a time, Qwen4-35B-A3B with int8 KV ([below](#opt-in-prompt-attention-for-two-queries-at-a-time-strata_pa_pairs1)). Changes the output bits |
 | `STRATA_PF_GEMM`, `STRATA_PF_PAD` | gfx11 only | Off | RDNA4 runs neither; the engine does not pad where no kernel reads the stride |
 | `STRATA_HIP_ROUTER_OLD=1` | all HIP | Off | Run the portable MoE router kernel instead of the fast one |
 | `STRATA_PREFILL_WARM=0` | all | On | Turn off the warm-up BF16 and FP16 products run while the expert arena loads |
@@ -387,6 +388,53 @@ cmake --build build-hip --target hip_gdn_chunked hip_gdn_rec_head
 ctest --test-dir build-hip -R 'hip_gdn_(chunked|rec_head)' --output-on-failure
 for i in 1 2 3; do ./build-hip/hip_gdn_chunked --bench-default; ./build-hip/hip_gdn_chunked --bench; done
 ```
+
+### Opt-in prompt attention for two queries at a time (`STRATA_PA_PAIRS=1`)
+
+Every token of a prompt reads its own cells, up to 2,051 of them. The general matrix-core program works on one query per wave
+and uses half of what a gfx11 matrix instruction can do. With this switch the two halves of a wave serve two queries.
+
+It runs on gfx1100 with `--kv int8`, in the engine built for Qwen4-35B-A3B (16 query heads, 2 KV heads), where
+`STRATA_HIP_WMMA=1` and `STRATA_PA_FAST=1` hold; both are defaults on that card. Everywhere else the general program runs. The
+engine prints one line that says if it is on.
+
+The sums are added in another order, so the output bits differ from the general program's. Both use one FP16 number each for
+q and p.
+
+The program is by [6Xkljk8Vj7Tk1k4](https://github.com/6Xkljk8Vj7Tk1k4/Strata) (commit 0ee261839). The author reports 437 ms
+instead of 1,349 ms of attention time for a 62,000-token prompt on an RX 7900 XTX. There it is on by default. Here it is off:
+speed and quality were not measured in this version.
+
+To check it on your card, first the kernel, then speed, then quality:
+
+```sh
+cmake --build build-hip --target hip_attn_pairs hip_prompt_attn_wmma
+./build-hip/hip_attn_pairs            # error against FP64, next to the general program's
+./build-hip/hip_attn_pairs --off      # switch unset: the general program's bits
+./build-hip/hip_attn_pairs --time     # ms per call, general -> pairs
+```
+
+- Speed: `STRATA_PREFILL_TIMING=1` prints the GPU time of each prompt phase. Compare the `qsa attn` value without and with the
+  switch, for the same fresh prompts.
+- Quality: `terminal/tools/force_check.py` reads real prompts and keeps the config's `--kv int8`. Four
+  runs of the same prompts: `STRATA_PA_FAST=0` (the more precise program, the reference), nothing set, nothing set again (the
+  noise), and `STRATA_PA_PAIRS=1`. `long.ids` is a long real text as token ids with commas, `config.json` your server config:
+
+  ```sh
+  T=terminal/tools
+  python3 $T/force_check.py cut long.ids cuts.jsonl --sizes 4096,16384,32768 --n 8
+  python3 $T/force_check.py gen config.json set.json --corpus cuts.jsonl --per-kind 8 --offset 0 --new 8
+  arm() { mkdir -p kl/$1; python3 $T/force_check.py score config.json set.json kl/$1/rows.tsv --env STRATA_DUMP_FIRST_LOGITS=$PWD/kl/$1/first "${@:2}"; }
+  arm ref --env STRATA_PA_FAST=0; arm base; arm again; arm pairs --env STRATA_PA_PAIRS=1
+  python3 -c 'import json; json.dump({"requests": json.load(open("set.json"))["items"]}, open("kl/ref/index.json", "w"))'
+  python3 $T/quant_quality.py pcompare kl/ref kl/base kl/again kl/pairs      # KL of the first token after each prompt, all tokens
+  ```
+
+  The KL of `pairs` should be no larger than that of `base`, give or take the difference between `base` and `again`. For the
+  verdict use `gate` with a text from `gen-neutral` ("inconclusive" is not a pass). Do not use `check` on this `set.json`: the default
+  engine wrote it, so it favours the default.
+- Do not use `quant_quality.py prompt` for this. It sets `--kv fp16`, where this program never runs, so it would show no
+  difference at all.
 
 ### Exact long-prompt QSA scorer
 

@@ -68625,6 +68625,40 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_PA_PAIRS",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/attn_pf_gfx1100.cuh",
+     "line": 276,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:338",
+    "docs/AMD_HIP.md:392",
+    "docs/AMD_HIP.md:421",
+    "docs/AMD_HIP.md:428",
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "gfx1100, int8 KV, the Qwen4-35B-A3B shape, with STRATA_PA_FAST=1: 1 = the prompt attention for two queries at a time (attn_pf_gfx1100.cuh) instead of the general matrix-core program; the bits differ. By 6Xkljk8Vj7Tk1k4, commit 0ee261839. Not measured here.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_PA_RPF",
    "backends": [
     "hip"
