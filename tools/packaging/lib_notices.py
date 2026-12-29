@@ -24,13 +24,14 @@ RULES: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
     # ROCm / HIP / LLVM
     (("libamdhip64*", "amdhip64*.dll", "libhiprtc*", "hiprtc*.dll"), ("rocm-hip.txt",)),
     (("libamd_comgr*", "amd_comgr*.dll", "libllvm*", "libclang-cpp*"), ("rocm-comgr-llvm.txt",)),
-    (("libomp.so*",), ("llvm-openmp.txt",)),
     (("libhsa-runtime64*", "hsa-runtime64*.dll"), ("rocm-rocr.txt",)),
     (("librocprofiler-register*",), ("rocm-rocprofiler-register.txt",)),
     (("librocm_kpack*", "rocm_kpack*.dll"), ("rocm-kpack.txt",)),
     (("librocm_sysdeps_*",), ("rocm-sysdeps.txt",)),
     (("libhipblas*", "hipblas*.dll", "libhipblaslt*", "librocblas*", "rocblas*.dll", "librocsolver*", "rocsolver*.dll", "libtensilelite*", "origami*.dll", "liborigami*",
       "librocroller*", "libroctx64*"), ("rocm-math-libs.txt",)),
+    # The ROCm toolchain's OpenMP runtime is LLVM's, not ROCm's: it needs the LLVM OpenMP notice, not the comgr/LLVM one
+    (("libomp*",), ("llvm-openmp.txt",)),
     # NVIDIA
     (("libcudart*", "cudart64_*.dll", "libcublas*", "cublas*.dll", "libnvrtc*", "nvrtc*.dll", "libcufft*", "cufft*.dll"), ("nvidia-cuda-runtime.txt",)),
     # Intel oneAPI

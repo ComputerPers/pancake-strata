@@ -1,9 +1,11 @@
-libomp.so: the LLVM OpenMP runtime library, part of the ROCm SDK's LLVM
-Source: https://github.com/ROCm/llvm-project/blob/bdc35841c97ff51400273b91d7bc05c96e19c2d9/openmp/LICENSE.TXT  (the llvm-project commit of the ROCm 10.2 SDK)
+libomp.so / libomp.dylib: the LLVM OpenMP runtime library (libomp)
+Source: https://github.com/ROCm/llvm-project/blob/bdc35841c97ff51400273b91d7bc05c96e19c2d9/openmp/LICENSE.TXT  (llvm-project pin of TheRock 9a27442c51d1857d642a0990bdd5de19a55226aa, ROCm 10.2.0; the AMD amd-llvm submodule, patches: [])
 
-This engine package carries an unmodified copy of libomp.so of the ROCm SDK it was built with. The engine's CPU expert kernels run in OpenMP parallel loops, and some Linux
-systems (containers, minimal installs) do not have it. The OpenMP subproject of LLVM is under the Apache License v2.0 with LLVM Exceptions; parts contributed before the
-relicensing are under the University of Illinois/NCSA and MIT licenses (Copyright (c) 1997-2019 Intel Corporation). Its licence file, copied unchanged:
+This engine package carries an unmodified copy of the LLVM OpenMP runtime (libomp.so) of the AMD ROCm 10.2.0 SDK it was built with. The engine's CPU expert kernels run in OpenMP parallel loops and need it; some Linux systems (containers, minimal installs) do not ship it. The OpenMP runtime source is the upstream ROCm/llvm-project tree at the pinned commit (no AMD patches recorded for this submodule).
+
+Licence of the OpenMP runtime, as shipped in the SDK's openmp/LICENSE.TXT (reproduced unchanged below): Apache License v2.0 with LLVM Exceptions (SPDX: Apache-2.0 WITH LLVM-exception). The OpenMP runtime was originally created by the Intel Corporation OpenMP Runtime Team (openmprtl.org) and contributed to the LLVM Project under the Intel contributor agreement reproduced in the licence text below; copyright is held by the LLVM Project contributors and the contributing organizations.
+
+AMD redistribution note (honest uncertainty, per M0249 Gate 1 / Verdict B): the LLVM OpenMP runtime licence above is verified at the exact AMD-pinned source revision and is byte-identical to upstream llvm/llvm-project. Whether AMD's ROCm 10.2 distribution imposes any ADDITIONAL redistribution or attribution requirement for this distributed binary beyond the upstream Apache-2.0 WITH LLVM-exception licence was NOT established from official AMD materials (no AMD ROCm 10.2 third-party notice / redistribution inventory covering libomp was located). This notice therefore preserves the verified upstream licence and attribution; it does NOT claim an AMD-specific licence, and it does NOT claim exhaustive legal clearance of AMD redistribution terms. If AMD publishes additional redistribution requirements for this component, they should be added here.
 
 ==============================================================================
 The LLVM Project is under the Apache License v2.0 with LLVM Exceptions:
@@ -365,4 +367,10 @@ either express or implied, including, without limitation, any warranties or
 conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
 PARTICULAR PURPOSE.
 
+==============================================================================
+
+==============================================================================
+End of LLVM OpenMP runtime licence (openmp/LICENSE.TXT, ROCm/llvm-project
+@ bdc35841c97ff51400273b91d7bc05c96e19c2d9). See the AMD redistribution note
+above for the unresolved AMD-specific redistribution question (M0249 Verdict B).
 ==============================================================================
