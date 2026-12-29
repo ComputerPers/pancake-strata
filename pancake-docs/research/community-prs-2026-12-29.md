@@ -138,7 +138,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 
 ## Group C: the larger conflicting ones (176)
 
-98 resolved (6 where only the generated settings page, register or line endings conflicted, 92 by hand), 17 skipped, 61 not attempted.
+102 resolved (6 where only the generated settings page, register or line endings conflicted, 96 by hand), 17 skipped, 57 not attempted.
 
 | PR | Title (author) | State | Branch |
 |---|---|---|---|
@@ -151,6 +151,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 10759 | [Engine] ncx: borrow prefill trunk/WY scratch from expert pool and prequantize grouped INT8 activations (pro100andrey) | resolved, not compiled | `community/pr-10759` |
 | 10793 | [Engine] metal: add opt-in NVFP4-G16 KV cache (-45.5% KV RAM), compact draft token_embd subset (-785 MB), and lossless F32->BF16 router narrowing (Silhouette-my) | resolved, not compiled | `community/pr-10793` |
 | 10815 | [GUI] Add Italian language support (paki81) | resolved, not compiled | `community/pr-10815` |
+| 10838 | [GUI] Add Swedish localization (yeager) | resolved, not compiled | `community/pr-10838` |
 | 10840 | [Engine] Restrict Blackwell grouped kernels to the probed GPU (yarik1390) | resolved, not compiled | `community/pr-10840` |
 | 10860 | [Engine] add an opt-in CUDA and HIP hybrid build (sakuumomo) | resolved, not compiled | `community/pr-10860` |
 | 10861 | [Engine] let a HIP helper read pinned expert rows in place (sakuumomo) | resolved, not compiled | `community/pr-10861` |
@@ -159,6 +160,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 10869 | [Other] serve: add opt-in Responses continuation (mdwsk88) | resolved, not compiled | `community/pr-10869` |
 | 10871 | [Engine] ncx: opt-in card <-> RAM expert exchange (NCX_EXCHANGE=1) (Lokza) | resolved, not compiled | `community/pr-10871` |
 | 10873 | [Other] Setup: --gpus on Windows AMD: RDNA 2, 3 and 4 cards sharing one model (lwYeo) | resolved, not compiled | `community/pr-10873` |
+| 10882 | [Engine] serve: opt-in continuous_usage_stats (vLLM-style cumulative usage on chunks) (woniubility) | resolved, not compiled | `community/pr-10882` |
 | 10889 | [Engine] Keep active conversation caches ahead of closed sessions (ianmin2) | resolved, not compiled | `community/pr-10889` |
 | 10980 | [Engine] add grouped --lora / --lora-scaled support for Qwen4 (persano) | resolved, not compiled | `community/pr-10980` |
 | 10991 | [Engine] make --aux-cpus place helper threads on Windows too (dgeelen) | resolved, not compiled | `community/pr-10991` |
@@ -192,6 +194,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 11444 | [Engine] ncx: long-context sparse top-k fast paths (262k prefill +17%, 524k prefill 2.2x on 2x RTX 3090) (MEsfits) | resolved, not compiled | `community/pr-11444` |
 | 11445 | [Engine] Restore resident GGUF expert IDs after releasing a VRAM reserve on Linux HIP (i-Vladimir-i) | resolved, not compiled | `community/pr-11445` |
 | 11496 | [Engine] ncx: halve the GPU picture encoder's scratch (ppkrol) | resolved, not compiled | `community/pr-11496` |
+| 11536 | [Engine] nemochonk metal: --dflash2, draft greedy replies with a DFlash2 block drafter (opt-in) (hotocoo) | resolved, not compiled | `community/pr-11536` |
 | 11561 | [Engine] Place TP4 mapped buffers by NUMA node and tune FP32 reductions (Zhunbao138) | resolved, not compiled | `community/pr-11561` |
 | 11567 | [Engine] serve: wire DeepSeek-V4.1 shared/marks/tail restore hints into GEN lines (yidinghan) | resolved, not compiled | `community/pr-11567` |
 | 11582 | [Engine] Group pin-by-need arena registrations by expert tier (WUDANMU00) | resolved, not compiled | `community/pr-11582` |
@@ -235,6 +238,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 12000 | [Engine] gfx906: opt-in 32/64-row wide lookup windows (STRATA_GFX906_WIDE_*=1) (zxhdt) | resolved, not compiled | `community/pr-12000` |
 | 12011 | [Engine] Add mixed gfx1030 W8A8 for Qwen4 with FP16 K, V and indexer projections (Xipong) | resolved, not compiled | `community/pr-12011` |
 | 12018 | [Engine] ncx(hip): opt-in RDNA2 one-wave prompt attention over a Q8_0 K/V cache (NCX_MQA_R2=1) (Vop3p) | resolved, not compiled | `community/pr-12018` |
+| 12065 | [Engine] nemochonk metal dflash2: measured draft depth, copy drafts, draft sampled requests (hotocoo) | resolved, not compiled | `community/pr-12065` |
 | 12073 | [Engine] serve: add Windows runtime memory guard and account for WDDM pinned slack (dayuanzong) | resolved, not compiled | `community/pr-12073` |
 | 12103 | [Engine] MCP: makes Strata able to read images, returned by MCP tool (dsvi) | resolved, not compiled | `community/pr-12103` |
 | 12140 | [Engine] serve: run Anthropic's server-side web_search against a local SearXNG (novashandler) | resolved, not compiled | `community/pr-12140` |
@@ -262,14 +266,12 @@ Not attempted (conflicting hunks outside generated files / conflicting files), s
 
 | PR | Hunks | Files | Title (author) |
 |---|---|---|---|
-| 11536 | 4 | 1 | [Engine] nemochonk metal: --dflash2, draft greedy replies with a DFlash2 block drafter (opt-in) (hotocoo) |
 | 10492 | 4 | 3 | [Engine] ncx: Pascal fixes - GGUF serve (#10327), lazy vision, honest INFO, arch-61 link (lyesrock) |
 | 11123 | 4 | 3 | [Engine] Metal: run on a discrete GPU (no unified memory) (shaderforge) |
 | 11471 | 4 | 3 | [Engine] Add opt-in control vector projection to strata-glimmer (rstewardii) |
 | 11761 | 4 | 3 | [Engine] add LP logprobs support to strata-glimmer and expose on Muse when advertised (pcie16) |
 | 11005 | 4 | 4 | [Engine] Runtime LoRA: --lora/--lora-scaled on 12 layers + output head, MTP draft head, wide single-pass head (S-Litvinov) |
 | 11739 | 4 | 4 | [Engine] add opt-in FV51 Neutrino-2 family to the Inkling engine, terminal and app (vargha1) |
-| 12065 | 5 | 1 | [Engine] nemochonk metal dflash2: measured draft depth, copy drafts, draft sampled requests (hotocoo) |
 | 11413 | 5 | 2 | [Engine] ncsy: CPU Pixtral vision (--vision PACK, --vision-mode cpu) (sheigl) |
 | 10866 | 5 | 4 | [Engine] session-file v3: incremental append saves under --session-save-append (sakuumomo) |
 | 10870 | 5 | 4 | [Engine] stream session files through bounded staging — abort-to-watermark restore, the fleet's v3 append log included (sakuumomo) |
@@ -283,14 +285,12 @@ Not attempted (conflicting hunks outside generated files / conflicting files), s
 | 10795 | 7 | 3 | [Engine] metal: add FP16 Q3_K/Q2_K streaming MoE & vectorized decode kernels, split-MoE table/complete/held-skip fixes, and SAME_CB_SAMP (Silhouette-my) |
 | 11421 | 7 | 3 | [Engine] glimmer: park conversations in host RAM, opt-in, CUDA (#11286, #11341) (erkineren) |
 | 11787 | 7 | 4 | [Engine] Reuse SnapshotStore for Glimmer session caching with unified RAM parking (ji-tz) |
-| 10882 | 8 | 1 | [Engine] serve: opt-in continuous_usage_stats (vLLM-style cumulative usage on chunks) (woniubility) |
 | 11674 | 8 | 2 | [Engine] HIP gfx103x (opt-in): RDNA2 QSA prompt attention (pa_w32, modes 1-9) + dense int8 chain upgrades — V620 production-certified (WhatIsMyOldUserName) |
 | 11949 | 8 | 4 | [Engine] NemoChonk ncx: opt-in expert helper on a second card, also of another make (Linux) (router0mail) |
 | 11970 | 8 | 4 | [Engine] Pack Qwen4 HC weights and defer GDN commits on SYCL BMG (UD-IQ4_XS on B70: 12% lower DFlash 2 TPOT, 16–17% lower greedy TPOT) (xiangyuT) |
 | 10832 | 9 | 3 | [Engine] Group pinned NemoChonk transfers and fixed expert reads on SYCL BMG (Compact on B70, 4K: 2.9% lower TTFT, 5.2% lower TPOT) (xiangyuT) |
 | 11971 | 9 | 4 | [Engine] Accelerate Qwen4 QSA selection and fuse attention gating on SYCL BMG (UD-IQ4_XS on B70: 2.9–3.5% lower DFlash 2 TPOT) (xiangyuT) |
 | 12164 | 9 | 4 | [GUI] Highlight downloaded and loaded models in the Models dropdown (presetslrdev) |
-| 10838 | 9 | 8 | [GUI] Add Swedish localization (yeager) |
 | 11004 | 10 | 2 | [Engine] glimmer: FP16 tensor-core decode and cuBLAS prompt path for Volta sm_70 (V100 16 GB: code 12.6 -> 86 tok/s) (Abdelhayali) |
 | 11573 | 10 | 2 | [GUI] enable Muse-Glimmer xhigh (512) thinking level in Web UI (cyx0215) |
 | 10830 | 10 | 4 | [Engine] Preview native NemoChonk Compact optimizations on SYCL BMG (Compact on B70, 4K: 18.0% lower TTFT, 8.7% lower TPOT) (xiangyuT) |
