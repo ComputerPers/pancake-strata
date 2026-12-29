@@ -2526,7 +2526,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const int dev_pcie_max_m = dev_pcie
         ? strata::core::device_pcie_fill_max_m_env(std::getenv("STRATA_DEVICE_PCIE_FILL_MAX_M"), dev_pcie_per)
         : 0;
-    const bool no_pcie_part = pcie_part_skipped();   // STRATA_PCIE_SKIP_EMPTY=1 (never with dev_pcie, which needs a share of 1)
+    const bool no_pcie_part = pcie_part_skipped();   // STRATA_PCIE_SKIP_EMPTY=1 (never with dev_pcie: that needs pcie_only_share_, which pcie_part_skipped() excludes)
 #if defined(STRATA_GPU_METAL)
     constexpr bool pcie_ov_metal = true;
 #else
@@ -5406,7 +5406,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             // runs on pc_cs_ beside the hit experts instead of serially after them; cs joins before combine.
             const bool pc_side = pc_cs_ != nullptr && !pcie_fetch_ov && !no_pcie_part && !prof_on_ && !device_plan_ && !use_skip && m_bal_ == nullptr && !remote_opt_;
             auto pcie_share = [&] {
-                if (no_pcie_part) {   // nothing to wait for, stage or compute (the pool still raises flag B; nobody reads it)
+                if (no_pcie_part) {   // nothing to wait for, stage or compute (the pool still raises flag B on its own: no other kernel waits for it, and the pool waits for nothing from here)
                     stamp(l, 21, grp);
                     stamp(l, 22, grp);
                     return;
