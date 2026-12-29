@@ -106160,6 +106160,48 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_SUFFIX_DRAFT",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 5314,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [
+    {
+     "file": "engine/src/core/arch_defaults.cpp",
+     "line": 384,
+     "value": "0",
+     "arch": "gfx12 (Windows)"
+    }
+   ],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1296"
+   ],
+   "first_commit": "1e45e1e72d",
+   "first_date": "2026-12-29",
+   "since": "v0.2.46",
+   "last_commit": "1e45e1e72d",
+   "last_date": "2026-12-29",
+   "status": "default",
+   "owner": "program",
+   "note": "Prompt lookup drafts from an earlier repeat of at least this many of the last tokens; read when --suffix-draft is not given (0 = off; HIP builds only). Unset: 3. On Windows gfx12 cards the engine sets 0 by itself, because the driver crashed while lookup windows were in use (#10781, src/core/arch_defaults.cpp:384); STRATA_GFX12_DEFAULTS=0 keeps the old default.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_SUFFIX_SHADOW",
    "backends": [
     "cuda-hip"
