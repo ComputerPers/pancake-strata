@@ -9,13 +9,17 @@ A call is known by its arguments (a path with an old and a new text is an edit, 
 line numbers.  What is not understood is left out.
 """
 import functools
+import hashlib
+import itertools
 import json
 import posixpath
 import re
 import threading
+from array import array
 from collections import OrderedDict
 
 MAX_TOKENS = 32768          # of all the files together; the files touched last come first
+MAX_CHARS = 8 * MAX_TOKENS  # of one text: what is encoded at most to fill MAX_TOKENS
 
 _PATH = ("file_path", "filePath", "path", "absolute_path", "target_file", "filename")
 _OLD = ("old_string", "oldString", "old_str", "oldText", "old_text", "old")
@@ -29,6 +33,9 @@ _NUMBERED = re.compile(r"[ \t]{0,8}(\d{1,7})(\t|→|\||:)(.*)", re.S)
 # what a tool writes round a read: "<content>", "<path>a.py</path>", "(End of file - total 3 lines)"
 _WRAPPER = re.compile(r"\s*(?:</?[a-z_]+>.*|\([^()]*\))\s*")
 _NOTE = re.compile(r"\n*<system-reminder>.*?</system-reminder>\s*", re.S)
+_ABSOLUTE = re.compile(r"/|~|[a-z]:", re.I)
+# the folder a client names in its prompt: "Working directory: /r", "Current Working Directory (/r)", "<cwd>/r</cwd>"
+_CWD = re.compile(r"\b(?:working directory|cwd)\b[^\n/\\]{0,8}?((?:[a-z]:[/\\]|/)[^\n<>\"'`)]*)", re.I)
 _FAILED = re.compile(r"\s*(?:<tool_use_error>|<error>|error\b|failed\b|file (?:not found|does not exist)|enoent\b|"
                      r"(?:the )?user (?:doesn't want|rejected|declined|denied))", re.I)
 
@@ -50,7 +57,7 @@ def _whole(value, default: int) -> int:
         return default
 
 
-@functools.lru_cache(maxsize=256)       # a conversation brings its old reads again with every turn
+@functools.lru_cache(maxsize=64)       # a conversation brings its old reads again with every turn
 def numbered_regions(text: str, start: int = 1) -> tuple[tuple[int, tuple[str, ...]], ...]:
     """The runs of lines with consecutive numbers in a read that began at line `start`, each as (first number, its lines without
     the numbers).  Empty for a text that is not numbered."""
@@ -203,16 +210,18 @@ def _apply_patch(files, patch: str) -> None:
 class Files:
     """The files a conversation has shown, the one touched last at the end."""
 
-    def __init__(self):
+    def __init__(self, cwd: str = ""):
+        """`cwd`: the folder relative paths start from ("": not known)."""
+        self.cwd = cwd
         self.by_path: OrderedDict[str, FileText] = OrderedDict()
 
     def _key(self, path: str) -> str:
-        path = posixpath.normpath(path.strip().replace("\\", "/"))
-        if path in self.by_path:
-            return path
-        # the same file with and without its folder ("/repo/src/a.py", "src/a.py")
-        same = [p for p in self.by_path if p.endswith("/" + path) or path.endswith("/" + p)]
-        return same[0] if len(same) == 1 else path
+        """"/r/src/a.py" and "src/a.py" are one file when the folder is known to be /r.  Otherwise they stay two: "a.py" can as well
+        be another file than "/r/tests/a.py", and a mix of two files is worse than a file seen in part."""
+        path = path.strip().replace("\\", "/")
+        if self.cwd and not _ABSOLUTE.match(path):
+            path = f"{self.cwd}/{path}"
+        return posixpath.normpath(path)
 
     def known(self, path: str) -> bool:
         return self._key(path) in self.by_path
@@ -229,7 +238,7 @@ class Files:
     def move(self, path: str, to: str) -> None:
         got = self.by_path.pop(self._key(path), None)
         if got is not None:
-            self.by_path[posixpath.normpath(to.replace("\\", "/"))] = got
+            self.by_path[self._key(to)] = got
 
     def call(self, name: str, args: dict, result: str | None) -> None:
         """One tool call and its result (None: the conversation has no result for it)."""
@@ -292,10 +301,19 @@ def _text(content) -> str:
     return ""
 
 
+def _folder(messages: list[dict]) -> str:
+    """The working directory the client's own text names before the first reply, or ""."""
+    for m in itertools.takewhile(lambda m: m.get("role") != "assistant", messages):
+        found = _CWD.search(_text(m.get("content")))
+        if found:
+            return found[1].replace("\\", "/").rstrip("/. \t\r")
+    return ""
+
+
 def replay(messages: list[dict]) -> Files:
     """The files as they are after the last message.  `messages` are the template's: a turn's calls, then their results in the
     order of the calls (frontend._order_chat_tool_results)."""
-    files = Files()
+    files = Files(_folder(messages))
     for i, m in enumerate(messages):
         calls = m.get("tool_calls") if m.get("role") == "assistant" else None
         if not calls:
@@ -318,25 +336,31 @@ class DraftFiles:
     """A conversation -> the ids of the engine's draft_file= key.  Keeps the ids of the texts it saw last: a turn encodes only
     the files that changed."""
 
-    KEEP = 64
+    KEEP = 64                       # texts,
+    KEEP_IDS = 8 * MAX_TOKENS       # and their ids together: 1 MB
 
     def __init__(self, encode, as_is: bool = True):
         """`encode`: text -> ids.  `as_is`: the model writes a call's text as it is; False: inside a JSON string."""
         self.encode, self.as_is = encode, as_is
         self.lock = threading.Lock()
-        self.seen: OrderedDict[str, list[int]] = OrderedDict()
+        self.seen: OrderedDict[bytes, array] = OrderedDict()    # by the text's digest: the text itself is not kept
+        self.held = 0               # ids in `seen`
 
-    def _ids(self, text: str) -> list[int]:
+    def _ids(self, text: str) -> array:
+        """The text's first MAX_TOKENS ids: no key takes more."""
+        text = text[:MAX_CHARS]
+        name = hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=16).digest()
         with self.lock:
-            got = self.seen.get(text)
+            got = self.seen.get(name)
             if got is not None:
-                self.seen.move_to_end(text)
+                self.seen.move_to_end(name)
                 return got
-        got = list(self.encode(text if self.as_is else json.dumps(text, ensure_ascii=False)[1:-1]))
+        got = array("i", itertools.islice(self.encode(text if self.as_is else json.dumps(text, ensure_ascii=False)[1:-1]), MAX_TOKENS))
         with self.lock:
-            self.seen[text] = got
-            while len(self.seen) > self.KEEP:
-                self.seen.popitem(last=False)
+            self.held += len(got) - len(self.seen.pop(name, ()))    # (another request may have encoded it meanwhile)
+            self.seen[name] = got
+            while len(self.seen) > self.KEEP or self.held > self.KEEP_IDS:
+                self.held -= len(self.seen.popitem(last=False)[1])
         return got
 
     def key(self, messages: list[dict]) -> str:

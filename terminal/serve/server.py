@@ -3036,7 +3036,7 @@ class StrataEngine:
                 first_at = time.time()
             pending.append(t)
         prompt, left = list(ids), int(max_new)
-        keys0 += self.draft_file_key(cancel)
+        keys0 += self.draft_file_key(cancel)     # on every leg: the engine keeps none of a request's keys, and a slot has its own lookup
 
         def leg_keys() -> str:
             """The budget's hold counts what this pass still has: a leg that starts after `out` tokens of it holds the rest (at least one);
