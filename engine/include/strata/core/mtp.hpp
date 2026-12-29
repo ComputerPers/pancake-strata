@@ -199,12 +199,11 @@ public:
 
     /// STRATA_MTP_LOOKUP_HOLD (one request at a time): the next draft() stops after draft 0 when that draft is `tok`, and held() is then
     /// true: drafts 1.. are not computed until resume_held() asks for them.  Any other draft 0 gives the whole chain, as without the call.
-    /// Holds for one draft() call only.  Not under STRATA_SPEC_PROB=1, the conditional graph, the draft timers or on Metal (the whole chain
-    /// runs and held() stays false).
+    /// Holds for one draft() call only.  Not under STRATA_SPEC_PROB=1, set_chain_rule (the rule would be asked at another time than
+    /// without the hold), the conditional graph, the draft timers or on Metal (the whole chain runs and held() stays false).
     void hold_next(int32_t tok) { hold_tok_ = tok; }
     bool held() const { return held_.on; }
     /// The rest of the held chain: the same step graphs, stop rule and rows as draft() would have run, written to drafts[1..] / probs[1..].
-    /// (Under set_chain_rule the rule decides with what it knows now.)
     /// Nothing else may have used the drafter since the draft() that held it.
     bool resume_held(int32_t* drafts, std::string& err, float* probs = nullptr);
 

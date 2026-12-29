@@ -3081,7 +3081,7 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
     int n = 0;
     // hold_next: the round graph alone first.  Draft 0 is the held token: stop here.  It is not: the branches below go on from it.
     bool round_up = false;
-    if (hold_tok >= 0 && max_steps >= 2 && cond_exec == nullptr && !(cp && h_q_ != nullptr) && !top2_env() && !g_dt.on && !g_mp.on) {
+    if (hold_tok >= 0 && max_steps >= 2 && !chain_rule_ && cond_exec == nullptr && !(cp && h_q_ != nullptr) && !top2_env() && !g_dt.on && !g_mp.on) {
         if (cudaGraphLaunch(cp ? round_exec_c_[tier][T] : round_exec_[tier][T], cs_) != cudaSuccess) {
             err = std::string("mtp draft: ") + cudaGetErrorString(cudaGetLastError());
             return false;
@@ -3094,8 +3094,8 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
         const int32_t d0 = ((volatile int32_t*) h_out_)[0];
         const float p0 = ((volatile float*) h_prob_)[0];
         float cum = 1.0f;
-        // (a chain that ends at draft 0 has nothing to hold; the cost rule starts a new chain at index 0, so it may be asked again below)
-        if (d0 == hold_tok && (chain_rule_ ? chain_rule_(0, p0) : strata::spec::mtp_continue_draft(p0, min_p, eff_tau, cum))) {
+        // (a chain that ends at draft 0 has nothing to hold)
+        if (d0 == hold_tok && strata::spec::mtp_continue_draft(p0, min_p, eff_tau, cum)) {
             if (cudaStreamSynchronize(cs_) != cudaSuccess) {
                 err = std::string("mtp draft: ") + cudaGetErrorString(cudaGetLastError());
                 return false;
@@ -3321,17 +3321,14 @@ bool MtpDrafter::resume_held(int32_t* drafts, std::string& err, float* probs) {
         return false;
     };
     // no stop rule: every step at once, as draft() launches them
-    const bool all = !chain_rule_ && h.min_p <= 0.0f && h.tau <= 0.0f;
+    const bool all = h.min_p <= 0.0f && h.tau <= 0.0f;
     for (int j = 1; all && j < h.max_steps; ++j)
         if (!launch(j)) return false;
     if (all) (void) cudaStreamQuery(cs_);
     progress_at("mtp draft: waiting for the GPU");   // #2065
     float pj = h.p0, cum = 1.0f;
-    auto keep_going = [&](int prev_j) {
-        return all || (chain_rule_ ? chain_rule_(prev_j, pj) : strata::spec::mtp_continue_draft(pj, h.min_p, h.tau, cum));
-    };
     int n = 1;
-    for (int j = 1; j < h.max_steps && keep_going(j - 1); ++j) {
+    for (int j = 1; j < h.max_steps && (all || strata::spec::mtp_continue_draft(pj, h.min_p, h.tau, cum)); ++j) {
         if (!all) {
             if (!launch(j)) return false;
             (void) cudaStreamQuery(cs_);
@@ -3349,7 +3346,6 @@ bool MtpDrafter::resume_held(int32_t* drafts, std::string& err, float* probs) {
             pss->ple.table->prefetch_rows(rows16);
         }
     }
-    if (chain_rule_ && n >= h.max_steps) (void) chain_rule_(n - 1, pj);   // the last step of a full chain
     if (cudaStreamSynchronize(cs_) != cudaSuccess) {
         err = std::string("mtp draft: ") + cudaGetErrorString(cudaGetLastError());
         return false;

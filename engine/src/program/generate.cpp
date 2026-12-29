@@ -35204,15 +35204,15 @@ int main(int argc, char** argv) {
             static const bool mtp_hold_env = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_MTP_LOOKUP_HOLD"); return v != nullptr && std::atoi(v) != 0; }();
             int64_t hold_n = 0, hold_resumed = 0;
             // the lookup window the policy takes for every width the MTP's window can still have once draft 0 passed its stop rule; 0: it depends
-            // on the drafts, or no lookup.  (No stop rule: the width is S_mtp; the cost rule may still end at one row.  The proposal's limits are
-            // the offer's below.)
+            // on the drafts, or no lookup.  (No stop rule: the width is S_mtp.  The proposal's limits are the offer's below; its tree rule needs
+            // srv_ubtree_req, which means DFlash2 or the MTP tree: mtp_hold_on excludes both.)
             auto lookup_for_any_chain = [&]() -> int {
                 const int k = sfx_propose_once(S_look - 1);
                 const int k_offer = srv_sfx_raw_max_t > 0 && sfx_cached_src == 1 ? std::min(k, std::max(0, srv_sfx_raw_max_t - 1)) : k;
                 if (k_offer <= 0) return 0;
                 const bool stop_rule = req_spec_min_p > 0.0 || strata::spec::mtp_conf_tau_env() > 0.0f || strata::spec::mtp_stoch_tau_env() > 0.0f;
                 int t = 0;
-                for (int w = spec_cost ? 1 : stop_rule ? 2 : S_mtp; w <= S_mtp; ++w) {
+                for (int w = stop_rule ? 2 : S_mtp; w <= S_mtp; ++w) {
                     const auto pk = policy.peek(w, k_offer, sfx_cached_match);
                     if (!pk.lookup || (t != 0 && pk.t != t)) return 0;
                     t = pk.t;
@@ -36291,7 +36291,8 @@ int main(int argc, char** argv) {
                     dm.set_chain_rule(mtp.chain_rule_);
                 }
             }
-            const bool mtp_hold_on = mtp_hold_env && use_mtp && !req_df2 && !srv_mtp_tree && !gated_proposal && !spans && !linear_on &&
+            // (not with STRATA_SPEC_COST: its rule reads the policy's costs, and a resumed chain would ask it after this round's costs came in)
+            const bool mtp_hold_on = mtp_hold_env && use_mtp && !spec_cost && !req_df2 && !srv_mtp_tree && !gated_proposal && !spans && !linear_on &&
                                      !batch_direct_slot && !trace_nopick && df2_trace == nullptr && o.suffix_draft > 0 && S_mtp > 2 && mtp.owns_arena();
             bool mtp_held = false;
             while (!pl_ran && !cancelled && produced_n < cap_now()) {
