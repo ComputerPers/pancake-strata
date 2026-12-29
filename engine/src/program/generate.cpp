@@ -291,6 +291,7 @@ inline void spec_trace_emit(int64_t pos, int T, int acc, bool from_sfx, int sfx_
 #include "strata/spec/linear_draft_plan.hpp"
 #include "strata/spec/draft_ledger.hpp"
 #include "strata/spec/suffix_drafter.hpp"
+#include "strata/spec/suffix_keep.hpp"
 #include "strata/spec/bw_deep_spec.hpp"
 #include "strata/spec/speculative_controller.hpp"
 #include "strata/spec/draft_copy.hpp"
@@ -23605,7 +23606,12 @@ int main(int argc, char** argv) {
             return codec.ready() ? codec.shadow_codec() : strata::spec::ShadowCodec{};
         };
         const strata::spec::ShadowCodec shadow_codec = (o.suffix_draft > 0 || o.lookup_chain > 0) ? get_shadow_codec(o.pack) : strata::spec::ShadowCodec{};
-        strata::spec::SuffixDrafter sfx(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
+        // STRATA_SUFFIX_KEEP=N (opt-in, default 0): the serial loop's index keeps the text of the last N conversations from request to request
+        // (spec/suffix_keep.hpp); it may then hold another max_context tokens
+        const int sfx_keep_n = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_SUFFIX_KEEP"); return v != nullptr ? std::atoi(v) : 0; }();
+        strata::spec::SuffixKeep sfx_keep(sfx_keep_n, (size_t) o.max_context);
+        const size_t sfx_capacity = (size_t) o.max_context * (sfx_keep.on() ? 2 : 1) + 4096;
+        strata::spec::SuffixDrafter sfx(std::max(1, o.suffix_draft), 64, sfx_capacity);
         sfx.configure_from_env();   // STRATA_SUFFIX_CONS / STRATA_SUFFIX_DIGIT0 (Q4-C1): unset = the plain suffix drafter
         if (shadow_codec.encode != nullptr) sfx.set_shadow_codec(shadow_codec);
         if (sfx.draft_copy_enabled())
@@ -27116,7 +27122,7 @@ int main(int argc, char** argv) {
         if (plk) {
             slot_sfx.reserve(bs.size());
             for (size_t b = 0; b < bs.size(); ++b) {
-                slot_sfx.emplace_back(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
+                slot_sfx.emplace_back(std::max(1, o.suffix_draft), 64, sfx_capacity);   // an admission can exchange it with the serial loop's
                 slot_sfx.back().configure_from_env();
                 if (shadow_codec.encode != nullptr) slot_sfx.back().set_shadow_codec(shadow_codec);
             }
@@ -34134,7 +34140,12 @@ int main(int argc, char** argv) {
                 }
             }
 #endif
-            if (sfx_on) {
+            size_t sfx_kept = 0;   // STRATA_SUFFIX_KEEP: the conversation's earlier tokens in the index
+            // (the SAM index has its own copy on the GPU; the schema and series proposers read the whole history as this request's)
+            if (sfx_on && sfx_keep.on() && !sfx.sam_mode() && !sfx.draft_copy_enabled() && !sfx.series_counter_enabled()) {
+                policy.reset_lookup_ema();
+                sfx_kept = sfx_keep.begin(sfx, ids, o.turn_token);
+            } else if (sfx_on) {
                 sfx.reset();
                 policy.reset_lookup_ema();
                 if (sfx.sam_mode() && !ids.empty()) {
@@ -37744,6 +37755,9 @@ int main(int argc, char** argv) {
                                  (d1.entries - ds0.entries) / (w * L), (d1.hits - ds0.hits) / (w * L), (d1.pcie - ds0.pcie) / (w * L),
                                  dt_adapt_wait / w, dt_adapt_join / w, (double) ((ajob ? a_swapped : adapt_nswaps) - dt_sw0) / w);
                 }
+                if (sfx_keep.on())
+                    std::fprintf(stderr, "strata decode lookup index: %zu tokens kept from earlier requests of this conversation, %zu in all\n",
+                                 sfx_kept, sfx.size());
                 if (!pl_ran && (mls_min > 0 || mls_full > 0))
                     std::fprintf(stderr, "strata decode MTP lookup skip: of %lld windows %lld cut the chain after its first draft, %lld drafted nothing\n",
                                  (long long) dec_windows, (long long) mls_cut, (long long) mls_none);

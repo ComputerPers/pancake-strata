@@ -2154,6 +2154,14 @@ void SuffixDrafter::reset() {
     touched6_.clear();
     dense6_ = false;
     if (sam_) sam_->reset();
+    forget_match();
+    if (shadow_) shadow_->reset_session();
+    if (raw_guard_state_) raw_guard_state_->reset(0);
+    if (long8_state_) long8_state_->reset(0);
+    if (series_counter_engine_) series_counter_engine_->reset_session();
+}
+
+void SuffixDrafter::forget_match() {
     last_match_ = 0;
     last_source_ = 0;
     last_hit_end_ = 0;
@@ -2162,10 +2170,6 @@ void SuffixDrafter::reset() {
     confirmed_cur_ = 0;
     has_cursor_ = false;
     cursor_confirmed_ = false;
-    if (shadow_) shadow_->reset_session();
-    if (raw_guard_state_) raw_guard_state_->reset(0);
-    if (long8_state_) long8_state_->reset(0);
-    if (series_counter_engine_) series_counter_engine_->reset_session();
 }
 
 uint64_t SuffixDrafter::key3_at(size_t end) const {

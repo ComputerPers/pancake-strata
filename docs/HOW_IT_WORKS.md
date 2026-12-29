@@ -70,7 +70,9 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - Kernels of the window's own size for verify windows of 5, 6 and 16 tokens: the idea is from
   [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/834) (MIT), no code taken; the 7- and 8-row DeltaNet
   instances are AlligatorDan's. No MTP draft before a prompt-lookup window:
-  [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/856) (MIT), no code taken.
+  [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/856) (MIT), no code taken. A lookup index kept across requests:
+  [QEngine](https://github.com/bpx03/QEngine) (MIT) and [Kinetic](https://github.com/Veloresearch/kinetic) (Apache-2.0),
+  no code taken.
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
 
 ## License
