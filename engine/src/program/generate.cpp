@@ -36183,7 +36183,18 @@ int main(int argc, char** argv) {
                 if (ss.ple.ready() && ss.ple.table != nullptr) {   // the PLE rows of the next window's tokens, read ahead (as the MTP's draft does)
                     int n_pf = 0;
                     const int cap = std::min<int>(S_mtp, (int) drafts.size() + 1);
-                    for (int t = 1; t < cap && (req_spec_min_p <= 0.0 || dprob[(size_t) t - 1] >= (float) req_spec_min_p); ++t) ++n_pf;
+                    // STRATA_PLE_WINDOW_ONLY=1 (opt-in): only the drafts the next round's window rule keeps, --draft-conf included (as the CLI loop
+                    // does).  Without it the rows of the cut drafts are read too, and the window's gather waits for them.  A window that ends
+                    // up wider reads its other rows itself (Verifier::run).
+                    static const bool window_only = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_PLE_WINDOW_ONLY"); return v != nullptr && std::atoi(v) != 0; }();
+                    if (window_only && o.draft_conf > 0.0) {
+                        strata::spec::WindowRuleIn wr;
+                        wr.use_mtp = use_mtp; wr.draft_on = true; wr.df2_active = true;
+                        wr.cap = cap; wr.start = cap; wr.spec_min_p = req_spec_min_p; wr.draft_conf = o.draft_conf; wr.dprob = dprob.data();
+                        n_pf = strata::spec::choose_window(wr) - 1;
+                    } else {
+                        for (int t = 1; t < cap && (req_spec_min_p <= 0.0 || dprob[(size_t) t - 1] >= (float) req_spec_min_p); ++t) ++n_pf;
+                    }
                     int32_t prev[2] = {ss.ple_prev[0], ss.ple_prev[1]};
                     auto pf = [&](int32_t tok) {
                         uint32_t rows16[strata::kernels::PLE_N_HEADS];
