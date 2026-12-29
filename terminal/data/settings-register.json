@@ -914,6 +914,66 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_ADAPT_COST_GUARD",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/program/adapt_cost_guard.hpp",
+     "line": 65,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:277"
+   ],
+   "status": "opt-in",
+   "owner": "program",
+   "note": "1 = with the experts resident in RAM, 2 = always: the adaptive tier's swaps are cut, then its rounds made rarer, until it takes no more than STRATA_ADAPT_COST_SHARE of the decode time. RX 7900 XT, v0.2.24 line, Flash-Next IQ3_S without the page-locked arena: decode +33 / +70 / +34 % (short / edit / 32K, one start an arm, control drift 8 to 22 %); no effect with the arena. Not measured on this base.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ADAPT_COST_SHARE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/program/adapt_cost_guard.hpp",
+     "line": 66,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": "5",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:277"
+   ],
+   "status": "opt-in",
+   "owner": "program",
+   "note": "With STRATA_ADAPT_COST_GUARD: the share in percent of the decode time that the adaptive tier may take, above 0 up to 50.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_ADAPT_EVICT_SYNC",
    "backends": [
     "cuda-hip"
