@@ -138,7 +138,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 
 ## Group C: the larger conflicting ones (176)
 
-102 resolved (6 where only the generated settings page, register or line endings conflicted, 96 by hand), 17 skipped, 57 not attempted.
+103 resolved (6 where only the generated settings page, register or line endings conflicted, 97 by hand), 18 skipped, 55 not attempted.
 
 | PR | Title (author) | State | Branch |
 |---|---|---|---|
@@ -151,6 +151,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 10759 | [Engine] ncx: borrow prefill trunk/WY scratch from expert pool and prequantize grouped INT8 activations (pro100andrey) | resolved, not compiled | `community/pr-10759` |
 | 10793 | [Engine] metal: add opt-in NVFP4-G16 KV cache (-45.5% KV RAM), compact draft token_embd subset (-785 MB), and lossless F32->BF16 router narrowing (Silhouette-my) | resolved, not compiled | `community/pr-10793` |
 | 10815 | [GUI] Add Italian language support (paki81) | resolved, not compiled | `community/pr-10815` |
+| 10825 | [Engine] Add CPU checks for CUDA launch plans, portability and VRAM budgets (zacharyblasczyk) | resolved, not compiled | `community/pr-10825` |
 | 10838 | [GUI] Add Swedish localization (yeager) | resolved, not compiled | `community/pr-10838` |
 | 10840 | [Engine] Restrict Blackwell grouped kernels to the probed GPU (yarik1390) | resolved, not compiled | `community/pr-10840` |
 | 10860 | [Engine] add an opt-in CUDA and HIP hybrid build (sakuumomo) | resolved, not compiled | `community/pr-10860` |
@@ -245,6 +246,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 12184 | [Engine] Allow a wider CUDA Q6_K grid for single-token head refinement (zacharyblasczyk) | resolved, not compiled | `community/pr-12184` |
 | 12229 | [Other] app host: publish reasoning metadata in /v1/models for native models (nikola-andrijevic) | resolved, not compiled | `community/pr-12229` |
 | 10777 | [Engine] HIP/QSA: opt-in packed-FP16 Q4_0 decode & single-pass prompt attention (STRATA_ATTN_PRE75_F16=1, -952ms 16K) (Alon-W) | skipped: upstream restructured the prompt attention dispatch; porting the new path into it needs the author | - |
+| 10811 | [Engine] Separate backend providers, execution planning and model descriptors from #10530 (zacharyblasczyk) | skipped: superseded: upstream has its own newer version of the same provider and descriptor files (same author) | - |
 | 10872 | [Engine] ncx: opt-in kernel copy of missed experts during decode (NCX_KCOPY=1) (Lokza) | skipped: already upstream (NCX_KCOPY is in main) | - |
 | 11028 | [Engine] strata-glimmer: long prompt reads give way, and a client that leaves no longer ends other answers (router0mail) | skipped: upstream restructured the chunked prompt loop the new code sits in; needs the author | - |
 | 11161 | [Engine] nemochonk: cross-chunk INT8 super-prefill experts and LUT-free S3_K decode (warc0s) | skipped: upstream changed the accumulator it writes into from float to double; the new kernel would need porting | - |
@@ -262,7 +264,7 @@ already upstream: 14, resolved: 60, skipped: 17.
 | 12068 | q4lite: park conversations in host RAM (cjdell) | skipped: upstream deleted the q4lite files it changes | - |
 | 12094 | [Engine] glimmer: pin HostFfnPool workers to distinct physical cores on Linux SMT CPUs (Deniz1923) | skipped: superseded: upstream already pins pool workers to distinct physical cores (#11340) | - |
 
-Not attempted (conflicting hunks outside generated files / conflicting files), smallest first:
+Not attempted: large or intertwined conflicts where a faithful merge needs the author (hunks outside generated files / conflicting files), smallest first:
 
 | PR | Hunks | Files | Title (author) |
 |---|---|---|---|
@@ -277,7 +279,6 @@ Not attempted (conflicting hunks outside generated files / conflicting files), s
 | 10870 | 5 | 4 | [Engine] stream session files through bounded staging — abort-to-watermark restore, the fleet's v3 append log included (sakuumomo) |
 | 11280 | 5 | 4 | [GUI] Add AMD X3D CCD topology detection and multi-tier RDNA 4 VRAM tuning (Mosky87) |
 | 11958 | 5 | 5 | Fix DeepSeek-V4.1-Flash wrap-up prefix cache misses and long low-effort thinking (senchacha) |
-| 10825 | 6 | 1 | [Engine] Add CPU checks for CUDA launch plans, portability and VRAM budgets (zacharyblasczyk) |
 | 11388 | 6 | 1 | [Engine] nemochonk metal: load MXFP4 and multi-part GGUFs (UD-Q8_K_XL), stream experts that do not fit in memory (hotocoo) |
 | 11535 | 6 | 1 | [Engine] nemochonk metal: --kv q8_0, the K/V cache in 8 bits (opt-in) (hotocoo) |
 | 10796 | 6 | 2 | [Engine] metal: closed-loop macOS memory-pressure expert arena balancer with hot-expert migration and physical MAP_FIXED decommit (STRATA_METAL_ARENA_BALANCE=1) (Silhouette-my) |
@@ -314,7 +315,6 @@ Not attempted (conflicting hunks outside generated files / conflicting files), s
 | 8124 | 24 | 6 | [Engine] Overlapped Speculative Pipeline (OSP) — --pipeline-windows 2: 2-parity hand-off, async Stage-1, and non-P2P Stage-0 MTP (tuandat3019) |
 | 8894 | 29 | 12 | [Engine] HIP: opt-in RDNA Wave32 verify-window GDN, router, QSA, and fused kernels (tuandat3019) |
 | 8854 | 35 | 5 | [Engine] HIP: opt-in DFlash2 fast kernels (FP16 KV, SoA Q4 repack, fused head top-k, full LSE) (tuandat3019) |
-| 10811 | 39 | 15 | [Engine] Separate backend providers, execution planning and model descriptors from #10530 (zacharyblasczyk) |
 | 11011 | 56 | 8 | [Engine] Preserve Muse-Glimmer multimodal prefix cache across unchanged image history (nmmiklos) |
 | 11985 | 63 | 9 | [Engine] Batch Hy4.1 experts across CPU and SYCL BMG (IQ2_CH on B70: 55–90% higher prefill, 65–70% higher greedy decode) (xiangyuT) |
 | 12020 | 65 | 24 | [Engine] NemoChonk 8-slot long-context scheduler and solo GEN crash fix (saatvik-viniak) |
