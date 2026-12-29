@@ -14,5 +14,10 @@
  "vp14": "Ocupa cerca de",
  "vp15": "Nada. Cabe na memória.",
  "vp16": "Lendo do SSD agora: {0}",
- "vp17": "Esta versão ocuparia cerca de {0} de memória gráfica e {1} de RAM."
+ "vp17": "Esta versão ocuparia cerca de {0} de memória gráfica e {1} de RAM.",
+ "vp18": "Recomendado · 99,9% da qualidade base",
+ "vp19": "Quase sem perdas · 99,8% da qualidade base",
+ "vp20": "Equilibrado · 98,7% de qualidade (~95% em 32 GB de VRAM)",
+ "vp21": "Compacto · cabe em 32 GB de VRAM",
+ "vp22": "Recomendado · 26,2 GiB, cabe com folga em 32 GB de VRAM"
 }

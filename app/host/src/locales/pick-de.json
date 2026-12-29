@@ -14,5 +14,10 @@
  "vp14": "Es belegt etwa",
  "vp15": "Nichts. Es passt in den Speicher.",
  "vp16": "Gerade vom SSD gelesen: {0}",
- "vp17": "Diese Version würde etwa {0} Grafikspeicher und {1} RAM belegen."
+ "vp17": "Diese Version würde etwa {0} Grafikspeicher und {1} RAM belegen.",
+ "vp18": "Empfohlen · 99,9 % der Basisqualität",
+ "vp19": "Nahezu verlustfrei · 99,8 % der Basisqualität",
+ "vp20": "Ausgewogen · 98,7 % Qualität (~95 % in 32 GB VRAM)",
+ "vp21": "Kompakt · passt in 32 GB VRAM",
+ "vp22": "Empfohlen · 26,2 GiB, passt problemlos in 32 GB VRAM"
 }
