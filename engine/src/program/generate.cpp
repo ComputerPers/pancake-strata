@@ -36975,9 +36975,11 @@ int main(int argc, char** argv) {
                 if (gated_proposal) ver.set_spec_proposal(proposal.n_q ? proposal.mu.data() : nullptr, proposal.n_q);
                 else if (strata::spec::mtp_q_applies(use_mtp, req_df2, use_mtp && active_mtp().prob(), from_sfx, first_window, T_mtp)) ver.set_spec_q(active_mtp().spec_q(), T_mtp - 1);   // only candidates the MTP drew
                 const auto decode_pool_fn = use_mtp && active_mtp().prob() ? invariant_win_pool_fn : win_pool_fn;
+#if !defined(STRATA_USE_SYCL)   // (the SYCL port has its own verify.hpp and pool: no cap there)
                 // STRATA_VERIFY_ECAP (opt-in, changes the output): rows 1..T-1 are drafts unless this is a merged first window (its
                 // rows are prompt tokens).
                 if (ver.ecap() >= 0) ver.set_ecap_window(!merged && !srv_round_tree && T >= 2);
+#endif
                 exit_if_gpu_fatal("");   // (the test hook counts windows here)
                 if (any_shared_kv() && shared_kv_min_free_pages() < (int64_t) T)
                     (void) evict_idle_shared_kv((int64_t) T, -1, admit_slot, /*ignore_in_main=*/false, /*allow_evict_main=*/false);
@@ -38454,9 +38456,11 @@ int main(int argc, char** argv) {
                              100.0 * (double) req_hits / (double) req_look,
                              (long long) req_hits, (long long) req_look, off);
             }
+#if !defined(STRATA_USE_SYCL)   // (the SYCL port has its own verify.hpp and pool: no cap there)
             if (drive.d.ecap_experts > 0)   // pancake STRATA_VERIFY_ECAP, cumulative
                 std::fprintf(stderr, "strata serve: STRATA_VERIFY_ECAP: %lld draft-only CPU experts skipped (%lld entries) "
                                      "since the start\n", (long long) drive.d.ecap_experts, (long long) drive.d.ecap_entries);
+#endif
             if (drive.d.tail_experts > 0)   // STRATA_ROUTE_TAIL_SKIP, cumulative
                 std::fprintf(stderr, "strata serve: route tail skip: %lld missed experts skipped (%lld entries) since the "
                                      "start\n", (long long) drive.d.tail_experts, (long long) drive.d.tail_skipped);
@@ -40877,7 +40881,9 @@ int main(int argc, char** argv) {
                     DraftControl::source(from_sfx,sfx_cached_src,!first_window && use_mtp,!first_window && spec_uses_df2),window.data(),T,0,chain_n);
                 if(!cli_ticket.id){std::fprintf(stderr,"invalid standalone draft reservation\n");return 1;}
             }
+#if !defined(STRATA_USE_SYCL)   // (the SYCL port has its own verify.hpp and pool: no cap there)
             if (ver.ecap() >= 0) ver.set_ecap_window(!round_is_tree && !first_window && T >= 2);   // STRATA_VERIFY_ECAP (opt-in; no grammar here)
+#endif
             const bool run_ok = round_is_tree
                 ? ver.run_tree(T, cur_tree, p, decode_pool_fn, &drive, outv.data(), err)
                 : ver.run(T, window.data(), p, decode_pool_fn, &drive, outv.data(), err);
