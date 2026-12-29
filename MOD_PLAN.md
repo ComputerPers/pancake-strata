@@ -24,6 +24,12 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
 ## STATE 2026-12-29 (supersedes the 2026-12-27 block where they differ)
 
+**2026-12-29 late (queue: Q4_K cause, 0.2.45 port, test install, Qwen4 checkpoints, Dependabot). One RX 7900 XT, 5950X, Qwen4-35B-A3B UD-IQ4_XS.**
+- **Q4_K cause:** the FP16 kernel is not wrong. Kernel test, pair IQ4_XS / Q4_K against FP64: relative RMS 6.2e-4; the int8 path 1.5e-2. The earlier "failed quality check" measured the distance from the int8 default, which the switch leaves for gate/up and down. Re-run (52 positions): off vs on KL 0.22 mean, 0.012 median, top-1 85%; int8 staged path vs off KL 0.001. No end-to-end reference independent of both: the server does not start with token-by-token prompt or CPU experts. Stays opt-in. Branch `q4k-cause` (test pair + wording).
+- **0.2.45 port:** fork PR #34 (not merged). HIP q4_lite build passes. Python tool tests: the remaining failures are upstream's own. CPU preset `amd_community_test`(x2) and `gfx12_extra_test` fail the same way on unmodified upstream 0.2.45. All 90 CodeQL annotations are in upstream code. Upstream removed the standalone q4lite server; the served engine is the main one.
+- **Qwen4 conversation checkpoints (proposal #4): already in the served engine.** 2 runs, identical. 46K-token next turn: 40190 reused, read 1.8 s instead of 11.9 s; edited last message the same; branch at ~70%: 24111 reused, 3.4 s instead of 9.3 s; branch at ~30%: 0 reused with the defaults, 8037 reused with `--prompt-cache-every 4096` (3.7 s instead of 5.5 s; `--prompt-cache-spread` adds nothing). Resumed vs cold: the 32-token continuation was identical in every case; the last-position logits are not bit-equal (KL 0.015-0.31, and 0.015 already with nothing reused). Nothing to code; `--prompt-cache-every` is a setting.
+- **Dependabot:** vite alerts are covered by fork PR #31 (its host job fails on three tests unrelated to vite). Rust (zip, cookie, glib) needs crate downloads; transformers and pillow are upstream pins, two alerts have no patched version.
+
 - Fork main is on upstream v0.2.44 (PR #30, merge 42f69fb9b). Qwen4 speed equals the previous install (2 runs each).
 - Quality (next-token logits): Q36 flash attention KL 0.0030, top-1 98.4% (20 requests); Inkling GFX11_FAST KL 0.0024-0.0026, top-1 98.2%; GQA_SHARED KL 0-0.0003, top-1 99.5-100%. Added to the three upstream PRs.
 - `STRATA_NH_Q4K` REJECTED for now: KL 0.158, top-1 83.3% against an identical off arm (96 positions). Local commit only; find the cause before any retry.
