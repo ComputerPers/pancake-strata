@@ -429,6 +429,11 @@ bool NativeDense::keep_unquantized_ple_key(const std::string& pack_dir, std::set
 static void* g_hc_scratch[64][2][2] = {};     // [device][class][slot]
 static cudaEvent_t g_hc_ev[64][2] = {};        // [device][slot]: the prompt path's last reader of the slot
 static bool g_hc_ev_set[64][2] = {};
+// STRATA_ROW_PAD: the scratches of `rows_view` [device][class][0 = down, 1 = router], and the prompt path's last reader
+static void* g_rows_scratch[64][2][2] = {};
+static uint64_t g_rows_elems[64][2] = {};
+static cudaEvent_t g_rows_ev[64][2] = {};
+static bool g_rows_ev_set[64][2] = {};
 
 NativeDense::~NativeDense() {
     release();
@@ -437,6 +442,10 @@ NativeDense::~NativeDense() {
 void NativeDense::release() {
     // what the destructor always did first: no HC scratch pointer and no packed-Q8 registry key may outlive the memory
     for (auto& dev : g_hc_scratch)
+        for (auto& cl : dev)
+            for (void*& b : cl)
+                if (b != nullptr && std::find(weights_.begin(), weights_.end(), b) != weights_.end()) b = nullptr;
+    for (auto& dev : g_rows_scratch)
         for (auto& cl : dev)
             for (void*& b : cl)
                 if (b != nullptr && std::find(weights_.begin(), weights_.end(), b) != weights_.end()) b = nullptr;
@@ -1188,6 +1197,7 @@ bool NativeDense::add_hc_skip(const std::string& pack_dir, std::set<std::string>
 
 const uint16_t* NativeDense::hc_bf16_view(const WeightRef& w, void* stream, int slot, int cls) {
     if (w.data != nullptr) return (const uint16_t*) w.data;
+    if (w.strided != nullptr) return rows_view(w, stream, false, cls);   // STRATA_ROW_PAD
     if (w.hc_q8 == nullptr) return nullptr;
     // the device's scratch (allocated at load, one pair per device): the prompt path and the single-token read run one
     // after the other on a device, and each use is stream-ordered after the previous GEMM that read the slot
@@ -1207,4 +1217,66 @@ void NativeDense::hc_bf16_release(void* stream, int slot, int cls) {
     cudaEventRecord(g_hc_ev[dev][slot], (cudaStream_t) stream);
     g_hc_ev_set[dev][slot] = true;
 }
+
+const uint16_t* NativeDense::router_view(const WeightRef& w, void* stream, int cls) {
+    return w.strided != nullptr ? rows_view(w, stream, true, cls) : (const uint16_t*) w.data;
+}
+
+#if defined(STRATA_USE_HIP)
+bool NativeDense::prepare_rows_view(const WeightTable& table, uint64_t& bytes, std::string& err) {
+    bytes = 0;
+    uint64_t elems[2] = {0, 0};
+    for (const auto& [name, w] : table.table_)
+        if (w.strided != nullptr) {
+            uint64_t& e = elems[name.ends_with("ffn_gate_inp.weight") ? 1 : 0];
+            e = (std::max)(e, (uint64_t) w.elements);
+        }
+    if (elems[0] == 0 && elems[1] == 0) return true;
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { err = "STRATA_ROW_PAD: no current device"; return false; }
+    for (int k = 0; k < 2; ++k) {
+        if (elems[k] == 0) continue;
+        for (int c = 0; c < 2; ++c) {
+            void* b = nullptr;
+            if (cudaMalloc(&b, (size_t) elems[k] * 2) != cudaSuccess) {
+                (void) cudaGetLastError();
+                err = "STRATA_ROW_PAD: no memory for the contiguous copies";
+                return false;
+            }
+            weights_.push_back(b);
+            g_rows_scratch[dev][c][k] = b;
+            bytes += elems[k] * 2;
+        }
+        g_rows_elems[dev][k] = elems[k];
+        if (g_rows_ev[dev][k] == nullptr && cudaEventCreateWithFlags(&g_rows_ev[dev][k], cudaEventDisableTiming) != cudaSuccess) {
+            err = "STRATA_ROW_PAD: event";
+            return false;
+        }
+    }
+    return true;
+}
+
+const uint16_t* NativeDense::rows_view(const WeightRef& w, void* stream, bool router, int cls) {
+    int dev = 0;
+    const int k = router ? 1 : 0;
+    if (w.strided == nullptr || cls < 0 || cls > 1 || cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return nullptr;
+    void* buf = g_rows_scratch[dev][cls][k];
+    if (buf == nullptr || (uint64_t) w.elements > g_rows_elems[dev][k]) return nullptr;
+    if (cls == 0 && g_rows_ev_set[dev][k]) cudaStreamWaitEvent((cudaStream_t) stream, g_rows_ev[dev][k], 0);   // as hc_bf16_view
+    strata::kernels::bf16_unpad_rows((const uint16_t*) w.strided, w.ld, (uint16_t*) buf, w.ne0, w.ne1, stream);
+    return (const uint16_t*) buf;
+}
+
+void NativeDense::rows_release(void* stream, bool router) {
+    int dev = 0;
+    const int k = router ? 1 : 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64 || g_rows_ev[dev][k] == nullptr) return;
+    cudaEventRecord(g_rows_ev[dev][k], (cudaStream_t) stream);
+    g_rows_ev_set[dev][k] = true;
+}
+#else   // the loader pads on HIP only (generate.cpp)
+bool NativeDense::prepare_rows_view(const WeightTable&, uint64_t& bytes, std::string&) { bytes = 0; return true; }
+const uint16_t* NativeDense::rows_view(const WeightRef&, void*, bool, int) { return nullptr; }
+void NativeDense::rows_release(void*, bool) {}
+#endif
 } // namespace strata::core

@@ -79,6 +79,16 @@ constexpr int kFusedGrWideT = kWindowMaxT;
 /// Returns true when it also wrote the q8_1 images (every token's q8_mixed set and this read supports it).
 bool fused_gr_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, void* stream,
                          unsigned long long* stamp_buf = nullptr, int stamp_i0 = 0);
+/// STRATA_ROW_PAD (core/row_stride.hpp), HIP only: fused_gr_read_multi for BF16 weights whose down rows start `ld_down`
+/// elements apart (ld_down > hc * n_embd; the up and inject rows stay contiguous).  Only the rdna read has a strided down
+/// kernel, so fused_gr_ld_supported() must be true (after fused_gr_check); every output is bitwise the contiguous read's.
+/// The spacing is an argument and not a field of FusedGrArgs, so that no other read can be handed padded rows by mistake.
+bool fused_gr_ld_supported();
+bool fused_gr_read_multi_ld(const FusedGrArgs* a, int n_tok, int64_t ld_down, float* xn_scratch, void* stream,
+                            unsigned long long* stamp_buf = nullptr, int stamp_i0 = 0);
+/// dst[r][0, n_in) = src[r * ld + 0, n_in) for n_out rows: the contiguous copy of a padded BF16 matrix (a kernel, so it can
+/// be captured into a graph).
+void bf16_unpad_rows(const uint16_t* src, int64_t ld, uint16_t* dst, int64_t n_in, int64_t n_out, void* stream);
 /// True when the single-pass wide BF16 TC hyper-connection read (T = 9..24, or up to 32 with NG4/SM120) is active in this build and runtime.
 bool fused_gr_bf16tc_wide_active() noexcept;
 /// True when the opt-in 170-SM BF16 TC hyper-connection path (STRATA_HC_BF16TC_SM120=1/2) is active.

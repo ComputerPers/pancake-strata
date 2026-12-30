@@ -4440,6 +4440,13 @@ __global__ void gather_rows16_kernel(const uint16_t* __restrict__ x, const int32
     const int64_t r = i / per, j = i % per;
     reinterpret_cast<uint4*>(dst)[r * per + j] = reinterpret_cast<const uint4*>(x)[(int64_t) src[r] * per + j];
 }
+__global__ void pad_rows16_kernel(const uint16_t* __restrict__ x, uint16_t* __restrict__ dst, int64_t n, int64_t width, int64_t ld) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;   // one uint4 (8 halves)
+    const int64_t per = width / 8;
+    if (i >= n * per) return;
+    const int64_t r = i / per, j = i - r * per;
+    reinterpret_cast<uint4*>(dst + r * ld)[j] = reinterpret_cast<const uint4*>(x + r * width)[j];
+}
 __global__ void moe_combine_kernel(const float* __restrict__ Dm, const int32_t* __restrict__ slot,
                                    const float* __restrict__ w, const float* __restrict__ shared,
                                    const float* __restrict__ sg, float* __restrict__ bo, int64_t T,
@@ -7874,6 +7881,11 @@ void gather_rows16(const uint16_t* x16, const int32_t* src, uint16_t* dst16, int
     if (n <= 0) return;
     gather_rows16_kernel<<<blocks_for(n * (width / 8)), 256, 0, (cudaStream_t) stream>>>(x16, src, dst16, n, width);
     check("gather_rows16");
+}
+void pad_rows16(const uint16_t* x16, uint16_t* dst16, int64_t n, int64_t width, int64_t ld, void* stream) {
+    if (n <= 0) return;
+    pad_rows16_kernel<<<blocks_for(n * (width / 8)), 256, 0, (cudaStream_t) stream>>>(x16, dst16, n, width, ld);
+    check("pad_rows16");
 }
 namespace {
 __global__ void moe_combine_peer_kernel(const float* __restrict__ Dm, const int32_t* __restrict__ slot,

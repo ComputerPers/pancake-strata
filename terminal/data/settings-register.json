@@ -97723,6 +97723,47 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_ROW_PAD",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 7931,
+     "backend": "cuda-hip",
+     "fn": "value"
+    },
+    {
+     "file": "engine/src/prefill/prefill.cpp",
+     "line": 2138,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "text",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:339",
+    "docs/AMD_HIP.md:392",
+    "docs/AMD_HIP.md:395",
+    "docs/AMD_HIP.md:399",
+    "docs/AMD_HIP.md:417",
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "gfx11 (RDNA3): 1 = 128 bytes after each row of the BF16 hyper-connection down and router weights and of the prompt experts' FP16 inputs, where the rows are a multiple of 2 KiB apart; a list of hc, router, prompt picks parts (row_stride.hpp). The same bits. Not timed on our cards yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_ROW_PF",
    "backends": [
     "cpu"

@@ -746,6 +746,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(hip_gdn_rec_head PRIVATE strata_prefill strata_hip_runtime)
     add_test(NAME hip_gdn_rec_head COMMAND hip_gdn_rec_head)
     list(APPEND _strata_hip_tests hip_gdn_rec_head)
+    # STRATA_ROW_PAD: every reader of a matrix with a gap after each row against the contiguous read, bit for bit; --bench times the
+    # spacings (tests/hip/row_stride.cpp).  GPU, synthetic, no model; exit 77 off gfx11
+    add_executable(hip_row_stride tests/hip/row_stride.cpp)
+    target_link_libraries(hip_row_stride PRIVATE strata_engine strata_prefill ${_strata_pf_tests_lib} strata_hip_runtime)
+    add_test(NAME hip_row_stride COMMAND hip_row_stride)
+    set_tests_properties(hip_row_stride PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+    list(APPEND _strata_hip_tests hip_row_stride)
     # PR #5096: flag B stays behind queued copies (the same test as the CUDA build's flag_order_test; the HIP compat header maps the runtime calls)
     set_source_files_properties(tests/core/flag_order_test.cu PROPERTIES LANGUAGE HIP)
     add_executable(hip_flag_order_test tests/core/flag_order_test.cu)

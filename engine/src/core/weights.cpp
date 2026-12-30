@@ -1,5 +1,6 @@
 // src/core/weights.cpp - the dense-weight loader.  See the header for the engine-vs-pack distinction.
 #include "strata/core/weights.hpp"
+#include "strata/core/row_stride.hpp"
 #include "strata/artifact/pack_file.hpp"
 #include <vector>
 #include <cmath>
@@ -45,7 +46,15 @@ struct IndexRow {
     int scales_fp16 = 0;
     int act_kind = 0;
     bool raw16 = false;   ///< plan v0.3 P6: already 16-bit in the file (kinds 4/5)
+    uint64_t row_pad = 0; ///< STRATA_ROW_PAD: bytes after each of the ne1 rows (dst_bytes does not count them)
 };
+
+/// STRATA_ROW_PAD: the bytes to add after each row of an index row, 0 for one that is not a named BF16 matrix with the
+/// spacing.  `kind` is the index's own (4 = BF16 kept at 16 bits).  pool_bytes and load both ask here.
+uint64_t index_row_pad(const std::set<std::string>* pad, const char* name, int kind, int64_t ne0, int64_t ne1) {
+    if (pad == nullptr || (kind != (int) WeightKind::Bf16InF32 && kind != 4) || ne1 < 2 || pad->count(name) == 0) return 0;
+    return (uint64_t) row_pad_elems(ne0, 2) * 2;
+}
 
 /// How a segment's bytes must be transformed on the way from the pack to the arena.
 enum class Conv : int {
@@ -90,6 +99,12 @@ bool read_at(strata::PackFile& f, uint64_t off, void* dst, size_t n, std::string
 
 bool WeightTable::pool_bytes(const std::string& pack_dir, uint64_t& out, std::string& err,
                              const std::set<std::string>* skip) {
+    return pool_bytes(pack_dir, out, err, skip, nullptr);
+}
+
+bool WeightTable::pool_bytes(const std::string& pack_dir, uint64_t& out, std::string& err,
+                             const std::set<std::string>* skip, const std::set<std::string>* pad) {
+    if (pad != nullptr && pad->empty()) pad = nullptr;
     const std::string path = pack_dir + "/index.txt";
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) { err = "cannot open " + path; return false; }
@@ -104,19 +119,22 @@ bool WeightTable::pool_bytes(const std::string& pack_dir, uint64_t& out, std::st
             if (std::sscanf(line, "# align %d pool %llu tensors %d", &a, &p, &tensors) == 3) { pool = p; align = a; }
             continue;
         }
-        if (skip == nullptr) continue;
+        if (skip == nullptr && pad == nullptr) continue;
         char name[256] = {0};
         unsigned long long dst_bytes = 0, dummy = 0;
+        long long ne0 = 0, ne1 = 0;
         int i1 = 0, i2 = 0;
-        if (std::sscanf(line, "%255s %d %d %llu %llu %llu %llu", name, &i1, &i2, &dummy, &dummy, &dummy, &dst_bytes) != 7)
-            continue;
-        if (skip->count(name)) continue;
+        const int got = std::sscanf(line, "%255s %d %d %llu %llu %llu %llu %lld %lld", name, &i1, &i2, &dummy, &dummy, &dummy,
+                                    &dst_bytes, &ne0, &ne1);
+        if (got < 7) continue;
+        if (skip != nullptr && skip->count(name)) continue;
+        if (got == 9) dst_bytes += index_row_pad(pad, name, i2, ne0, ne1) * (unsigned long long) ne1;
         const uint64_t a = align > 0 ? (uint64_t) align : 256;
         compact += (dst_bytes + a - 1) / a * a;
     }
     std::fclose(f);
     if (pool == 0) { err = "no '# align ... pool ...' header in " + path; return false; }
-    out = skip ? compact : pool;
+    out = skip != nullptr || pad != nullptr ? compact : pool;
     return true;
 }
 
@@ -233,8 +251,27 @@ bool WeightTable::read_bf16_host(const std::string& name, std::vector<uint16_t>&
     return ok;
 }
 
+bool WeightTable::copy_rows_to_host(const WeightRef& w, uint16_t* out) {
+    if (w.kind != WeightKind::Bf16InF32 || w.ne0 <= 0 || out == nullptr) return false;
+    const size_t row = (size_t) w.ne0 * 2;
+    if (w.strided == nullptr)
+        return w.data != nullptr && cudaMemcpy(out, w.data, (size_t) w.elements * 2, cudaMemcpyDeviceToHost) == cudaSuccess;
+    // the rows with their gaps in one copy, then packed: no 2-D copy, which not every backend's runtime header has
+    const size_t stride = (size_t) w.ld * 2, rows = (size_t) (w.ne1 > 0 ? w.ne1 : 1);
+    std::vector<uint8_t> all(rows * stride);
+    if (cudaMemcpy(all.data(), w.strided, all.size(), cudaMemcpyDeviceToHost) != cudaSuccess) return false;
+    for (size_t r = 0; r < rows; ++r) std::memcpy((uint8_t*) out + r * row, all.data() + r * stride, row);
+    return true;
+}
+
 bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t arena_bytes, std::string& err,
                        const std::set<std::string>* skip) {
+    return load(pack_dir, arena_base, arena_bytes, err, skip, nullptr);
+}
+
+bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t arena_bytes, std::string& err,
+                       const std::set<std::string>* skip, const std::set<std::string>* pad) {
+    if (pad != nullptr && pad->empty()) pad = nullptr;
     const std::string path = pack_dir + "/index.txt";
     std::FILE* idx = std::fopen(path.c_str(), "rb");
     if (!idx) { err = "cannot open " + path + " (run tools/pack_index.py)"; return false; }
@@ -291,6 +328,7 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
             return false;
         }
         r.name = name;
+        if (r.ne2 <= 1) r.row_pad = index_row_pad(pad, name, kind, r.ne0, r.ne1);
         // plan v0.3 P6: a standalone native pack (tools/iq_pack.py) stores 16-bit floats as they are in the GGUF:
         // index kinds 4 (BF16) and 5 (F16) are copied and take the engine forms of kinds 1 and 3
         if (kind == 4 || kind == 5) {
@@ -306,13 +344,14 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
     // Plan v0.3 P1: a skip set compacts the arena.  Kept rows are re-placed in index order at the index's
     // alignment; skipped rows keep their metadata and get no bytes.
     std::vector<bool> skipped(rows.size(), false);
-    if (skip != nullptr) {
+    if (skip != nullptr || pad != nullptr) {
         const uint64_t a = align > 0 ? (uint64_t) align : 256;
         uint64_t at = 0;
         for (size_t i = 0; i < rows.size(); ++i) {
-            if (skip->count(rows[i].name)) { skipped[i] = true; continue; }
+            if (skip != nullptr && skip->count(rows[i].name)) { skipped[i] = true; continue; }
             rows[i].dst_off = at;
-            at += (rows[i].dst_bytes + a - 1) / a * a;
+            const uint64_t gaps = rows[i].row_pad * (uint64_t) (rows[i].row_pad != 0 ? rows[i].ne1 : 0);
+            at += (rows[i].dst_bytes + gaps + a - 1) / a * a;
         }
         pool = at;
     }
@@ -475,6 +514,16 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
             uint64_t done = 0;
             while (done < s.src_bytes) {
                 uint64_t n = std::min(CHUNK, s.src_bytes - done);
+                // STRATA_ROW_PAD: whole rows per round, so that the gaps can go in on the host.  A row is far below CHUNK.
+                const uint64_t src_row = r.row_pad != 0 ? s.src_bytes / (uint64_t) r.ne1 : 0;
+                if (src_row != 0) {
+                    if (src_row > CHUNK || src_row * (uint64_t) r.ne1 != s.src_bytes) {
+                        err = r.name + ": the rows do not divide the tensor (STRATA_ROW_PAD)";
+                        cudaFreeHost(stage_in); cudaFreeHost(stage_out);
+                        return false;
+                    }
+                    n = n / src_row * src_row;
+                }
                 // WIDENING NEVER SPLITS AN ELEMENT.  CHUNK is even, so a full chunk cannot, but the tail of a
                 // plane whose length is odd would - and half an fp16 is a plausible-looking scale.
                 if (widening && (n & 1ull)) {
@@ -542,6 +591,16 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
                     }
                 }
 
+                if (r.row_pad != 0) {
+                    // stage_out holds 2 * CHUNK; a round is at most CHUNK of values and 128 B per 2 KiB or more of them
+                    const uint64_t row = (uint64_t) r.ne0 * 2, stride = row + r.row_pad, nrows = out_bytes / row;
+                    if (host_src != stage_out) std::memcpy(stage_out, host_src, (size_t) out_bytes);
+                    spread_rows((uint8_t*) stage_out, nrows, row, stride);
+                    host_src = stage_out;
+                    out_at = out_at / row * stride;
+                    out_bytes = nrows * stride;
+                }
+
                 const double u0 = now_ms();
                 if (cudaMemcpy(dst_base + r.dst_off + out_at, host_src, out_bytes, cudaMemcpyHostToDevice) !=
                     cudaSuccess) {
@@ -575,6 +634,13 @@ bool WeightTable::load(const std::string& pack_dir, void* arena_base, uint64_t a
         wr.file_id = r.file;
         wr.scales_fp16 = r.scales_fp16 != 0;
         wr.act_kind = r.act_kind;
+        if (r.row_pad != 0) {   // STRATA_ROW_PAD: no reader can take these rows for contiguous ones
+            wr.strided = wr.data;
+            wr.ld = r.ne0 + (int64_t) (r.row_pad / 2);
+            wr.data = nullptr;
+            ++report_.row_padded;
+            report_.row_pad_bytes += r.row_pad * (uint64_t) r.ne1;
+        }
         table_[r.name] = wr;
 
         ++report_.tensors;

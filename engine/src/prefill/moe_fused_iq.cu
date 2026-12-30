@@ -2515,7 +2515,7 @@ __host__ __device__ constexpr int nh_wpe(int t, bool gu) {
 template <int WT, bool GU, bool D16 = false>
 __global__ void __launch_bounds__(NW_THREADS) __attribute__((amdgpu_waves_per_eu(nh_wpe(WT, GU))))
 native_h11p_kernel(const Batch b, const NativeGeom geo, const Tables tb, const _Float16* __restrict__ act,
-                   const int32_t* __restrict__ src, _Float16* __restrict__ out, float* __restrict__ dm) {
+                   const int32_t* __restrict__ src, _Float16* __restrict__ out, float* __restrict__ dm, const int act_ld) {
 #if STRATA_NAT_W11
     constexpr int KD = GU ? GU_ROWS_K : D_ROWS_K;
     constexpr int NS = KD / 64;
@@ -2657,7 +2657,7 @@ native_h11p_kernel(const Batch b, const NativeGeom geo, const Tables tb, const _
         uint32_t raw[raw_words(WT)] = {};
         load_unit<WT>(unit(0), sub(0), raw);
         nw_barrier();
-        const uint4* bsrc = reinterpret_cast<const uint4*>(act + (size_t) srow[ur] * KD + 32 * uj);
+        const uint4* bsrc = reinterpret_cast<const uint4*>(act + (size_t) srow[ur] * (size_t) act_ld + 32 * uj);   // act_ld: KD, or more (STRATA_ROW_PAD)
         uint4 b0 = bsrc[0], b1 = bsrc[1], b2 = bsrc[2], b3 = bsrc[3];
         uint4* bdst = reinterpret_cast<uint4*>(&bt[ur][32 * uj]);
         put(raw);
@@ -2779,7 +2779,7 @@ native_h11p_kernel(const Batch b, const NativeGeom geo, const Tables tb, const _
         }
     }
 #else
-    (void) b; (void) geo; (void) tb; (void) act; (void) src; (void) out; (void) dm;
+    (void) b; (void) geo; (void) tb; (void) act; (void) src; (void) out; (void) dm; (void) act_ld;
     __builtin_trap();
 #endif
 }
@@ -4445,6 +4445,8 @@ bool dm_f16_used() { return g_dm16_used; }
 // when the prompt path handed over the FP16 input (p1a_input), the down rows go out as FP16 (want_dm_f16) and H has room for FP16 rows;
 // every other call, and every call with the switch off, runs as before.
 #if defined(__HIPCC__)
+static thread_local const void* g_h11p_xld = nullptr;   // STRATA_ROW_PAD: g_p1a_x16's rows, g_h11p_ld halves apart (h11p_input_ld)
+static thread_local int g_h11p_ld = 0;
 static thread_local const void* g_p1a_x16 = nullptr;   // (per host thread: a stage's own device's FP16 rows, see g_dm16_want)
 static thread_local size_t g_p1a_h_bytes = 0;
 #endif
@@ -4510,8 +4512,19 @@ bool h11p_takes_pair(int gu_type, int d_type) {
     return false;
 #endif
 }
+void h11p_input_ld(const void* x16_ld, int64_t ld) {
+#if defined(__HIPCC__)
+    const bool ok = x16_ld != nullptr && ld > GU_ROWS_K && ld % 8 == 0 && ld < (1 << 24);
+    g_h11p_xld = ok ? x16_ld : nullptr;
+    g_h11p_ld = ok ? (int) ld : 0;
+#else
+    (void) x16_ld; (void) ld;
+#endif
+}
 void p1a_input(const void* x16, size_t h_bytes) {
 #if defined(__HIPCC__)
+    g_h11p_xld = nullptr;
+    g_h11p_ld = 0;
     g_p1a_x16 = (p1a_wanted() || h11p_wanted()) ? x16 : nullptr;
     g_p1a_h_bytes = g_p1a_x16 != nullptr ? h_bytes : 0;
 #else
@@ -4570,8 +4583,9 @@ __attribute__((noinline)) static void hip_launch_h12p(unsigned grid, const Batch
 }
 template<int T, bool GU, bool DM16>
 __attribute__((noinline)) static void hip_launch_h11p(unsigned grid, const Batch& b, const NativeGeom& g,
-        const Tables& tb, const _Float16* act, const int32_t* src, _Float16* out, float* dm, cudaStream_t s) {
-    native_h11p_kernel<T, GU, DM16><<<grid, NW_THREADS, 0, s>>>(b, g, tb, act, src, out, dm);
+        const Tables& tb, const _Float16* act, const int32_t* src, _Float16* out, float* dm, cudaStream_t s,
+        int act_ld = GU ? GU_ROWS_K : D_ROWS_K) {
+    native_h11p_kernel<T, GU, DM16><<<grid, NW_THREADS, 0, s>>>(b, g, tb, act, src, out, dm, act_ld);
 }
 #if defined(STRATA_HIP_GFX1150) && !defined(STRATA_FUSED_GEO_N_EMBD)
 struct Pp890Cfg { static constexpr int TPI = 2, BMr = 128, NT = pp890::THREADS; };   // iq3s_kernel: 128 weight rows x 128 routed rows, BK 64 (the best shape of the microbench: phaseA-tests/pp890/moe.md)
@@ -4838,11 +4852,13 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
             (size_t) n * kMoeFF * 2 <= g_p1a_h_bytes) {
             const int64_t gp_gu_items = (tiles / 2 + (b.e1 - b.e0)) * (GU_ROWS_N / NW_ROWS);
             const int64_t gp_d_items = (tiles / 2 + (b.e1 - b.e0)) * (D_ROWS_N / NW_ROWS);
-            const _Float16* x16 = (const _Float16*) g_p1a_x16;
+            // STRATA_ROW_PAD: the same rows further apart, when the prompt path made them (h11p_input_ld)
+            const _Float16* x16 = (const _Float16*) (g_h11p_xld != nullptr ? g_h11p_xld : g_p1a_x16);
+            const int x_ld = g_h11p_xld != nullptr ? g_h11p_ld : GU_ROWS_K;
             _Float16* h16 = (_Float16*) ha;
             const bool d16_h = req_dm16;
             dm16_used = d16_h;
-#define STRATA_NH_GU(T) hip_launch_h11p<T, true, false>((unsigned) std::min<int64_t>(gp_gu_items, (int64_t) d.sms * nh_blocks_wgp<T, true, false>()), b, g, tb, x16, src, h16, nullptr, s)
+#define STRATA_NH_GU(T) hip_launch_h11p<T, true, false>((unsigned) std::min<int64_t>(gp_gu_items, (int64_t) d.sms * nh_blocks_wgp<T, true, false>()), b, g, tb, x16, src, h16, nullptr, s, x_ld)
             switch (g.gu_type) {
                 case T_IQ1_M: STRATA_NH_GU(T_IQ1_M); break;
                 case T_IQ2_XXS: STRATA_NH_GU(T_IQ2_XXS); break;

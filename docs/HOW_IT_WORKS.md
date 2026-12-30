@@ -68,6 +68,9 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
+- `STRATA_ROW_PAD` (off by default): the row spacing that gfx11 reads slowly, and 128 bytes as the cure, are from
+  [vLLM](https://github.com/vllm-project/vllm/pull/55090) (Apache-2.0), [SGLang](https://github.com/sgl-project/sglang/pull/46327)
+  (Apache-2.0) and [llama.cpp](https://github.com/ggml-org/llama.cpp/pull/26621) (MIT). The idea only, no code.
 
 ## License
 

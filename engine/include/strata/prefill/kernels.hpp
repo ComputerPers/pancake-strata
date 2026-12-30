@@ -204,6 +204,9 @@ void copy_f32_wide(float* dst, const float* src, int64_t n, void* stream);
 void fewrows_record(void* rec, const void* blob, int ne, int o0, void* stream);
 /// Gather rows: dst16[i, :] = x16[src[i], :] (n rows of `width` BF16).
 void gather_rows16(const uint16_t* x16, const int32_t* src, uint16_t* dst16, int64_t n, int64_t width, void* stream);
+/// dst16[i * ld, +width) = x16[i * width, +width) for n rows of 16-bit values (width and ld multiples of 8, both pointers
+/// 16-byte aligned): the rows once more, further apart (STRATA_ROW_PAD).
+void pad_rows16(const uint16_t* x16, uint16_t* dst16, int64_t n, int64_t width, int64_t ld, void* stream);
 /// bo[t, :] = shared[t, :] * sigmoid(sg[t]) + sum_k w[t, k] * D[slot[t, k], :]
 void moe_combine(const float* D, const int32_t* slot, const float* w, const float* shared, const float* sg, float* bo,
                  int64_t T, void* stream, const float* row_sd = nullptr);

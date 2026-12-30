@@ -71,6 +71,17 @@ public:
     /// event wait on an outside event is illegal). The scratches are allocated by `load`, never on first use.
     static const uint16_t* hc_bf16_view(const WeightRef& w, void* stream, int slot, int cls);
     static void hc_bf16_release(void* stream, int slot, int cls);
+    /// STRATA_ROW_PAD (row_stride.hpp): the contiguous rows of a matrix the loader stored with gaps (`w.strided`), copied
+    /// into this device's scratch on `stream`.  hc_bf16_view answers with it for a padded hyper-connection matrix.
+    /// `cls` as there: 0 the prompt path (then rows_release after the last GEMM that reads it), 1 the single-token read.
+    /// `router`: the router's scratch instead of the down matrix's.  nullptr when there is none.
+    static const uint16_t* rows_view(const WeightRef& w, void* stream, bool router, int cls);
+    static void rows_release(void* stream, bool router);
+    /// The router's rows for a reader that wants them contiguous: `data`, or the view of a padded one.
+    static const uint16_t* router_view(const WeightRef& w, void* stream, int cls);
+    /// The scratches of rows_view for this device, sized by the table's padded matrices: once, after the pack is loaded and
+    /// before any graph is captured.  `bytes` = what it took.  True with 0 bytes when nothing is padded.
+    bool prepare_rows_view(const WeightTable& table, uint64_t& bytes, std::string& err);
     uint64_t weight_bytes() const { return bytes_; }
     /// What the device lost to `load`: each matrix rounded up to the granule `cudaMalloc` backs it with.
     uint64_t allocated_bytes() const { return allocated_; }
