@@ -20148,6 +20148,14 @@ int main(int argc, char** argv) {
         }
         std::vector<linear::Request> linear_slots(linear_on ? (size_t) std::max(1, o.batch) : 0);
         const bool draft_on = use_mtp || use_df2;   // some drafter proposes (--draft-fallback none: DFlash2 alone, use_mtp false)
+        // STRATA_MTP_LOOKUP_SKIP / _FULL: said at start-up, since a run where it cannot act looks like one without a long match
+        if (const int ls = strata::spec::mtp_lookup_skip_min(), lf = strata::spec::mtp_lookup_skip_full_min(); ls > 0 || lf > 0) {
+            const char* off = !use_mtp ? "no --mtp" : o.suffix_draft <= 0 ? "no prompt lookup: --suffix-draft 0" : nullptr;
+            if (off != nullptr) std::fprintf(stderr, "strata serve: STRATA_MTP_LOOKUP_SKIP=%d STRATA_MTP_LOOKUP_SKIP_FULL=%d: off (%s)\n", ls, lf, off);
+            else std::fprintf(stderr, "strata serve: STRATA_MTP_LOOKUP_SKIP=%d STRATA_MTP_LOOKUP_SKIP_FULL=%d: less MTP drafting before a lookup window of a long match%s%s%s\n",
+                              ls, lf, pipe ? "; not in pipelined windows (--pipeline-windows goes first)" : "", o.batch > 0 ? "; not in batch windows" : "",
+                              use_df2 ? "; not in requests that DFlash2 drafts" : "");
+        }
         if (pipe) mtp.set_source_R(ver.final_R_all());   // the serial decode's rows (the last stage's even verifier)
         namespace exec = strata::execution;
 #if defined(STRATA_GPU_METAL)

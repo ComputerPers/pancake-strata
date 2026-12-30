@@ -12,6 +12,23 @@ cut from upstream; `pkg/pancake-0240` holds all of them.
 | k-miss tier admission | `feat/adapt-kmiss` | `STRATA_ADAPT_KMISS=k,W` | admit after k misses in W rounds | pancake |
 | prompt tail | `feat/prompt-tail` | `STRATA_PROMPT_TAIL=1` | last prompt chunk's routing counts for the expert tier | idea: Strata-HotRod fd41f7174 (sangharshadhyeta, MIT), written fresh |
 
+## Added on the v0.2.47 base
+
+All off by default. What two of them do together is in [AMD_HIP.md](../../docs/AMD_HIP.md#several-of-these-switches-at-once); licenses
+and commits are in [HOW_IT_WORKS.md](../../docs/HOW_IT_WORKS.md).
+
+| feature | branch | switch | source |
+|---|---|---|---|
+| prompt experts on the matrix cores | `hybrid-prompt-lane-0246` | `STRATA_XTX_Q4_PF=fp16` or `int8` | 6Xkljk8Vj7Tk1k4/Strata 752237e19 |
+| prompt attention for two queries at a time | `hybrid-prompt-lane-0246` | `STRATA_PA_PAIRS=1` | 6Xkljk8Vj7Tk1k4/Strata 0ee261839 |
+| independent programs of a window side by side | `perf-gfx1100-parts-0247` | `STRATA_HIP_LEVELS=1` | 6Xkljk8Vj7Tk1k4/Strata f6e1f23dd |
+| prompt GDN recurrence and norm in one program | `perf-gfx1100-parts-0247` | `STRATA_GDN_PP=3` | 6Xkljk8Vj7Tk1k4/Strata 877522f35 |
+| prompt block selection with an error bound | `perf-gfx1100-parts-0247` | `STRATA_SELECT_PICK=1` | 6Xkljk8Vj7Tk1k4/Strata 08c5a6abc |
+| joined decode and draft launches | `perf-fusions-0245` | `STRATA_XTX_FUSE=<bits>`, `STRATA_GUMBEL_FAST=1` | routhjim/Strata, branch `xtx-qwen4` |
+| no MTP draft before a lookup window | `up/mtp-lookup-skip` | `STRATA_MTP_LOOKUP_SKIP=N`, `STRATA_MTP_LOOKUP_SKIP_FULL=N` | idea: ExLlamaV3 PR 856 |
+| predicted experts copied into shared slots | `up/foresight-ring` | `STRATA_FS_RING=N` | ideas: Apex, Speculating Experts, radiance |
+| shared expert's quantized input reused on HIP | `up/sh-q8-reuse-hip` | `STRATA_SH_Q8_REUSE=1` | Alon-W/Strata 6a705feba |
+
 ## Compare against stock
 
 Build the engine twice for the model's geometry (Qwen4-35B: `-DSTRATA_GEOMETRY=q4_lite`): once from a clean upstream

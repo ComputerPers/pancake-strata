@@ -374,8 +374,16 @@ here it is adapted to packs with K-quant or IQ4_XS tensors and to `STRATA_Q8_INP
 - `STRATA_GUMBEL_FAST=1` (with `STRATA_SPEC_GUMBEL=1`) picks a sampled draft token in one launch, in single precision. It changes only
   which token is drafted; the main model still checks every draft.
 
-This port has been compiled for gfx1100 and has not been run or measured yet. `xtx_fuse_parity`, `rdna_seg_bench` and
-`xtx_expert_bench` (build targets, made only when asked for) compare the joined launches with the separate ones.
+The engine prints one line at start-up with the bits that can run in this set-up, the bits that stay off, and why.
+
+> **Measured on:** RX 7900 XT 20 GB, ROCm 10.2, engine 0.2.45, Qwen4-35B-A3B UD-IQ4_XS, `--kv int8`, two starts each, with
+> `STRATA_SH_STREAM=1`, `STRATA_SIDE_MIXER=2` and `STRATA_RDNA23=1`, so without the bits that the branches take.
+
+With `7782399` an edit of a file (the same text in every run) went from 310.6 and 314.7 to 325.8 and 326.1 tok/s (+4%). The other
+prompts gave another text, so their speeds cannot be compared. A token-forcing check on 48 prompts found no loss of quality.
+`41336831` in line (`STRATA_SH_STREAM=0`, `STRATA_SIDE_MIXER=0`, `STRATA_LFUSE=1`) was slower than the default: 303.7 and 303.6 tok/s.
+`xtx_fuse_parity`, `rdna_seg_bench` and `xtx_expert_bench` (build targets, made only when asked for) compare the joined launches with
+the separate ones.
 
 ### Opt-in chunked prompt GDN on gfx11
 
@@ -418,8 +426,11 @@ and uses half of what a gfx11 matrix instruction can do. With this switch the tw
 
 It runs on gfx1100 with `--kv int8`, in the engine built for Qwen4-35B-A3B, where `STRATA_HIP_WMMA=1` and `STRATA_PA_FAST=1`
 hold (the engine sets both on a discrete gfx1100). Everywhere else the general program runs. The engine prints a line with the
-first prompt that takes this path. The sums are added in another order, so the output bits differ. Speed and quality were not
-measured in this version. `hip_attn_pairs` compares it with FP64 and with the general program; `--time` prints ms per call.
+first prompt that takes this path. The sums are added in another order, so the output bits differ. `hip_attn_pairs` compares it with
+FP64 and with the general program; `--time` prints ms per call.
+
+Measured on an RX 7900 XT (engine 0.2.45, Qwen4-35B-A3B UD-IQ4_XS, two starts each): a new prompt of 29,109 tokens 3,740 -> 3,994 tok/s
+(+7%), 7,775 tokens 3,581 -> 3,770 tok/s (+5%). A token-forcing check on 48 prompts found no loss of quality.
 The program is by [6Xkljk8Vj7Tk1k4](https://github.com/6Xkljk8Vj7Tk1k4/Strata) (commit 0ee261839).
 
 ### Exact long-prompt QSA scorer
@@ -792,7 +803,18 @@ It needs neither `STRATA_XTX_Q4=1` nor `STRATA_RDNA23=1`, and `STRATA_PF_FUSED=0
 the same chip with 84 CUs and 20 GB; the kernels take the CU count from the card and check their buffers, so they do not depend on
 either. Every other card, the RX 7900 GRE included, prints one refusal line and runs as before.
 
-Both values change the answers. The one measurement so far is the author's, with `fp16` on another card and another file:
+Both values change the answers.
+
+> **Measured on:** RX 7900 XT 20 GB, ROCm 10.2, engine 0.2.45, Qwen4-35B-A3B UD-IQ4_XS, `--kv int8`, `STRATA_PF_F16=2`, two starts each.
+
+| New prompt tokens | Without | `int8` | `fp16` |
+| ---: | ---: | ---: | ---: |
+| 2,861 | 3,184 tok/s | 4,368 tok/s | 4,783 tok/s |
+| 7,775 | 3,561 tok/s | 4,604 tok/s | 5,027 tok/s |
+| 29,109 | 3,737 tok/s | 4,836 tok/s | 5,356 tok/s |
+
+A token-forcing check on 48 prompts found no loss of quality with either value. The author measured `fp16` on another card and another
+file:
 
 > **Measured by the author of the change, not repeated here:** RX 7900 XTX (303 W cap), Qwen4-35B-A3B Q3_K_XL, `--kv int8`, ROCm 7.2.1,
 > 0.2.44, two runs each.
@@ -804,14 +826,31 @@ Both values change the answers. The one measurement so far is the author's, with
 | 16,000 | 3.98 s | 3.13 s |
 | 62,000 | 11.24 s | 9.23 s |
 
-Not measured: speed or answer quality on the RX 7900 XT, and the `int8` value on any card. An earlier trial on an RX 7900 XT put only the
-Q4_K downs on the same FP16 kernel. The answers moved away from the default int8 path's, while a kernel test found the FP16 kernel closer
-to an FP64 reference than the int8 one (relative RMS 6.2e-4 against 1.5e-2). No end-to-end check against a reference that is
-independent of both has been run, so compare the answers yourself before you rely on it.
+In an earlier trial on an RX 7900 XT, with only the Q4_K downs on the FP16 kernel (`STRATA_NH_Q4K=1`), the answers moved away from those
+of the int8 path, while a kernel test found the FP16 kernel closer to an FP64 reference than the int8 one (relative RMS 6.2e-4 against
+1.5e-2).
 
 **With `STRATA_PA_PAIRS=1`.** The two switches work on different kernels: this one on the experts, the other on the QSA prompt attention.
 They share no buffer (`mixed_h` and `H` here, the free `attn` rows there), so the time each one saves should add. Test all four
 combinations before you use both: each changes the answers on its own, and their errors can add too. Not measured together.
+
+### Several of these switches at once
+
+Every switch is off by default and has its own name. Where two of them want the same work, this is what runs:
+
+| Both set | What runs |
+| --- | --- |
+| `STRATA_HIP_LEVELS=1` and `STRATA_XTX_FUSE` | The branches go first (`STRATA_SH_STREAM=1`, `STRATA_SIDE_MIXER=2`). The joined launches of the shared expert (bits 2, 256, 32768, 1048576, 2097152) and of the mixers (8, 64, 1024, 2048, 131072, 134217728) stay off, the other bits run. The start-up line of `STRATA_XTX_FUSE` names both groups. To join those programs too, set `STRATA_SH_STREAM=0` and `STRATA_SIDE_MIXER=0`; then `STRATA_HIP_LEVELS` has nothing to put side by side |
+| `STRATA_XTX_FUSE` and `STRATA_SH_Q8_REUSE=1` | Both: bit 2 is the same reuse for a shared expert in line, `STRATA_SH_Q8_REUSE=1` also covers it on a branch |
+| `STRATA_XTX_FUSE` and `STRATA_FS_RING` | Both, without bits 4 and 128 (and without bit 1 while some experts are in RAM): these need `STRATA_VERIFY_DEVICE_HITS=1`, which turns the ring off with a line that says so |
+| `STRATA_XTX_Q4_PF=fp16` and `STRATA_PF_F16=2`, `STRATA_PF_F16_KQ23` or `STRATA_NH_Q4K` | `fp16` takes every K-quant and i-quant pair. `STRATA_PF_P1A=1` still goes before it |
+| `STRATA_XTX_Q4_PF=int8` and `STRATA_PF_F16=2` | `STRATA_PF_F16=2` keeps its pairs (with `STRATA_NH_Q4K=1` the Q4_K downs too), `int8` takes the rest |
+| `STRATA_XTX_Q4_PF` and the `STRATA_KQP_*` prompt switches | They never meet: those run on gfx1151 and gfx12 only |
+| `STRATA_SELECT_PICK=1` and `STRATA_PA_PAIRS=1` | Both. They use the same scratch memory one after the other: the selection is finished before the attention starts |
+| `STRATA_SELECT_PICK=1` and `STRATA_SELECT_WMMA=1` or `STRATA_SELECT_LONG=1` | `STRATA_SELECT_PICK` |
+| `STRATA_GDN_PP=3` and `STRATA_GDN_CHUNKED` | The chunked recurrence for 64 tokens or more; the engine says so |
+
+The parts have been measured one at a time only, here or by their authors, and not yet in one build.
 
 ### Independent programs side by side (`STRATA_HIP_LEVELS`)
 
@@ -824,7 +863,8 @@ over several hardware queues with signals between them, which costs more than it
 With two settings of the ROCm runtime, `DEBUG_HIP_FORCE_GRAPH_QUEUES=1` and `DEBUG_HIP_FORCE_ASYNC_QUEUE=1`, such a graph stays on one
 hardware queue and its independent programs start together. With `STRATA_HIP_LEVELS=1` the engine sets both before HIP starts, turns the
 two branch switches on (a value you set yourself wins) and links every graph to fit the runtime's rule
-(`engine/include/strata/core/hip_levels.hpp`). The programs, their inputs and the text stay the same.
+(`engine/include/strata/core/hip_levels.hpp`). The programs, their inputs and the text stay the same. What it does to
+`STRATA_XTX_FUSE` is in the table [above](#several-of-these-switches-at-once).
 
 ROCm 10.2 (HIP 7.17) no longer has the second setting. Its runtime has a rule of its own that does the same on one queue, so the switch
 works there too; this was read in the runtime's sources and has not been measured. With HIP 7.13 to 7.16 (up to ROCm 10.1) the branches

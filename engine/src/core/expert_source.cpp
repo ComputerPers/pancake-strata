@@ -6242,6 +6242,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             std::fputc(10, route_dump);
         }
         // STRATA_FS_RING: a landed copy is a hit, not a miss, before the PCIe share is cut from the misses
+        // (after STRATA_ROUTE_TAIL_SKIP and STRATA_VERIFY_ECAP: an expert they dropped is not asked for even when its copy landed,
+        // so what is dropped does not depend on the ring)
         unsigned long long ring_ptr[kMaxWindowEntries];   // (set and read in ring mode only)
         if (fs_ring_on) {
             d.fs->layer_begin(d.layers);
