@@ -3664,6 +3664,12 @@ double pcie_frac_for_gbps(double gbps, double base) {
     return gbps <= 0.0 ? base : base * std::min(1.0, gbps / 20.0);
 }
 
+/// STRATA_PCIE_SKIP_EMPTY=1 (opt-in): with a PCIe share fixed at 0 the decode windows leave out each layer's PCIe part (Verifier::set_skip_empty_pcie).
+static bool pcie_skip_empty_env() {
+    const char* v = ::strata::program::RuntimeConfig::value("STRATA_PCIE_SKIP_EMPTY");
+    return v != nullptr && std::atoi(v) != 0;
+}
+
 // --pool-affinity measure: `all` against `p-cores` on a hybrid CPU, timed on this pack's own experts.
 //
 // The pool's default layout puts a worker on every physical core, and a layer's experts are done when the slowest
@@ -21583,6 +21589,14 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata serve: STRATA_VERIFY_DEVICE_HITS=1: planning VRAM expert hits on-device "
                                      "(--pcie-frac 0: no plan/PCIe flag waits)\n");
         }
+        if (pcie_skip_empty_env()) {   // unlike set_no_pcie_share: also with --batch and --adapt-async (the pool plans, the graph only drops empty work)
+            const char* off = pcie_auto.on || drive.d.pcie_num != 0 ? "the PCIe share is not fixed at 0, see --pcie-frac" : ver.pcie_balance_on() ? "STRATA_PCIE_BALANCE"
+                            : multi_gpu || !stages.empty() ? "a layer split" : o.pipeline_windows > 0 ? "--pipeline-windows"
+                            : drive.d.plan == nullptr ? "no GPU plan" : nullptr;
+            if (off == nullptr) ver.set_skip_empty_pcie();
+            std::fprintf(stderr, "strata serve: STRATA_PCIE_SKIP_EMPTY=1: %s%s%s\n", off == nullptr ? "the empty PCIe part of every layer is left out" : "not used in this run (",
+                         off == nullptr ? "" : off, off == nullptr ? "" : ")");
+        }
         if (adapt_fetch() > 0) {   // STRATA_ADAPT_FETCH (opt-in; the default on a 12.x card of 16 GiB or less)
             const char* off = drive.d.usage.empty() ? "the adaptive tier is off" : fetch_off != nullptr ? fetch_off
                             : ((!adapt_fetch_dma() && o.pcie_mode == "dma") || o.pcie_mode == "direct") ? "--pcie-mode dma / direct"
@@ -33360,7 +33374,9 @@ int main(int argc, char** argv) {
 #else
             constexpr bool req_loop_on = false;
 #endif
-            drive.d.pcie_num = (ver.device_hits_active() || (grow_tier && o.pcie_frac == 0.0)) ? 0
+            if (ver.pcie_part_skipped() && req_pcie_frac > 0.0)
+                std::fprintf(stderr, "strata serve: this request's pcie_frac %.2f is not used: STRATA_PCIE_SKIP_EMPTY=1 keeps the PCIe share at 0\n", req_pcie_frac);
+            drive.d.pcie_num = (ver.device_hits_active() || ver.pcie_part_skipped() || (grow_tier && o.pcie_frac == 0.0)) ? 0
                              : (ver.device_pcie_fill_active(/*batch_rec=*/false, /*tree_rec=*/false, req_loop_on) ||
                                 ver.device_pcie_fill_active(/*batch_rec=*/true, /*tree_rec=*/false, req_loop_on)) ? 256
                              : std::max(0, std::min(256, (int) (req_pcie_frac * 256.0 + 0.5)));
@@ -39512,6 +39528,10 @@ int main(int argc, char** argv) {
             if (ver.device_hits_active())
                 std::fprintf(stderr, "strata generate: STRATA_VERIFY_DEVICE_HITS=1: planning VRAM expert hits on-device "
                                      "(--pcie-frac 0: no plan/PCIe flag waits)\n");
+        }
+        if (pcie_skip_empty_env() && drive.d.pcie_num == 0 && !ver.pcie_balance_on() && !multi_gpu && drive.d.plan != nullptr) {
+            ver.set_skip_empty_pcie();
+            std::fprintf(stderr, "strata generate: STRATA_PCIE_SKIP_EMPTY=1: the empty PCIe part of every layer is left out\n");
         }
         if (adapt_fetch() > 0) {   // STRATA_ADAPT_FETCH (opt-in; the default on a 12.x card of 16 GiB or less)
             const char* off = drive.d.usage.empty() ? "the adaptive tier is off" : fetch_off != nullptr ? fetch_off

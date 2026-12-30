@@ -448,6 +448,7 @@ struct GpuPlanSink {
     bool host_zeroes_hits = false;   ///< per-window override: GPU uses copy_or_zero_from_mapped, so host must zero hit/PCIe rows in h_ymiss
     uint32_t want_flag = 0;          ///< direct GPU-to-GPU: flag value to signal upon peer completion
     bool peer_signals_flag = false;  ///< direct GPU-to-GPU: set when peer GPU directly signals the flag over PCIe
+    bool no_pcie = false;            ///< STRATA_PCIE_SKIP_EMPTY=1: the window's graph has no PCIe part, so the pool must plan no PCIe group (any share)
 };
 
 /// Verifier::set_pcie_balance: a verify window's costs, fitted to each layer's measured times (ms, least squares with
