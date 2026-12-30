@@ -76939,6 +76939,119 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_POOL_DEP_Q2",
+   "backends": [
+    "cpu"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cpu/pool.cpp",
+     "line": 1031,
+     "backend": "cpu",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [
+    {
+     "file": "engine/src/kernels/cpu/pool_small_test.cpp",
+     "line": 152
+    }
+   ],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1357"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "1: a native layer with Q2_0 down rows (gate/up of another type) runs as one batch, its intermediates quantized by the workers, as STRATA_POOL_DEP does for the other types. Same bits. Unset: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POOL_SMALL_N",
+   "backends": [
+    "cpu"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cpu/pool.cpp",
+     "line": 1122,
+     "backend": "cpu",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [
+    {
+     "file": "engine/src/kernels/cpu/pool_small_test.cpp",
+     "line": 153
+    },
+    {
+     "file": "engine/src/kernels/cpu/pool_small_test.cpp",
+     "line": 191
+    }
+   ],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1356"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "A native layer call of at most n CPU experts (1 to 96) runs on the threads that share the host's L3 cache; the other workers stay parked. Same bits. Unset or 0: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_POOL_SMALL_THREADS",
+   "backends": [
+    "cpu"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cpu/pool.cpp",
+     "line": 1123,
+     "backend": "cpu",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [
+    {
+     "file": "engine/src/kernels/cpu/pool_small_test.cpp",
+     "line": 154
+    },
+    {
+     "file": "engine/src/kernels/cpu/pool_small_test.cpp",
+     "line": 192
+    }
+   ],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1356"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "With STRATA_POOL_SMALL_N: the number of threads of such a call, the host counted, the nearest first. Needed where the L3 groups are not known or there is one.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_POOL_SPIN_US",
    "backends": [
     "cpu"
