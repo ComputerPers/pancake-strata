@@ -76811,11 +76811,6 @@
    "doc_mentions": [
     "docs/DETAILS.md:1353"
    ],
-   "first_commit": "",
-   "first_date": "",
-   "since": null,
-   "last_commit": "",
-   "last_date": "",
    "status": "opt-in",
    "owner": "core",
    "note": "=1: serve with DFlash2 and --draft-conf reads ahead the PLE rows of only the drafts the window rule keeps (the CLI loop always does). Same output; rows needed after all are read by the window itself. Unset or 0: off.",
