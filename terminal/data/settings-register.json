@@ -111611,6 +111611,158 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_VERIFY_DEFER_CHECK",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/verify.cpp",
+     "line": 1518,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1356"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "Diagnostic for STRATA_VERIFY_DEFER_CPU: scans every late addition and reports the first non-finite value.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_VERIFY_DEFER_CPU",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/verify.cpp",
+     "line": 1498,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1340",
+    "docs/DETAILS.md:1345",
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "Lossy, changes the output. 1: in a decode window a layer combines without the CPU's expert rows and the next layer adds them to the residual after its attention or recurrent part. check: the same steps with no deferral. Unset or 0: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_VERIFY_DEFER_CPU_BELOW",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/verify.cpp",
+     "line": 1506,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1353"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "With STRATA_VERIFY_DEFER_CPU: CPU rows of routing weight w or more stay on time (default 0.1); 1 or more defers every CPU row.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_VERIFY_DEFER_CPU_FOLD",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/defer_rank.hpp",
+     "line": 54,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1355"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "With STRATA_VERIFY_DEFER_CPU: a layer with heavy CPU rows and at most n light jobs runs them in one pool pass (default 0, off).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_VERIFY_DEFER_CPU_TOP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/defer_rank.hpp",
+     "line": 26,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1354"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "With STRATA_VERIFY_DEFER_CPU: a CPU entry among its token's N heaviest also stays on time (default 0, off).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_VERIFY_DEVICE_HITS",
    "backends": [
     "cuda",
