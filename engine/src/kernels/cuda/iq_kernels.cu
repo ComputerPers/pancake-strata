@@ -39,6 +39,7 @@
 #include "strata/kernels/hip_unsloth_wmma.hpp"
 #endif
 #include "s26_tsum.cuh"
+#include "iq_dpp_sums.cuh"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -1104,21 +1105,23 @@ STRATA_TQP_FMT(149)
 template<> struct Fmt<40> { static constexpr int qk = 64, ipb = 2, step = 4;     // NVFP4: 2 calls of 32 values
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_nvfp4_q8_1(v, y, kbx, iqs); } };
 
-// STRATA_HIP_WAVE32_KERNELS only: DPP row_xmask / permlanex16 butterflies on gfx11/115x/12 (OFF: upstream's shuffles).
-#if STRATA_IQ_W32 && (defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
-    defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__) || defined(__gfx1200__) || defined(__gfx1201__))
+// The lane sums below through DPP (iq_dpp_sums.cuh) instead of ds_bpermute, the same pairs in the same order: gfx11 device code
+// with -DSTRATA_HIP_GFX11_DPP=ON (nothing else changes), gfx11 / gfx12 with STRATA_HIP_WAVE32_KERNELS.  OFF: upstream's shuffles.
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
+    defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__)
+#define STRATA_IQ_GFX11 1
+#else
+#define STRATA_IQ_GFX11 0
+#endif
+#if (STRATA_IQ_W32 && (STRATA_IQ_GFX11 || defined(__gfx1200__) || defined(__gfx1201__))) || \
+    (defined(STRATA_HIP_GFX11_DPP) && STRATA_HIP_GFX11_DPP && STRATA_IQ_GFX11)
 #define STRATA_IQ_W32_DPP 1
 #else
 #define STRATA_IQ_W32_DPP 0
 #endif
 __device__ __forceinline__ float warp_sum(float v) {
 #if STRATA_IQ_W32_DPP
-    v += __int_as_float(__builtin_amdgcn_permlanex16(0, __float_as_int(v), 0x76543210, 0xfedcba98, false, false));
-    v += __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), 0x168, 0xf, 0xf, false));
-    v += __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), 0x164, 0xf, 0xf, false));
-    v += __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), 0x162, 0xf, 0xf, false));
-    v += __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), 0x161, 0xf, 0xf, false));
-    return v;
+    return iq_dpp::warp_sum(v);
 #else
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
@@ -1128,12 +1131,7 @@ __device__ __forceinline__ float warp_sum(float v) {
 
 __device__ __forceinline__ float warp_max(float v) {
 #if STRATA_IQ_W32_DPP
-    v = fmaxf(v, __int_as_float(__builtin_amdgcn_permlanex16(0, __float_as_int(v), 0x76543210, 0xfedcba98, false, false)));
-    v = fmaxf(v, __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), 0x168, 0xf, 0xf, false)));
-    v = fmaxf(v, __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), 0x164, 0xf, 0xf, false)));
-    v = fmaxf(v, __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), 0x162, 0xf, 0xf, false)));
-    v = fmaxf(v, __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), 0x161, 0xf, 0xf, false)));
-    return v;
+    return iq_dpp::warp_max(v);
 #else
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o));
@@ -1144,11 +1142,7 @@ __device__ __forceinline__ float warp_max(float v) {
 template<int W>
 __device__ __forceinline__ float subwarp_sum(float v) {
 #if STRATA_IQ_W32_DPP
-    if constexpr (W >= 16) v += __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), 0x168, 0xf, 0xf, false));
-    if constexpr (W >= 8)  v += __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), 0x164, 0xf, 0xf, false));
-    if constexpr (W >= 4)  v += __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), 0x162, 0xf, 0xf, false));
-    if constexpr (W >= 2)  v += __int_as_float(__builtin_amdgcn_update_dpp(0, __float_as_int(v), 0x161, 0xf, 0xf, false));
-    return v;
+    return iq_dpp::subwarp_sum<W>(v);
 #else
 #pragma unroll
     for (int o = W / 2; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
@@ -3587,8 +3581,12 @@ __device__ __forceinline__ void ed_gu_rows(const uint8_t* const* wr, const int4*
 #pragma unroll
         for (int c = 0; c < NC; ++c) {
             s[r][c] = __fadd_rn(s[r][c], s16[r][c]);
+#if STRATA_IQ_W32_DPP
+            s[r][c] = subwarp_sum<16>(s[r][c]);
+#else
 #pragma unroll
             for (int o = 8; o > 0; o >>= 1) s[r][c] += __shfl_xor_sync(0xffffffffu, s[r][c], o);
+#endif
         }
 }
 
@@ -3737,8 +3735,12 @@ __device__ __forceinline__ void ed_d20_rows(const uint8_t* const* wr, const int2
     for (int r = 0; r < R; ++r)
 #pragma unroll
         for (int c = 0; c < NC; ++c)
+#if STRATA_IQ_W32_DPP
+            s[r][c] = subwarp_sum<8>(s[r][c]);
+#else
 #pragma unroll
             for (int o = 4; o > 0; o >>= 1) s[r][c] += __shfl_xor_sync(0xffffffffu, s[r][c], o);
+#endif
 }
 
 // R Q2_0 down rows, lane t of a 16-lane sub-warp: row_dot_20_sub16's tree (call t; call t + 16 for t < 4 into s16).
@@ -3787,8 +3789,12 @@ __device__ __forceinline__ void ed_d42_rows(const uint8_t* const* wr, const int4
 #pragma unroll
         for (int c = 0; c < NC; ++c) {
             s[r][c] = __fadd_rn(s[r][c], s16[r][c]);
+#if STRATA_IQ_W32_DPP
+            s[r][c] = subwarp_sum<16>(s[r][c]);
+#else
 #pragma unroll
             for (int o = 8; o > 0; o >>= 1) s[r][c] += __shfl_xor_sync(0xffffffffu, s[r][c], o);
+#endif
         }
 }
 
@@ -3816,8 +3822,12 @@ __device__ __forceinline__ void ed_diq_rows(const uint8_t* const* wr, const int4
     for (int r = 0; r < R; ++r)
 #pragma unroll
         for (int c = 0; c < NC; ++c)
+#if STRATA_IQ_W32_DPP
+            s[r][c] = subwarp_sum<16>(s[r][c]);
+#else
 #pragma unroll
             for (int o = 8; o > 0; o >>= 1) s[r][c] += __shfl_xor_sync(0xffffffffu, s[r][c], o);
+#endif
 }
 
 // down (IQ4_NL: 32 sub-warps of 8 lanes; Q2_0 / IQ3 / IQ2_S: 16 of 16), R rows per lane, `rb` rows per block.
@@ -5098,12 +5108,16 @@ __global__ void s26_swiglu_q8_1_kernel(const float* __restrict__ gate, const flo
     const float xi = __fmul_rn(g / (1.0f + __expf(-g)), up[i]);   // nvcc ignores the clang pragma: the product is rounded by hand, as swiglu_q8_1_entries_kernel does (#5100)
 #endif
     h[i] = xi;
+#if STRATA_IQ_W32_DPP
+    const float amax = iq_dpp::warp_max(fabsf(xi)), sum = iq_dpp::warp_sum(xi);
+#else
     float amax = fabsf(xi), sum = xi;
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
         amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
         sum += __shfl_xor_sync(0xffffffffu, sum, o);
     }
+#endif
     const float d = q8_1_finite(amax / 127.0f);   // #606: as native_quantize_q8_1_kernel - finite blocks bit for bit
     const int8_t q = q8_1_quant(xi, d, amax);
     const long long ib = i / 32, iqs = i % 32;

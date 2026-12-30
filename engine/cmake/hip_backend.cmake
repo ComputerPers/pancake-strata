@@ -147,6 +147,13 @@ if(STRATA_HIP_WAVE32_KERNELS)
   target_compile_definitions(strata_hip_runtime INTERFACE STRATA_HIP_WAVE32_KERNELS=1)
   message(STATUS "Strata: HIP wave32 kernel variants ON (STRATA_HIP_WAVE32_KERNELS)")
 endif()
+# (opt-in) only the DPP part of the variants above, and only in gfx11 device code: the lane sums and maxima of the decode expert kernels
+# exchange lanes in registers (iq_dpp_sums.cuh) instead of through ds_bpermute.  The same pairs in the same order.  Not measured yet.
+option(STRATA_HIP_GFX11_DPP "HIP gfx11: DPP lane sums in the decode expert kernels (opt-in; OFF keeps ds_bpermute)" OFF)
+if(STRATA_HIP_GFX11_DPP)
+  target_compile_definitions(strata_hip_runtime INTERFACE STRATA_HIP_GFX11_DPP=1)
+  message(STATUS "Strata: DPP lane sums in the gfx11 expert kernels ON (STRATA_HIP_GFX11_DPP)")
+endif()
 # The same IQ2/IQ3 variants are the default in the RDNA2 device code (gfx1030 / gfx1031 / gfx1032; iq_kernels.cu, measured on an RX 6700 XT:
 # identical tokens, decode +1.0-1.4 %).  OFF keeps upstream's kernels there too.  Other targets are not affected by this switch.
 option(STRATA_HIP_WAVE32_GFX103 "HIP: the wave32 IQ2/IQ3 decode variants in the RDNA2 (gfx103x) device code (default ON)" ON)
