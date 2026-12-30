@@ -4672,6 +4672,7 @@ int main(int argc, char** argv) {
             set_env_var("STRATA_ADAPT_ASYNC", "0", true);
             set_env_var("STRATA_ADAPT_FETCH", "0", true);
             set_env_var("STRATA_FS_SLOTS", "0", true);
+            set_env_var("STRATA_FS_RING", "0", true);
             set_env_var("STRATA_Q4S_TIER_PCIE", "1", true);
             // Activate 64 GPU overflow staging slots in verify.cpp without altering generate.cpp's kqp_spill_on flag.
             set_env_var("STRATA_KQP_SPILL", "1", false);
@@ -15224,11 +15225,12 @@ int main(int argc, char** argv) {
     // #1348, one prefetch design: with the Foresight swap space on (STRATA_FS_SLOTS or STRATA_KQP_SPILL=1 auto-ring)
     // the look-ahead also runs on the pinned-RAM tiers, where there are no pages to warm, and feeds its predictions to
     // the swap space (STRATA_FS_AHEAD=0: not).
-    const bool kqp_fs_auto_elig = kqp_spill_on && !gpu_holds_all && !multi_gpu &&
+    const bool fs_ring_asked = strata::core::foresight_ring_slots() > 0;   // STRATA_FS_RING: instead of the slots per layer
+    const bool kqp_fs_auto_elig = kqp_spill_on && !gpu_holds_all && !multi_gpu && !fs_ring_asked &&
                                   !strata::core::kqp_env_set("STRATA_FS_SLOTS") &&
                                   !strata::core::kqp_env_on("STRATA_VERIFY_DEVICE_PLAN") &&
                                   !strata::core::kqp_env_on("STRATA_VERIFY_DEVICE_HITS");
-    const bool fs_ahead = srcp != nullptr &&
+    const bool fs_ahead = srcp != nullptr && !fs_ring_asked &&
                           (kqp_fs_auto_elig || [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_FS_SLOTS"); return v != nullptr && std::atoi(v) > 0; }()) &&
                           [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_FS_AHEAD"); return v == nullptr || std::atoi(v) != 0; }();
     // STRATA_LOOKAHEAD_STATS=1 (measurement only): run the predictor on any tier and score it against the real routing
@@ -19337,6 +19339,14 @@ int main(int argc, char** argv) {
         ver.bind_providers(cuda_providers);
 #endif
         ver.bind_compiled_engine(&compiled_engine);
+        // STRATA_FS_RING (opt-in): what keeps it off here; else the window also predicts the next layer's experts
+        const char* fs_ring_off = !fs_ring_asked ? "" :
+                                  multi_gpu || !stages.empty() || peer.valid() || remote_opt || drive.d.remote_count > 0 ? "more than one GPU" :
+                                  o.batch > 0 ? "--batch" : o.pipeline_windows > 0 ? "--pipeline-windows" :
+                                  drive.d.src == nullptr ? "no expert source" : gpu_holds_all ? "every expert in VRAM" :
+                                  strata::core::kqp_env_on("STRATA_VERIFY_DEVICE_PLAN") || strata::core::kqp_env_on("STRATA_VERIFY_DEVICE_HITS")
+                                      ? "STRATA_VERIFY_DEVICE_PLAN/HITS (the device plans resident layers without the host)" : nullptr;
+        if (fs_ring_off == nullptr) ver.set_router_ahead(true);
 #if defined(STRATA_USE_HIP) && defined(_WIN32)
         const bool mtp_prebound_srv = prefill_head_alias_bound || hip_win_mtp_prebound;
 #else
@@ -21311,10 +21321,15 @@ int main(int argc, char** argv) {
                     (void) cudaGetLastError();
                 }
             }
-            fs_swap.reset(strata::core::foresight_swap_from_env(
-                g.n_layers, g.n_expert, card, devs, auto_fs_slots, auto_fs_budget, auto_fs_depth, auto_fs_wait));
+            if (fs_ring_asked) {
+                if (fs_ring_off == nullptr && !ver.router_ahead_on()) fs_ring_off = "this build or model: the GPU look-ahead needs BF16 routers of 512 x 10 or 256 x 8";
+                if (fs_ring_off != nullptr) std::fprintf(stderr, "strata serve: foresight ring: off (%s)\n", fs_ring_off);
+                else fs_swap.reset(strata::core::foresight_ring_from_env(g.n_layers, g.n_expert, main_dev));
+            } else
+                fs_swap.reset(strata::core::foresight_swap_from_env(
+                    g.n_layers, g.n_expert, card, devs, auto_fs_slots, auto_fs_budget, auto_fs_depth, auto_fs_wait));
             drive.d.fs = fs_swap.get();
-            if (fs_swap && drive.d.lookahead != nullptr) lookahead.set_foresight(fs_swap.get());
+            if (fs_swap && !fs_ring_asked && drive.d.lookahead != nullptr) lookahead.set_foresight(fs_swap.get());
             src.set_foresight_swap(fs_swap.get());   // #2134: the exchanges hold the experts whose bytes they move
         }
         // the look-ahead thread and the exchanges must not touch the swap space once it is gone (declared after it:
@@ -32785,7 +32800,7 @@ int main(int argc, char** argv) {
                     strata::program::ConcurrentReadSetup s;
                     s.prefill_help = env_on("STRATA_PREFILL_HELP");
                     s.split_mtp_batch = env_on("STRATA_SPLIT_MTP_BATCH");
-                    s.fs_slots = env_on("STRATA_FS_SLOTS");
+                    s.fs_slots = env_on("STRATA_FS_SLOTS");   // (STRATA_FS_RING is off with --batch)
                     s.pcie_dma = o.pcie_mode == "dma";
                     // (--remote-expert-opt works only through a helper cache, so without one it does not count)
                     s.helper_caches = prefill_src != srcp;

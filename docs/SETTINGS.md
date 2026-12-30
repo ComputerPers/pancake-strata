@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (961)
+## Switches you can turn on (962)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -182,6 +182,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_FILE_RELEASE` | on / off | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md), [README.md](bench-results/2026-10-04-windows-mapped-release/README.md) |
 | `STRATA_FILL_AHEAD` | number | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md) |
 | `STRATA_FLAGB_MEMOP` | on / off | NVIDIA | - |
+| `STRATA_FS_RING` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [DETERMINISM.md](DETERMINISM.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_FS_SLOTS` | on / off | NVIDIA and AMD | [BATCHING.md](BATCHING.md), [DETAILS.md](DETAILS.md), [DETERMINISM.md](DETERMINISM.md) |
 | `STRATA_GB10_GR_DOWN_W1` | number | NVIDIA and AMD | - |
 | `STRATA_GDN_CHUNK` | number | NVIDIA and AMD | [GDN_CONTRACT.md](GDN_CONTRACT.md), [NVIDIA_V100.md](NVIDIA_V100.md), [RESULTS.md](bench-results/2026-10-02-gdn-chunk/RESULTS.md) |

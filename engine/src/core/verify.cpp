@@ -1101,7 +1101,7 @@ Verifier::~Verifier() {
     if (slot_off_d_) cudaFree(slot_off_d_);
     if (mk_counters_) cudaFree(mk_counters_);
     if (hcount_d_) cudaFree(hcount_d_);
-    void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_tree_parent_, h_tree_anc_, h_tree_commit_, h_ple_, h_out_, h_x_, h_ids_, h_w_, h_seq_, h_flag_, h_ymiss_,
+    void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_tree_parent_, h_tree_anc_, h_tree_commit_, h_ple_, h_out_, h_x_, h_ids_, h_ahead_, h_w_, h_seq_, h_flag_, h_ymiss_,
 #ifdef STRATA_WITH_LOOP
                      h_flagA_, h_plan_, h_flagB_, h_plan_err_, h_nf_, herr_h_, hdrop_h_, h_bal_, h_mk_stall_, h_dev_skip_, h_cd_omega_};
 #else
@@ -1521,6 +1521,22 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
 #endif
     if (!ok) { err = "verify: mapped staging allocation failed " + strata::core::pin_exhausted_hint(); return false; }
+#if !defined(STRATA_GPU_METAL)
+    if (router_ahead_) {   // set_router_ahead: only the routers the native top-k takes, and one card
+        bool can = lb_ == 0 && le_ == g.n_layers && remote_opt_ == nullptr &&
+                   strata::kernels::native_router_topk_supported((int) g.n_expert, (int) K);
+        for (int64_t l = 0; can && l < g.n_layers; ++l) {
+            const WeightRef* w = LayerView(wt, l).get("ffn_gate_inp.weight");
+            can = w != nullptr && w->kind == WeightKind::Bf16InF32 && w->data != nullptr;
+        }
+        const size_t bytes = (size_t) g.n_layers * T * K * sizeof(int32_t);
+        if (can && !mapped(bytes, (void**) &h_ahead_, (void**) &m_ahead_)) {
+            (void) cudaGetLastError();
+            h_ahead_ = m_ahead_ = nullptr;
+        }
+        if (h_ahead_ != nullptr) std::memset(h_ahead_, 0xff, bytes);   // -1: not written yet
+    }
+#endif
     if (h_mk_stall_ != nullptr) *h_mk_stall_ = 0u;
     if (g_megakernel() && mk_counters_ == nullptr) mk_counters_ = strata::kernels::mk_counters_alloc();
     // DFlash2 taps: set_taps (the drafter) or STRATA_TAP_FILE (the research dump); off, and nothing is allocated or captured, otherwise
@@ -1768,6 +1784,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             hit_slot_ = b.take<int32_t>(T * K); hit_dst_ = b.take<int32_t>(T * K); hit_count_ = b.take<int32_t>(4);
         }
         plan_ = b.take<int32_t>(2 * ((uint64_t) plan_i32_ + 16));
+        if (h_ahead_ != nullptr) { ahead_logits_ = b.take<float>(T * (uint64_t) g.n_expert); ahead_w_ = b.take<float>(T * K); }
         // refresh_ar() can switch to misses after a prompt loan, shrink or swap.
         // Reserve their slots before serving, even when every expert starts in VRAM.
         staging_ = b.take<uint8_t>(pf_alias_verify_staging_bytes(staging_blobs_, strata::kernels::cpu::expert_layout().max_blob));
@@ -5052,6 +5069,21 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             }
         }
         stamp(l, 17, grp);
+#if !defined(STRATA_GPU_METAL)
+        // set_router_ahead (STRATA_FS_RING): the next layer's likely experts, from this layer's MoE input.  Behind the
+        // doorbell, so the pool does not wait for it; the layer's own picks (ids_, w_) are not touched
+        if (h_ahead_ != nullptr && G == 1 && !batch_rec_ && !tree_rec_ && !layer_ar_here && l + 1 < le_
+#ifdef STRATA_WITH_LOOP
+            && !loop_on
+#endif
+        ) {
+            const WeightRef* w_next = LayerView(wt, l + 1).get("ffn_gate_inp.weight");
+            try {
+                bf16_gemv_fp32_mmvf_multi(mixed_, N, (const uint16_t*) w_next->data, ahead_logits_, NE, N, NE, n, cs);
+                native_router_topk(ahead_logits_, m_ahead_ + l * MT * K, ahead_w_, (int) NE, (int) K, n, cs);
+            } catch (const std::exception& e) { err = "verify router ahead: " + std::string(e.what()); return false; }
+        }
+#endif
         bool qdedup = false;   // STRATA_VERIFY_QDEDUP took effect: the experts' q8_1 image of xm is already made
         if (!rsh_coop_done) {
             const WeightRef *wgi = need(v, "ffn_gate_inp_shexp.weight", err), *wsg = need(v, "ffn_gate_shexp.weight", err),
@@ -7250,6 +7282,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
             !adapt_gate_wait((int32_t) l, err)) return false;
         cur_layer_ = want - 1;
         set_plan_slot(grp);
+        if (h_ahead_ != nullptr && G == 1 && !has_active_tree()) sink_.ahead_ids = h_ahead_ + (size_t) l * max_t_ * ss.k;
         sink_.host_zeroes_hits = dev_pcie_run;
         sink_.want_flag = (k == 0 && do_ple && !dev_pcie_run && !layer_ar_ple) ? 0u : want;
         sink_.peer_signals_flag = false;
@@ -7697,6 +7730,7 @@ void Verifier::set_plan_slot(int grp) {
     sink_.staging = (unsigned long long) (staging_ + (size_t) (grp * per) * strata::kernels::cpu::expert_layout().max_blob);
     sink_.device_hits_only = !last_batch_ && device_hits_active();
     sink_.host_zeroes_hits = false;
+    sink_.ahead_ids = nullptr;
     sink_.staging_cap = per;
     const int tb = G == 2 && grp == 1 ? (last_t_ + 1) / 2 : 0;
     // STRATA_P2P_DECODE_SCATTER=1 (opt-in; #6023 had it always on): the decode peer writes its experts' outputs straight into this
