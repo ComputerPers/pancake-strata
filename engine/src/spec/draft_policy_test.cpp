@@ -5,7 +5,8 @@
 //   2. lookup drafts that are mostly rejected stop being taken (their bucket's rate falls);
 //   3. lookup drafts that are always accepted are taken, and the window grows with them;
 //   4. match-length buckets learn separately (short matches failing does not stop long ones);
-//   5. the policy never proposes a window beyond its cap.
+//   5. the policy never proposes a window beyond its cap;
+//   6. peek() answers as choose() would and counts nothing (STRATA_MTP_LOOKUP_HOLD asks it before the draft).
 #include "strata/spec/draft_policy.hpp"
 
 #include <cmath>
@@ -48,6 +49,25 @@ int main() {
         check(k.lookup && k.t == 6, "accepted long matches: the full lookup window is taken");
         check(!p.choose(4, 5, 4).lookup, "buckets are separate: short matches still not taken");
         check(p.choose(4, 20, 30).t <= 6, "never beyond the window cap");
+    }
+    {
+        DraftPolicy p(6);
+        for (int i = 0; i < 50; ++i) p.observe(false, 4, 2, 0, cost(4));
+        for (int t = 2; t <= 6; ++t) p.observe(false, t, 0, 0, cost(t));
+        for (int i = 0; i < 40; ++i) { p.observe(true, 6, 0, 4, cost(6)); p.observe(true, 6, 5, 30, cost(6)); }
+        const DraftPolicy::Pick a = p.peek(4, 5, 30), b = p.choose(4, 5, 30);
+        check(a.lookup && b.lookup && a.t == b.t && a.pad == b.pad, "peek: the lookup window choose() takes");
+        // choose() tries a declined lookup again on its 24th offer in a row: peeks in between must not bring that forward
+        int first = 0;
+        for (int i = 1; i <= 30 && first == 0; ++i) {
+            for (int k = 0; k < 5; ++k)
+                if (i < 24 && p.peek(4, 5, 4).lookup) first = -1;
+            if (first == 0 && p.choose(4, 5, 4).lookup) first = i;
+        }
+        check(first == 24, "peek: does not count as a declined offer");
+        DraftPolicy q(6);
+        q.set_learning(true);
+        check(!q.peek(4, 5, 30).lookup, "peek: no answer in a learning stretch");
     }
     {
         DraftPolicy p(8);

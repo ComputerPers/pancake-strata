@@ -35215,6 +35215,27 @@ int main(int argc, char** argv) {
                 return sfx_cached_k;
             };
             static const int srv_sfx_raw_max_t = sfx_raw_max_t_from_env();
+            // STRATA_MTP_LOOKUP_HOLD=1 (opt-in): when the policy is about to take a lookup window whatever the MTP drafts, the MTP computes only
+            // draft 0, the one the lookup is compared with (MtpDrafter::hold_next).  The next round decides as always; if it does not take
+            // the lookup after all, the held chain is computed then (resume_held).
+            static const bool mtp_hold_env = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_MTP_LOOKUP_HOLD"); return v != nullptr && std::atoi(v) != 0; }();
+            int64_t hold_n = 0, hold_resumed = 0;
+            // the lookup window the policy takes for every width the MTP's window can still have once draft 0 passed its stop rule; 0: it depends
+            // on the drafts, or no lookup.  (No stop rule: the width is S_mtp.  The proposal's limits are the offer's below; its tree rule needs
+            // srv_ubtree_req, which means DFlash2 or the MTP tree: mtp_hold_on excludes both.)
+            auto lookup_for_any_chain = [&]() -> int {
+                const int k = sfx_propose_once(S_look - 1);
+                const int k_offer = srv_sfx_raw_max_t > 0 && sfx_cached_src == 1 ? std::min(k, std::max(0, srv_sfx_raw_max_t - 1)) : k;
+                if (k_offer <= 0) return 0;
+                const bool stop_rule = req_spec_min_p > 0.0 || strata::spec::mtp_conf_tau_env() > 0.0f || strata::spec::mtp_stoch_tau_env() > 0.0f;
+                int t = 0;
+                for (int w = stop_rule ? 2 : S_mtp; w <= S_mtp; ++w) {
+                    const auto pk = policy.peek(w, k_offer, sfx_cached_match);
+                    if (!pk.lookup || (t != 0 && pk.t != t)) return 0;
+                    t = pk.t;
+                }
+                return t;
+            };
             static const bool srv_spec_ctrl_v2 = spec_ctrl_v2_from_env();
             static const bool srv_spec_dinkelbach = spec_dinkelbach_from_env();
             [[maybe_unused]] static const bool srv_df2_nprefix4 = spec_df2_nprefix4_from_env();
@@ -36276,12 +36297,27 @@ int main(int argc, char** argv) {
                     dm.set_chain_rule(mtp.chain_rule_);
                 }
             }
+            // (not with STRATA_SPEC_COST: its rule reads the policy's costs, and a resumed chain would ask it after this round's costs came in)
+            const bool mtp_hold_on = mtp_hold_env && use_mtp && !spec_cost && !req_df2 && !srv_mtp_tree && !gated_proposal && !spans && !linear_on &&
+                                     !batch_direct_slot && !trace_nopick && df2_trace == nullptr && o.suffix_draft > 0 && S_mtp > 2 && mtp.owns_arena();
+            bool mtp_held = false;
             while (!pl_ran && !cancelled && produced_n < cap_now()) {
                 int T = 1;
                 policy.set_context(p);
                 const bool merged = first_window && merge_T > 0;   // the prompt's last tokens and the first token
                 bool from_sfx = false;
                 DraftControl::Span span{};
+                bool chain_unused = false;   // STRATA_MTP_LOOKUP_HOLD: this round takes the lookup, the held MTP chain stays uncomputed
+                if (mtp_held) {
+                    mtp_held = false;
+                    chain_unused = lookup_for_any_chain() > 0 && sbuf[0] == drafts[0];
+                    if (!chain_unused) {
+                        ++hold_resumed;
+                        const Clock::time_point th0 = Clock::now();
+                        if (!mtp.resume_held(drafts.data(), err, dprob.data())) { std::printf("ERR %s\n", err.c_str()); return 1; }
+                        dt_draft += std::chrono::duration<double, std::milli>(Clock::now() - th0).count();
+                    }
+                }
                 int sfx_pad = 0;      // a learning stretch's lookup window longer than the proposal: the filler rows (DraftPolicy::Pick::pad)
                 int sfx_match = 0;
                 bool dfr_lookup = false;
@@ -36392,6 +36428,7 @@ int main(int argc, char** argv) {
                         wr.chain_rows = chain_rows; wr.cap = S_mtp; wr.start = T; wr.spec_min_p = req_spec_min_p;
                         wr.draft_conf = o.draft_conf; wr.dprob = dprob.data();
                         T = strata::spec::choose_window(wr);
+                        if (chain_unused) T = S_mtp;   // the width the lookup is weighed against: any width of the held chain gives the same pick
                     }
                     const bool srv_use_bw_ctrl =
                         req_df2 && req_draft_on && !first_window && !srv_have_tree &&
@@ -37408,6 +37445,8 @@ int main(int argc, char** argv) {
                     srv_bw_prov = {};
                 }
 #endif
+                const bool drafts_now = draft_on && !solo_mtp_oom_skip && !eos && produced_n < cap_now();
+                if (mtp_hold_on && drafts_now && !mtp.prob() && lookup_for_any_chain() > 0) mtp.hold_next(sbuf[0]);
                 bool drafted = !draft_on || solo_mtp_oom_skip || eos || produced_n >= cap_now() ||
                                (req_df2 ? ((!merged && defer_df2(a)) || draft_df2(a)) : draft_mtp_only());
                 if (!drafted && !req_df2 && strata::core::shared_kv_is_pool_oom_error(err) &&
@@ -37424,6 +37463,10 @@ int main(int argc, char** argv) {
                         solo_mtp_oom_skip = true;
                         drafted = true;
                     }
+                }
+                if (mtp_hold_on && drafts_now) {   // (a retry above computes the whole chain)
+                    mtp_held = drafted && !solo_mtp_oom_skip && mtp.held();
+                    hold_n += mtp_held ? 1 : 0;
                 }
                 {
                     const Clock::time_point tw3 = Clock::now();
@@ -37738,6 +37781,10 @@ int main(int argc, char** argv) {
                                  (d1.entries - ds0.entries) / (w * L), (d1.hits - ds0.hits) / (w * L), (d1.pcie - ds0.pcie) / (w * L),
                                  dt_adapt_wait / w, dt_adapt_join / w, (double) ((ajob ? a_swapped : adapt_nswaps) - dt_sw0) / w);
                 }
+                if (hold_n > 0)
+                    std::fprintf(stderr, "strata decode timing: the MTP stopped after draft 0 in %lld of %lld windows (a lookup was ahead); "
+                                         "the other drafts were computed after all in %lld of them\n",
+                                 (long long) hold_n, (long long) dec_windows, (long long) hold_resumed);
                 if (aov)
                     std::fprintf(stderr, "strata decode adapt overlap: %lld windows took swaps still landing, a layer waited %.2f ms in all so far\n",
                                  (long long) aov_flips, ver.ms_gate);

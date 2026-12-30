@@ -1373,6 +1373,7 @@ void MtpDrafter::set_draft_history(const int32_t* tail, int64_t n_tail, int32_t 
 }
 
 bool MtpDrafter::drain_pending(std::string& err) {
+    held_.on = false;   // every call that queues work on the drafter comes through here: a held chain cannot be resumed after it
     if (!cs_busy_) return true;
     cs_busy_ = false;
     if (cs_ != nullptr && cudaStreamSynchronize(cs_) != cudaSuccess) {
@@ -2938,6 +2939,9 @@ void flush_mtp_profile_and_timing() {
 bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* drafts, std::string& err,
                        float* probs, float min_p, int* n_drafts, DraftResult* result) {
     if (result) { *result = {}; if (n_drafts) *n_drafts = 0; }
+    [[maybe_unused]] const int32_t hold_tok = hold_tok_;
+    hold_tok_ = -1;
+    held_.on = false;
     if (kv_skipped_) { err = "mtp: this drafter owns shared weights only (no private K/V)"; return false; }
     if (!decode_ready(err)) return false;   // the steps read the 512 experts (record_rest)
 #if defined(STRATA_GPU_METAL)
@@ -3076,6 +3080,39 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
     };
 
     int n = 0;
+    // hold_next: the round graph alone first.  Draft 0 is the held token: stop here.  It is not: the branches below go on from it.
+    bool round_up = false;
+    if (hold_tok >= 0 && max_steps >= 2 && !chain_rule_ && cond_exec == nullptr && !(cp && h_q_ != nullptr) && !top2_env() && !g_dt.on && !g_mp.on) {
+        if (cudaGraphLaunch(cp ? round_exec_c_[tier][T] : round_exec_[tier][T], cs_) != cudaSuccess) {
+            err = std::string("mtp draft: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+        round_up = true;
+        (void) cudaStreamQuery(cs_);
+        prefetch_ple(tokens[a]);
+        progress_at("mtp draft: waiting for the GPU");   // #2065
+        wait_out(0);
+        const int32_t d0 = ((volatile int32_t*) h_out_)[0];
+        const float p0 = ((volatile float*) h_prob_)[0];
+        float cum = 1.0f;
+        // (a chain that ends at draft 0 has nothing to hold)
+        if (d0 == hold_tok && strata::spec::mtp_continue_draft(p0, min_p, eff_tau, cum)) {
+            if (cudaStreamSynchronize(cs_) != cudaSuccess) {
+                err = std::string("mtp draft: ") + cudaGetErrorString(cudaGetLastError());
+                return false;
+            }
+            drafts[0] = d0;
+            if (probs) probs[0] = p0;
+            prefetch_ple(d0);
+            held_ = {true, cp, tier, max_steps, min_p, eff_tau, p0, {ple_prev[0], ple_prev[1]}};
+            for (int j = 1; j < max_t_ - 1; ++j) { drafts[j] = 0; if (probs) probs[j] = 0.0f; }
+            if (n_drafts) *n_drafts = 1;
+            if (result) *result = {1, max_steps};
+            ms_draft += ms_since(t0);
+            ++rounds;
+            return true;
+        }
+    }
     const bool r97_true_early = strata::core::r9700_q4_draft_part("STRATA_R9700_Q4_MTP_EARLY_STOP", true);
     const bool halo_pipe_minp = (strata::core::halo_q4_active() || (strata::core::r9700_q4_draft_active() && !r97_true_early)) &&
                                 min_p > 0.0f && eff_tau <= 0.0f && !cp &&
@@ -3122,7 +3159,7 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
             cs_busy_ = true;
         }
     } else if (((min_p <= 0.0f && eff_tau <= 0.0f) || halo_pipe_minp) && !chain_rule_ && max_steps > 0) {
-        if (cudaGraphLaunch(cp ? round_exec_c_[tier][T] : round_exec_[tier][T], cs_) != cudaSuccess) {
+        if (!round_up && cudaGraphLaunch(cp ? round_exec_c_[tier][T] : round_exec_[tier][T], cs_) != cudaSuccess) {
             err = std::string("mtp draft: ") + cudaGetErrorString(cudaGetLastError());
             return false;
         }
@@ -3133,7 +3170,7 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
             }
         }
         (void) cudaStreamQuery(cs_);
-        prefetch_ple(tokens[a]);
+        if (!round_up) prefetch_ple(tokens[a]);
         progress_at("mtp draft: waiting for the GPU");   // #2065
         bool stopped = false;
         for (int j = 0; j + 1 < max_steps; ++j) {
@@ -3173,14 +3210,14 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
         if (dt) g_dt.pre_ms += hms(t0);
         if (dt) cudaEventRecord(g_dt.eb[0], cs_);
         Clock::time_point tl = Clock::now();
-        if (cudaGraphLaunch(cp ? round_exec_c_[tier][T] : round_exec_[tier][T], cs_) != cudaSuccess) {
+        if (!round_up && cudaGraphLaunch(cp ? round_exec_c_[tier][T] : round_exec_[tier][T], cs_) != cudaSuccess) {
             err = std::string("mtp draft: ") + cudaGetErrorString(cudaGetLastError());
             return false;
         }
         if (dt) g_dt.launch_ms += hms(tl);
         if (dt) cudaEventRecord(g_dt.ea[0], cs_);
         (void) cudaStreamQuery(cs_);
-        prefetch_ple(tokens[a]);
+        if (!round_up) prefetch_ple(tokens[a]);
         progress_at("mtp draft: waiting for the GPU");   // #2065: a stall here read as "decode", the verify window before it
         auto wait_step = [&](int j) {
             uint32_t spins = 0;
@@ -3257,8 +3294,72 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
     return true;
 }
 
+void MtpDrafter::wait_out(int j) const {
+    uint32_t spins = 0;
+    while (((volatile int32_t*) h_out_)[j] < 0) {
+#if defined(_WIN32) || defined(__x86_64__)
+        strata_cpu_pause();
+#endif
+        if ((++spins & 1023u) == 0 && cudaStreamQuery(cs_) != cudaErrorNotReady) break;
+    }
+    strata_load_fence();   // the token was seen: its probability is read after it (a no-op on x86)
+}
+
+bool MtpDrafter::resume_held(int32_t* drafts, std::string& err, float* probs) {
+    if (!held_.on) { err = "mtp: no held chain to go on with"; return false; }   // none, or the drafter was used since
+    held_.on = false;
+    const HeldChain& h = held_;
+    const OnDevice on_device(device_);
+    const strata::core::KqpFastDraftScope kqp_fast_draft(strata::core::kqp_parallel_active());
+    if (!drain_pending(err)) return false;
+    const Clock::time_point t0 = Clock::now();
+    SessionState* const pss = ple_ss_ ? ple_ss_ : ss_;
+    const bool do_ple = pss != nullptr && pss->ple.ready() && pss->ple.table != nullptr;
+    int32_t ple_prev[2] = {h.ple_prev[0], h.ple_prev[1]};
+    auto launch = [&](int j) -> bool {
+        if (cudaGraphLaunch(h.coupled ? step_exec_c_[h.tier][j] : step_exec_[h.tier][j], cs_) == cudaSuccess) return true;
+        err = std::string("mtp draft step: ") + cudaGetErrorString(cudaGetLastError());
+        return false;
+    };
+    // no stop rule: every step at once, as draft() launches them
+    const bool all = h.min_p <= 0.0f && h.tau <= 0.0f;
+    for (int j = 1; all && j < h.max_steps; ++j)
+        if (!launch(j)) return false;
+    if (all) (void) cudaStreamQuery(cs_);
+    progress_at("mtp draft: waiting for the GPU");   // #2065
+    float pj = h.p0, cum = 1.0f;
+    int n = 1;
+    for (int j = 1; j < h.max_steps && (all || strata::spec::mtp_continue_draft(pj, h.min_p, h.tau, cum)); ++j) {
+        if (!all) {
+            if (!launch(j)) return false;
+            (void) cudaStreamQuery(cs_);
+        }
+        wait_out(j);
+        drafts[j] = ((volatile int32_t*) h_out_)[j];
+        pj = ((volatile float*) h_prob_)[j];
+        if (probs) probs[j] = pj;
+        n = j + 1;
+        if (do_ple && drafts[j] >= 0) {
+            uint32_t rows16[strata::kernels::PLE_N_HEADS];
+            strata::kernels::ngram_rows(&drafts[j], ple_prev, 1, pss->ple.consts, rows16);
+            ple_prev[0] = ple_prev[1];
+            ple_prev[1] = drafts[j];
+            pss->ple.table->prefetch_rows(rows16);
+        }
+    }
+    if (cudaStreamSynchronize(cs_) != cudaSuccess) {
+        err = std::string("mtp draft: ") + cudaGetErrorString(cudaGetLastError());
+        return false;
+    }
+    for (int j = n; j < max_t_ - 1; ++j) { drafts[j] = 0; if (probs) probs[j] = 0.0f; }
+    ms_draft += ms_since(t0);
+    return true;
+}
+
 bool MtpDrafter::draft_long(int T, const int32_t* tokens, int64_t p, int a, int32_t* drafts, std::string& err,
                             float* probs, float min_p, int* n_drafts, DraftResult* result) {
+    const int32_t hold_tok = hold_tok_;
+    hold_tok_ = -1;   // hold_next is for this call only, also when it fails before the round
     if (kv_skipped_) {
         if (result) { *result = {}; if (n_drafts) *n_drafts = 0; }
         err = "mtp: this drafter owns shared weights only (no private K/V)";
@@ -3268,7 +3369,10 @@ bool MtpDrafter::draft_long(int T, const int32_t* tokens, int64_t p, int a, int3
         err = "mtp: draft arguments out of range";
         return false;
     }
-    if (a < max_t_) return draft(std::min(T, max_t_), tokens, p, a, drafts, err, probs, min_p, n_drafts, result);
+    if (a < max_t_) {
+        hold_tok_ = hold_tok;
+        return draft(std::min(T, max_t_), tokens, p, a, drafts, err, probs, min_p, n_drafts, result);
+    }
     // the window's rows: the bound buffer, or the rows draft() would stage from
     const float* rows = (src_R_ != nullptr && src_R_ != window_R_) ? src_R_ : window_R_;
     if (rows == nullptr) { err = "mtp: no window rows bound"; return false; }
@@ -3278,6 +3382,7 @@ bool MtpDrafter::draft_long(int T, const int32_t* tokens, int64_t p, int a, int3
     // of the same buffer: the two never overlap), after the catch-up above has read row 0 on the same stream
     const float* saved = src_R_;
     src_R_ = rows + (size_t) a * (size_t) (g_->hc * g_->n_embd);
+    hold_tok_ = hold_tok;
     const bool ok = draft(1, tokens + a, p + a, 0, drafts, err, probs, min_p, n_drafts, result);
     src_R_ = saved;
     return ok;
