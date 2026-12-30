@@ -68,6 +68,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
+- The opt-in one-pass mat-vec kernels (`STRATA_MMVQ_ONE_PASS`, [AMD_HIP.md](AMD_HIP.md#opt-in-one-pass-mat-vec-kernels-strata_mmvq_one_pass1))
+  follow an idea from [llama.cpp PR 36163](https://github.com/ggml-org/llama.cpp/pull/36163) (MIT); the code is Strata's own.
 
 ## License
 

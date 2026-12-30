@@ -5,6 +5,7 @@
 // MIT license, third_party/ggml/LICENSE).  The block structs and codebook grids come from its ggml-common.h,
 // included unchanged.
 #include "strata/kernels/iq_kernels.hpp"
+#include "strata/kernels/native_mmvq.hpp"
 #include "strata/kernels/window_limits.hpp"
 #include "strata/kernels/nvfp4_decode_sm120.hpp"
 #include "strata/core/defaults_026.hpp"
@@ -7588,7 +7589,9 @@ __global__ void __launch_bounds__(256) native_gu_lds_kernel(const unsigned long 
 
 // ---- 7 (down): the group's q8_1 h rows in LDS, the tokens inside the k loop, the R2 row pairs of mode 2 -
 // the same per-(row, entry) sums in the same order: bitwise the mode-2 output.
-template<int TD, int NT = 256, bool SKIP_HOT = false, bool NV16_SUB8 = false, bool HALO_SUB512 = false, int LNT = LDS_NT, bool R97_SUB8 = false, int MAX_CNT = 99999, bool FIXED_IQ = false, bool NVFP4_FAST = false>
+// ONE_PASS (STRATA_MMVQ_ONE_PASS, rows of 32 items: one per lane): 1 leaves the warp pass's k loop after its only pass,
+// 2 also loads the weights of all 8 rows of a warp before the first dot (one wait for memory, not 4).  Same bits meant: native_one_pass_parity.
+template<int TD, int NT = 256, bool SKIP_HOT = false, bool NV16_SUB8 = false, bool HALO_SUB512 = false, int LNT = LDS_NT, bool R97_SUB8 = false, int MAX_CNT = 99999, bool FIXED_IQ = false, bool NVFP4_FAST = false, int ONE_PASS = 0>
 __global__ void __launch_bounds__(NT) native_down_lds_kernel(const unsigned long long* grp_ptr_,
                                                               const int32_t* grp_start_,
                                                               const int32_t* n_groups_,
@@ -7970,6 +7973,37 @@ __global__ void __launch_bounds__(NT) native_down_lds_kernel(const unsigned long
             }
             continue;
         }
+        if constexpr (ONE_PASS == 2 && kSplit<TD>) {
+            constexpr int NR = LDS_RB / kWarps;   // rows of this warp: warp, warp + kWarps, ..
+            const int kbx = lane / F::ipb, iqs = F::step * (lane % F::ipb);
+            typename Split<TD>::W rw[NR];
+#pragma unroll
+            for (int q = 0; q < NR; ++q) {
+                const int r = min((int) blockIdx.x * LDS_RB + q * kWarps + warp, nrow - 1);
+                rw[q] = Split<TD>::template load<kLoadFast>(blob + L.down_off + (size_t) r * L.d_row, kbx, iqs, sgrid);
+            }
+            auto passw = [&](auto ntc) {
+                constexpr int NTC = decltype(ntc)::value;
+#pragma unroll
+                for (int q = 0; q < NR; ++q) {
+                    const int r = blockIdx.x * LDS_RB + q * kWarps + warp;
+#pragma unroll
+                    for (int j = 0; j < NTC; ++j) {
+                        float s = 0.0f;
+                        s += Split<TD>::apply(rw[q], sh + (size_t) j * hb + kbx * (F::qk / 32), iqs);
+                        const float v = warp_sum(s) * sd;
+                        if (lane == 0 && r < nrow) out[(size_t) ent_dst[c0 + j] * L.n_embd + r] = v;
+                    }
+                }
+            };
+            switch (cn) {
+                case 1: passw(std::integral_constant<int, 1>{}); break;
+                case 2: passw(std::integral_constant<int, 2>{}); break;
+                case 3: passw(std::integral_constant<int, 3>{}); break;
+                default: passw(std::integral_constant<int, 4>{}); break;
+            }
+            continue;
+        }
         for (int p = 0; p < LDS_RB / (2 * kWarps); ++p) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ == 1210
             if (c0 == e0) hint(p + 1);
@@ -8005,6 +8039,7 @@ __global__ void __launch_bounds__(NT) native_down_lds_kernel(const unsigned long
                             s1[j] += b;
                         }
                     }
+                    if constexpr (ONE_PASS != 0) break;
                 }
 #pragma unroll
                 for (int j = 0; j < NTC; ++j) {
@@ -11948,6 +11983,23 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     else STRATA_DOWN_LDS_PDL(T)
 #else
 #define STRATA_DOWN_LDS_IQ(T) STRATA_DOWN_LDS_PDL(T)
+#endif
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+        // STRATA_MMVQ_ONE_PASS: a Q4_K / Q5_K down row of 512 inputs has one item a lane (not with HALO_SUB512's 16-lane rows)
+        const int one_pass = L.n_ff == 512 && (L.d_type == 12 || L.d_type == 13) && !halo_sub512 ? native_mmvq_one_pass() : 0;
+        if (one_pass > 0) {
+            auto launch_one = [&](auto td, auto mode) {
+                native_down_lds_kernel<decltype(td)::value, 256, false, false, false, LDS_NT, false, 99999, false, false, decltype(mode)::value>
+                    <<<gl, dim3(256), sh, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, (const int32_t*) nullptr);
+            };
+            using One = std::integral_constant<int, 1>;
+            using Two = std::integral_constant<int, 2>;
+            if (L.d_type == 12) { if (one_pass == 1) launch_one(std::integral_constant<int, 12>{}, One{}); else launch_one(std::integral_constant<int, 12>{}, Two{}); }
+            else { if (one_pass == 1) launch_one(std::integral_constant<int, 13>{}, One{}); else launch_one(std::integral_constant<int, 13>{}, Two{}); }
+            strata::dispatch::note("expert down one pass");
+            static const bool said = std::fprintf(stderr, "strata: STRATA_MMVQ_ONE_PASS=%d: expert down rows on the one-pass kernel\n", one_pass) > 0;
+            (void) said;
+        } else
 #endif
         switch (L.d_type) {
             case 8:  if (halo_sub512) STRATA_DOWN_LDS_PDL_H(8); else STRATA_DOWN_LDS_PDL(8); break;

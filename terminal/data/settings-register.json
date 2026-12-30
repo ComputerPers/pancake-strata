@@ -63168,6 +63168,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_MMVQ_ONE_PASS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/native_mmvq.cu",
+     "line": 5586,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:345",
+    "docs/AMD_HIP.md:348",
+    "docs/AMD_HIP.md:356",
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "HIP (not gfx906): 1 = a mat-vec row short enough for one pass of the kernel's K loop is launched on a kernel without the loop: the routed experts' Q4_K / Q5_K down rows with n_ff 512, dense Q4_K / Q5_K / IQ4_XS / IQ4_NL of at most BPI blocks where no RDNA kernel was chosen first. 2 = the expert down kernel also loads the weights of its 8 rows before the first dot. The same sums in the same order; the same bits are the goal, checked by native_one_pass_parity, not yet run on a GPU (--bench times it). 0 / unset = the default kernels. Speed not measured. Idea: llama.cpp PR 36163.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_MMVQ_PF",
    "backends": [
     "sycl"

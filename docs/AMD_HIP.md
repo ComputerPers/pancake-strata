@@ -342,6 +342,23 @@ them in the server config's `env`, or in the shell.
 | `STRATA_PLE_AUTO_RAM=0` | all | On where the RAM fits | Keep the n-gram table in RAM when `--ple-io` was not given (RDNA4: 8K prompt +22.5%, see [RDNA4](#rdna4-gfx1201)); `=0` keeps the direct reads |
 | `STRATA_TOPK_OLD=1`, `STRATA_TOPK_STREAM=0` | HIP | Off | Run the original top-k kernel, or the register kernel in the 90K-135K band |
 
+### Opt-in one-pass mat-vec kernels (`STRATA_MMVQ_ONE_PASS=1`)
+
+A decode mat-vec kernel walks along each weight row in a loop. When the row is short, that loop runs once, but the kernel
+still carries the code for more. With `STRATA_MMVQ_ONE_PASS=1` the engine checks the row length when it launches the kernel and
+takes a version without the loop. The sums are made in the same order, so the answers should be the same bits. That is the
+goal and not yet a result: `native_one_pass_parity` compares the kernels bit for bit on synthetic weights, and until it has
+passed on your card, treat the switch as one that may change the last digits. `native_one_pass_parity --bench` times the kernels.
+
+It is for RDNA cards (not gfx906) and covers:
+
+- the routed experts' down rows in Q4_K or Q5_K with an expert width of 512, for example Qwen4-35B-A3B UD-IQ4_XS.
+  `STRATA_MMVQ_ONE_PASS=2` also makes this kernel load the weights of its eight rows before the first product;
+- dense Q4_K and Q5_K matrices with up to 2,048 inputs, IQ4_XS with up to 4,096 and IQ4_NL with up to 2,048, where the engine
+  has not already chosen one of its RDNA kernels for them.
+
+It is off unless you set it. The engine prints one line when it first uses such a kernel. No speed has been measured for it yet.
+
 ### Opt-in in-place Q8_0 packing (`STRATA_Q8_INPLACE=1`)
 
 On gfx11 the default `STRATA_Q8_PACKED=1` keeps a second, packed copy of the dense Q8_0 matrices for decode. On Qwen4-35B-A3B
