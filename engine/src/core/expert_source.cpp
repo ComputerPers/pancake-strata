@@ -8579,15 +8579,16 @@ ForesightSwap* foresight_ring_from_env(int64_t layers, int64_t experts, int devi
         return e != nullptr && e[0] != '\0' ? std::clamp(std::atoi(e), lo, hi) : def;
     };
     auto* f = new ForesightSwap();
+    const char* const floors_env = std::getenv("STRATA_FS_RING_MIN");   // percents, by rank or by layer (fs_ring::parse_floors)
     f->ring_pace = env_int("STRATA_FS_RING_PACE", 0, 0, 100);
     f->ring_stats = env_int("STRATA_FS_RING_STATS", 0, 0, 1) != 0;
     f->ring_copies = env_int("STRATA_FS_RING_COPIES", f->ring_pace > 0 ? 8 : 2, 1, 16);
-    const char* min_s = f->ring_pace > 0 ? "20" : "40";   // percent, by rank or layer (fs_ring::parse_floors); 101: predict and count, copy nothing
+    const char* min_s = f->ring_pace > 0 ? "20" : "40";   // (101: predict and count, copy nothing)
     f->floors = fs_ring::Floors((float) std::atoi(min_s) / 100.0f);
-    if (const char* v = std::getenv("STRATA_FS_RING_MIN"); v != nullptr && v[0] != '\0') {
-        if (fs_ring::parse_floors(v, layers, f->floors)) min_s = v;
+    if (floors_env != nullptr && floors_env[0] != '\0') {
+        if (fs_ring::parse_floors(floors_env, layers, f->floors)) min_s = floors_env;
         else std::fprintf(stderr, "strata serve: foresight ring: STRATA_FS_RING_MIN=%s is not percents like 40, 20,25,40 or "
-                                  "0-7:60: %s is used\n", v, min_s);
+                                  "0-7:60: %s is used\n", floors_env, min_s);
     }
     f->verify = env_int("STRATA_FS_VERIFY", 0, 0, 1) != 0;
     std::string err;
