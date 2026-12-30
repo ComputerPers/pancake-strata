@@ -742,6 +742,39 @@ card, or a machine with another GPU visible to strata, prints one refusal line a
 Like the CUDA Q4_OPT build it changes the answers in the last bits: the router on the logits picks the same experts as the full
 softmax, but its weights are within fp32 rounding of it, so greedy text can diverge after some tokens.
 
+### `STRATA_XTX_Q4_PF`: a long prompt's experts on the matrix cores (RX 7900 XTX and RX 7900 XT)
+
+Off by default. On these cards the fused prompt kernels do not take every expert pair of the Qwen4 files. An IQ4_XS gate/up with a Q4_K
+down runs on the int8 expert kernels, and Q3_K with Q3_K is dequantized to FP16 and multiplied expert by expert. This switch runs them
+on the grouped matrix-core kernels instead, the ones `STRATA_KQP_STRIX=1` uses on Strix Halo.
+
+| Value | What runs |
+| --- | --- |
+| `fp16` | every K-quant and i-quant pair on the FP16 kernels |
+| `int8` | the pairs `STRATA_PF_F16=2` does not take, on the int8 kernels (not IQ1_M, not a Q5_0 down; a Q8_0 down keeps its FP16 kernel) |
+| unset, `0` | nothing changes |
+
+It needs neither `STRATA_XTX_Q4=1` nor `STRATA_RDNA23=1`, and `STRATA_PF_FUSED=0` still turns every grouped kernel off. The RX 7900 XT is
+the same chip with 84 CUs and 20 GB; the kernels take the CU count from the card and check their buffers, so they do not depend on
+either. Every other card, the RX 7900 GRE included, prints one refusal line and runs as before.
+
+Both values change the answers. The one measurement so far is the author's, with `fp16` on another card and another file:
+
+> **Measured by the author of the change, not repeated here:** RX 7900 XTX (303 W cap), Qwen4-35B-A3B Q3_K_XL, `--kv int8`, ROCm 7.2.1,
+> 0.2.44, two runs each.
+
+| New prompt tokens | Without | With |
+| ---: | ---: | ---: |
+| 1,000 | 0.63 s | 0.29 s |
+| 4,000 | 1.27 s | 0.75 s |
+| 16,000 | 3.98 s | 3.13 s |
+| 62,000 | 11.24 s | 9.23 s |
+
+Not measured: speed or answer quality on the RX 7900 XT, and the `int8` value on any card. An earlier trial on an RX 7900 XT put only the
+Q4_K downs on the same FP16 kernel. The answers moved away from the default int8 path's, while a kernel test found the FP16 kernel closer
+to an FP64 reference than the int8 one (relative RMS 6.2e-4 against 1.5e-2). No end-to-end check against a reference that is
+independent of both has been run, so compare the answers yourself before you rely on it.
+
 ## gfx906 (Instinct MI50 / MI60, Radeon VII): wave64, built from source
 
 gfx906 is wave64 and has no WMMA and no packed byte arithmetic, so the wave32 backend refuses it. A separate opt-in build

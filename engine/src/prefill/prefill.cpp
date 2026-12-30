@@ -43,6 +43,7 @@
 #include "strata/core/r9700_q4_pf.hpp"
 #include "strata/core/per_device_scratch.hpp"
 #include "strata/core/kqp_amd.hpp"
+#include "strata/core/xtx_q4_pf.hpp"
 #include "strata/core/kqp_switches.hpp"
 #include "strata/kernels/tilecert_qsa_contract.hpp"
 #include "strata/quant/types.hpp"
@@ -1132,6 +1133,11 @@ static int64_t pf_switch_min_t() {   // S23: STRATA_PF_SWITCH_MIN_T=N - the roun
     // N or more tokens (shorter prompts keep the default numerics, and their outputs; the switches pay on long ones)
     static const int64_t v = [] { const char* e = std::getenv("STRATA_PF_SWITCH_MIN_T"); return e ? (int64_t) std::atoll(e) : (int64_t) 0; }();
     return v;
+}
+// STRATA_XTX_Q4_PF=fp16 (core/xtx_q4_pf.hpp): a layer its FP16 kernels take reads m.mixed_h alone, so the FP32 rows and their int8 copy are not written.
+// Only when the chunk's FP16 rows fit in H: experts_native runs the int8 kernels otherwise, and those read the int8 copy.
+inline bool xtx_pf_fp16_rows(int64_t rows, const void* mixed_h, size_t h_bytes) {
+    return strata::core::xtx_q4_pf() == strata::core::XtxPf::Fp16 && mixed_h != nullptr && (size_t) rows * (size_t) kFF * 2 <= h_bytes;
 }
 // STRATA_PF_DM16 (gfx11 + CUDA sm_80+): the down rows go to the combine as FP16 instead of FP32 (half the bytes written and read)
 #ifdef STRATA_RTX30_CUDA
@@ -6985,7 +6991,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 if (half == 0 && strata::core::r9700_pf_fast() && r97_bf16_tap && !m.f16_io && !m.mixed_bf_lo && m.mixed_bf != nullptr) {
                     tap_bf16 = true;
                 }
-                if (half == 1 && ((strata::core::r9700_pf_fast() && r97_skip_dead_mix) || strata::core::kqp_amd_pf()) && !m.f16_io &&
+                if (half == 1 && ((strata::core::r9700_pf_fast() && r97_skip_dead_mix) || strata::core::kqp_amd_pf() || xtx_pf_fp16_rows(T * K, m.mixed_h, m.H_bytes)) && !m.f16_io &&
 #ifdef STRATA_WITH_LOOP
                     !loop_on &&
 #endif
@@ -8345,7 +8351,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             fused::quantize_act_native(m.Xr, T, N, m.Xq, m.cs);
                         } else if (fused_nat) {
                             // When native_h12p/h11p (FP16 WMMA on m.mixed_h) handles this layer, skip unused INT8 activation quant
-                            if (!((strata::core::r9700_pf_active() || (strata::core::kqp_amd_pf() && m.mixed_h != nullptr)) && !had_gu && !had_d && fused::h11p_wanted() && fused::h11p_takes_pair(mmq_gt, mmq_dt)))
+                            if (!((strata::core::r9700_pf_active() || (strata::core::kqp_amd_pf() && m.mixed_h != nullptr) || xtx_pf_fp16_rows(T * K, m.mixed_h, m.H_bytes)) && !had_gu && !had_d && fused::h11p_wanted() && fused::h11p_takes_pair(mmq_gt, mmq_dt)))
                                 fused::quantize_act_native(m.mixed, T, N, m.Xq, m.cs);
                         }
                         else fused::quantize_act(m.mixed, T, N, m.Xq, m.cs);
