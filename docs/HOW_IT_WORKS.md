@@ -75,6 +75,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - `STRATA_MTP_DROP_TAIL` and `STRATA_MTP_MIN_CUM_P` (both off by default; they make the MTP helper's guessed run
   shorter when its confidence in the run is low): the idea and the names are from upstream PR #7936 by
   [xinhi6716](https://github.com/xinhi6716). The output is the same, since every guess is still checked.
+- `STRATA_MTP_LOOKUP_SKIP`, no MTP draft before a prompt-lookup window: the idea is from
+  [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/856) (MIT), no code taken.
 
 ## License
 
