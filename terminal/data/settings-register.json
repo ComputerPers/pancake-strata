@@ -105667,6 +105667,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_SUFFIX_KEEP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 23627,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1366",
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "spec",
+   "note": "Conversations remembered (0 or unset: off): the serial serve loop's prompt-lookup index keeps a conversation's earlier text (dropped reasoning, regenerated replies) from one request to the next. Never across conversations. The index takes twice the RAM, plus up to 16 bytes per context token for each remembered conversation; a switch of conversation fills the index again on the host. Not with STRATA_DRAFT_COPY, STRATA_SPEC_SERIES_COUNTER or the SAM index. A repeated prompt is drafted from its earlier reply: do not benchmark repeated prompts with it. Verified as always. Not measured yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_SUFFIX_SHADOW",
    "backends": [
     "cuda-hip"
