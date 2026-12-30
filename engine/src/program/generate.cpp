@@ -3188,6 +3188,171 @@ private:
     std::thread th_;   // last: started once the members above exist
 };
 
+/// STRATA_ADAPT_TIMING=1: where a round of the blocking adaptive tier spends its time, and whether a copy from pageable memory holds the
+/// tier's thread, which the decode loop joins.  Filled by the round, read between rounds.
+struct AdaptTiming {
+    struct Copies {
+        int64_t n = 0;
+        int64_t landed = 0;   ///< the copy had already finished when the call returned: the call waited for it
+        int64_t fenced = 0;   ///< calls made while the verify stream's fence was still pending
+        int64_t waited = 0;   ///< ... and not pending any more when the call returned: the call waited for the verify stream too
+        double ms = 0, ms_max = 0;
+    };
+    bool on = false;
+    int64_t rounds = 0, handed = 0;                              ///< handed: blobs given to AdaptBounce
+    double ms_start = 0, ms_pick = 0, ms_fence = 0, ms_round = 0;
+    Copies pinned, pageable;
+    Clock::time_point spawned{};                                 ///< set before the round's thread is made
+
+    static double since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+
+    /// adapt_copy_h2d, timed.  `fence`: the event the copies wait behind (null: none).
+    cudaError_t copy(void* dst, const void* src, size_t bytes, cudaStream_t st, bool page_locked, cudaEvent_t fence) {
+        Copies& c = page_locked ? pinned : pageable;
+        const bool pending = fence != nullptr && cudaEventQuery(fence) == cudaErrorNotReady;
+        const Clock::time_point t0 = Clock::now();
+        const cudaError_t e = adapt_copy_h2d(dst, src, bytes, st);
+        const double ms = since(t0);
+        if (e != cudaSuccess) return e;
+        ++c.n;
+        c.ms += ms;
+        c.ms_max = std::max(c.ms_max, ms);
+        c.landed += cudaStreamQuery(st) == cudaSuccess;
+        c.fenced += pending;
+        c.waited += pending && cudaEventQuery(fence) == cudaSuccess;
+        (void) cudaGetLastError();   // "not ready" is an answer here, not an error
+        return e;
+    }
+    void report(double ring_copy_ms, double ring_wait_ms) {
+        if (rounds == 0) return;
+        const double r = (double) rounds;
+        auto per = [](const Copies& c) { return c.n > 0 ? 1000.0 * c.ms / (double) c.n : 0.0; };
+        std::fprintf(stderr, "strata adapt timing: %lld rounds, %.3f ms each = choice %.3f + fence %.3f + page-locked copies %.3f (%.1f x %.0f us, "
+                             "largest %.0f us) + pageable copies %.3f (%.1f x %.0f us, largest %.0f us) + other %.3f; thread start %.3f ms before it\n",
+                     (long long) rounds, ms_round / r, ms_pick / r, ms_fence / r, pinned.ms / r, (double) pinned.n / r, per(pinned),
+                     1000.0 * pinned.ms_max, pageable.ms / r, (double) pageable.n / r, per(pageable), 1000.0 * pageable.ms_max,
+                     (ms_round - ms_pick - ms_fence - pinned.ms - pageable.ms) / r, ms_start / r);
+        std::fprintf(stderr, "strata adapt timing: finished when the call returned: page-locked %lld of %lld, pageable %lld of %lld; waited for the "
+                             "verify stream inside the call: page-locked %lld of %lld, pageable %lld of %lld\n",
+                     (long long) pinned.landed, (long long) pinned.n, (long long) pageable.landed, (long long) pageable.n,
+                     (long long) pinned.waited, (long long) pinned.fenced, (long long) pageable.waited, (long long) pageable.fenced);
+        if (handed > 0)
+            std::fprintf(stderr, "strata adapt timing: STRATA_ADAPT_BOUNCE: %.1f blobs a round on the helper thread, %.3f ms copying them into the ring, "
+                                 "%.3f ms waiting for a free place\n", (double) handed / r, ring_copy_ms / r, ring_wait_ms / r);
+        const bool keep = on;
+        *this = AdaptTiming{};
+        on = keep;
+    }
+};
+
+/// STRATA_ADAPT_BOUNCE=1: the blocking adaptive tier's copies out of pageable memory, on a helper thread.  The HIP runtime stages a
+/// pageable source itself, inside the copy call, and the decode loop joins the thread that makes the call.  Here that thread only
+/// lists the copies (`add`) and hands them over (`post`); the helper copies each blob into a page-locked ring and queues the copy
+/// from there, so nothing the decode loop waits for touches the pageable memory.
+///
+/// Order: `post` is the last thing a round does.  The helper uses the round's own stream, so its copies stay behind the fence that is
+/// queued there, and it records the round's event after its last copy; the round then does not record it.  Until `issued`, that event
+/// is an older round's and says nothing.  One round at a time: the caller starts none before the last has landed.
+class AdaptBounce {
+public:
+    static constexpr unsigned kPlaces = 16;
+    AdaptBounce() = default;
+    AdaptBounce(const AdaptBounce&) = delete;
+    AdaptBounce& operator=(const AdaptBounce&) = delete;
+    ~AdaptBounce() {
+        if (job_ != nullptr) job_->wait();
+        if (ring_ != nullptr) (void) cudaStreamSynchronize(stream_);   // no copy reads the ring any more
+        for (cudaEvent_t e : done_)
+            if (e != nullptr) (void) cudaEventDestroy(e);
+        if (ring_ != nullptr) cudaFreeHost(ring_);
+    }
+    bool init(size_t blob_bytes, int device, cudaStream_t stream, cudaEvent_t landed) {
+        const size_t place = (blob_bytes + 4095) & ~(size_t) 4095;
+        void* p = nullptr;
+        if (cudaHostAlloc(&p, kPlaces * place, cudaHostAllocDefault) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return false;
+        }
+        for (cudaEvent_t& e : done_)
+            if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming | cudaEventBlockingSync) != cudaSuccess) {
+                (void) cudaGetLastError();
+                e = nullptr;
+                cudaFreeHost(p);
+                return false;
+            }
+        place_ = place;
+        device_ = device;
+        stream_ = stream;
+        landed_ = landed;
+        ring_ = (uint8_t*) p;
+        job_ = std::make_unique<JobThread>();
+        return true;
+    }
+    bool on() const { return job_ != nullptr; }
+    size_t ring_bytes() const { return kPlaces * place_; }
+    void add(void* dst, const uint8_t* src, size_t bytes) { todo_.push_back({dst, src, bytes}); }
+    /// The round's list to the helper.  False when it is empty: the round records its event itself.
+    bool post() {
+        if (todo_.empty()) return false;
+        work_.swap(todo_);
+        todo_.clear();
+        job_->post([this] { run(); });
+        return true;
+    }
+    /// Every copy of the last round is queued and its event recorded (`wait`: once it is).
+    bool issued(bool wait) const {
+        if (job_ == nullptr) return true;
+        if (wait) job_->wait();
+        return job_->idle();
+    }
+    /// A copy could not be made: the round's experts must not be used.
+    bool failed() const { return failed_.load(std::memory_order_acquire); }
+    /// The helper's times since the last call (ms).  Waits for the round in flight to be issued.
+    std::pair<double, double> take_times() {
+        (void) issued(true);
+        const std::pair<double, double> t{ms_copy_, ms_wait_};
+        ms_copy_ = ms_wait_ = 0;
+        return t;
+    }
+
+private:
+    struct Copy { void* dst; const uint8_t* src; size_t bytes; };
+    void run() {
+        const strata::core::OnDevice on(device_);
+        cudaError_t e = cudaSuccess;
+        for (const Copy& c : work_) {
+            const unsigned i = next_++ % kPlaces;
+            const Clock::time_point t0 = Clock::now();
+            if (used_[i] && (e = cudaEventSynchronize(done_[i])) != cudaSuccess) break;   // the copy that read this place last
+            const Clock::time_point t1 = Clock::now();
+            uint8_t* const place = ring_ + (size_t) i * place_;
+            std::memcpy(place, c.src, c.bytes);
+            ms_wait_ += std::chrono::duration<double, std::milli>(t1 - t0).count();
+            ms_copy_ += AdaptTiming::since(t1);
+            if ((e = adapt_copy_h2d(c.dst, place, c.bytes, stream_)) != cudaSuccess) break;
+            if ((e = cudaEventRecord(done_[i], stream_)) != cudaSuccess) break;
+            used_[i] = true;
+        }
+        if (e == cudaSuccess) e = cudaEventRecord(landed_, stream_);
+        if (e != cudaSuccess) {
+            std::fprintf(stderr, "strata serve: STRATA_ADAPT_BOUNCE: an adaptive swap copy failed: %s\n", cudaGetErrorString(e));
+            failed_.store(true, std::memory_order_release);
+        }
+    }
+    size_t place_ = 0;
+    int device_ = -1;
+    cudaStream_t stream_ = nullptr;
+    cudaEvent_t landed_ = nullptr;
+    uint8_t* ring_ = nullptr;
+    std::array<cudaEvent_t, kPlaces> done_{};
+    std::array<bool, kPlaces> used_{};
+    unsigned next_ = 0;
+    std::vector<Copy> todo_, work_;   // the round's list; the helper's (never both at once: see `issued`)
+    double ms_copy_ = 0, ms_wait_ = 0;
+    std::atomic<bool> failed_{false};
+    std::unique_ptr<JobThread> job_;   // last: gone first
+};
+
 // ---- --serve's conversation cache.  A chat or an agent sends the whole conversation again with every request, and
 // reading it again is what made a long session wait minutes for every turn.  What a sequence leaves behind splits in
 // two, and only one half needs copying:
@@ -21751,6 +21916,9 @@ int main(int argc, char** argv) {
         promo_cd.resize((size_t) std::max<int64_t>(0, xcache.full_slots()));
         int adapt_active_slots = 1;
         bool res_patch_ready = false;
+        AdaptTiming atiming;    // STRATA_ADAPT_TIMING=1
+        if (const char* v = ::strata::program::RuntimeConfig::value("STRATA_ADAPT_TIMING"); v != nullptr && std::atoi(v) != 0) atiming.on = true;
+        AdaptBounce abounce;    // STRATA_ADAPT_BOUNCE=1 (set up below, once the tier's mode is known)
         // 0.1.43 STRATA_ADAPT_OVERLAP=1 (adapt_overlap above): the single-GPU, plain-RAM-arena decode loop only
         strata::core::AdaptGate agate;
         bool aflipped = false;   // the pending swaps are in the tables and their copies may still be landing
@@ -21848,6 +22016,8 @@ int main(int argc, char** argv) {
                 }
                 return;
             }
+            if (!abounce.issued(wait)) return;   // STRATA_ADAPT_BOUNCE: adapt_ev is this round's once the helper has queued every copy
+            if (abounce.failed()) return;        // these experts are never used; the loop ends the request
             if (wait) cudaEventSynchronize(adapt_ev);
             else if (cudaEventQuery(adapt_ev) != cudaSuccess) return;
             for (auto& st : stages)
@@ -22080,6 +22250,11 @@ int main(int argc, char** argv) {
         // the VRAM tier follows the conversation (the same rule as the speculative loop below)
         auto adapt = [&](const std::vector<float>& usage_snap) -> bool {
             if (!pending.empty()) return true;   // the previous swaps are still in flight
+            const Clock::time_point at0 = atiming.on ? Clock::now() : Clock::time_point{};
+            if (atiming.on && atiming.spawned != Clock::time_point{}) {
+                atiming.ms_start += std::chrono::duration<double, std::milli>(at0 - atiming.spawned).count();
+                atiming.spawned = {};
+            }
             if (remote_opt && !remote_opt->adapt(usage_snap, host_res, pending, o.adapt_swaps, *srcp)) return false;
             const bool zs_on = adapt_zero_stall;
             if (zs_on) {
@@ -22219,11 +22394,20 @@ int main(int argc, char** argv) {
             }
             std::sort(swaps.begin(), swaps.end(), [](const Swap& a, const Swap& b) { return a.gain > b.gain; });
             if ((int) swaps.size() > swap_cap) swaps.resize((size_t) swap_cap);
-            if (zs_on && !swaps.empty() && ev_adapt_fence != nullptr) {
+            if (atiming.on) atiming.ms_pick += AdaptTiming::since(at0);
+            const bool fenced = zs_on && !swaps.empty() && ev_adapt_fence != nullptr;
+            if (fenced) {
                 // Fence adapt_stream behind ver.stream() so no active compute kernel can ever race with victim slot overwrites.
+                const Clock::time_point tf0 = atiming.on ? Clock::now() : Clock::time_point{};
                 (void) cudaEventRecord(ev_adapt_fence, ver.stream());
                 (void) cudaStreamWaitEvent(adapt_stream, ev_adapt_fence, 0);
+                if (atiming.on) atiming.ms_fence += AdaptTiming::since(tf0);
             }
+            // one copy into the primary card's cache; STRATA_ADAPT_TIMING times it
+            auto copy_in = [&](void* dst, const uint8_t* b, size_t bytes, int64_t layer, int64_t expert) -> cudaError_t {
+                if (!atiming.on) return adapt_copy_h2d(dst, b, bytes, adapt_stream);
+                return atiming.copy(dst, b, bytes, adapt_stream, srcp->pinned(layer, expert), fenced ? ev_adapt_fence : nullptr);
+            };
             if (aov) {   // 0.1.43: the copies go in layer order and each layer's landing is told to the verify window
                 std::stable_sort(swaps.begin(), swaps.end(), [](const Swap& a, const Swap& b) { return a.layer < b.layer; });
                 agate.landed.store(-1, std::memory_order_release);
@@ -22317,6 +22501,16 @@ int main(int argc, char** argv) {
                     }
                 } else {
                     const uint8_t* b = srcp->blob_stable(s.layer, s.in);
+                    if (abounce.on() && slot >= 0 && b != nullptr && !srcp->pinned(s.layer, s.in)) {   // STRATA_ADAPT_BOUNCE: posted after the loop
+                        abounce.add(xcache.device_slot(slot), b, (size_t) elay.blob_bytes(s.layer, s.in));
+                        ++atiming.handed;
+                        main_live = true;
+                        host_res[out] = strata::core::kNotResident;
+                        srcp->prefetch(s.out_layer, s.out);
+                        pending.emplace_back((int32_t) in, slot);
+                        if (!drive.d.in_flight.empty()) drive.d.in_flight[in] = 1;
+                        continue;
+                    }
                     if (dma_mode != 0 && slot >= 0 && b != nullptr) {
                         cp_dst.push_back(xcache.device_slot(slot));
                         cp_src.push_back(b);
@@ -22329,9 +22523,8 @@ int main(int argc, char** argv) {
                         continue;
                     }
                     if (slot < 0 || b == nullptr ||
-                        adapt_copy_h2d(dst_cache->device_slot(slot), b,
-                                       (size_t) elay.blob_bytes(s.layer, s.in),
-                                       gs ? gs->adapt_stream : adapt_stream) != cudaSuccess) {
+                        (gs ? adapt_copy_h2d(dst_cache->device_slot(slot), b, (size_t) elay.blob_bytes(s.layer, s.in), gs->adapt_stream)
+                            : copy_in(dst_cache->device_slot(slot), b, (size_t) elay.blob_bytes(s.layer, s.in), s.layer, s.in)) != cudaSuccess) {
                         std::fprintf(stderr, "strata serve: adaptive swap copy failed (layer %d, slot %d, pinned %d): %s\n",
                                      (int) s.layer, (int) slot, pin_live.empty() ? 0 : 1, cudaGetErrorString(cudaGetLastError()));
                         return false;
@@ -22344,6 +22537,16 @@ int main(int argc, char** argv) {
                 const int stn = multi_gpu ? stage_of(s.layer) : 0;   // the swap stays in the layer's own cache
                 GpuStage* gs = stn > 0 ? stages[(size_t) stn - 1].get() : nullptr;
                 const strata::core::OnDevice on(gs ? gs->dev : -1);
+                if (abounce.on() && slot >= 0 && b != nullptr && !srcp->pinned(s.layer, s.in)) {   // STRATA_ADAPT_BOUNCE: posted after the loop
+                    abounce.add(xcache.device_slot(slot), b, (size_t) strata::kernels::cpu::expert_layout().blob_bytes(s.layer));
+                    ++atiming.handed;
+                    main_live = true;
+                    host_res[out] = strata::core::kNotResident;
+                    srcp->prefetch(s.layer, s.out);
+                    pending.emplace_back((int32_t) in, slot);
+                    if (!drive.d.in_flight.empty()) drive.d.in_flight[in] = 1;
+                    continue;
+                }
                 if (dma_mode != 0 && slot >= 0 && b != nullptr) {
                     cp_dst.push_back(xcache.device_slot(slot));
                     cp_src.push_back(b);
@@ -22355,10 +22558,10 @@ int main(int argc, char** argv) {
                     if (!drive.d.in_flight.empty()) drive.d.in_flight[in] = 1;   // STRATA_ADAPT_FETCH leaves it alone
                     continue;
                 }
+                const size_t in_bytes = (size_t) strata::kernels::cpu::expert_layout().blob_bytes(s.layer);
                 if (slot < 0 || b == nullptr ||
-                    adapt_copy_h2d(gs ? gs->cache.device_slot(slot) : xcache.device_slot(slot), b,
-                                   (size_t) strata::kernels::cpu::expert_layout().blob_bytes(s.layer),
-                                   gs ? gs->adapt_stream : adapt_stream) != cudaSuccess) {
+                    (gs ? adapt_copy_h2d(gs->cache.device_slot(slot), b, in_bytes, gs->adapt_stream)
+                        : copy_in(xcache.device_slot(slot), b, in_bytes, s.layer, s.in)) != cudaSuccess) {
                     std::fprintf(stderr, "strata serve: adaptive swap copy failed (layer %d, slot %d, pinned %d): %s\n",
                                  (int) s.layer, (int) slot, pin_live.empty() ? 0 : 1, cudaGetErrorString(cudaGetLastError()));
                     return false;
@@ -22405,7 +22608,7 @@ int main(int argc, char** argv) {
                 if (zs_on) {
                     for (const auto& pr : pending) promo_cd.mark_promoted(pr.second);
                 }
-                cudaEventRecord(adapt_ev, adapt_stream);
+                if (!abounce.post()) cudaEventRecord(adapt_ev, adapt_stream);   // (posted: the helper records it; nothing below uses the stream)
             }
             // #2188: hand the copies and their landing signals to the GPU now.  WDDM batches a stream's work until a
             // driver call flushes it, and the verify window only spins on the pinned int (Linux submits at once: no-op)
@@ -22425,6 +22628,10 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "strata serve: %s\n", perr.c_str());
                     return false;
                 }
+            }
+            if (atiming.on) {
+                ++atiming.rounds;
+                atiming.ms_round += AdaptTiming::since(at0);
             }
             return true;
         };
@@ -22525,6 +22732,28 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata serve: adaptive tier: blocking, and the asynchronous tier is tried once the session "
                                      "shows the swaps hold the windows up (--adapt-async 0 or STRATA_ADAPT_ASYNC=0: never)\n");
             }
+        }
+        // STRATA_ADAPT_BOUNCE=1 (opt-in; AdaptBounce): only where a round's copies land whenever they are done (zero-stall), on one GPU,
+        // from the RAM arena, whose blobs never move
+        if (const char* v = ::strata::program::RuntimeConfig::value("STRATA_ADAPT_BOUNCE"); v != nullptr && std::atoi(v) != 0) {
+            const char* off = drive.d.usage.empty() ? "the adaptive tier is off"
+                            : !adapt_zero_stall ? "the tier waits for its copies in this mode (it needs STRATA_ADAPT_ZERO_STALL and no STRATA_ADAPT_OVERLAP)"
+                            : srcp != &arena_src ? "the experts do not come from the RAM arena"
+                            : peer.valid() ? "--peer-device"
+                            : !ahomes.empty() ? "the asynchronous tier copies on its own thread"
+                            : pin_blobs_on() ? "STRATA_ARENA_MMAP=1 page-locks the swaps' sources itself" : nullptr;
+            int64_t pageable = 0;
+            for (int64_t l = 0; off == nullptr && l < g.n_layers; ++l)
+                for (int64_t e = 0; e < g.n_expert; ++e) pageable += !srcp->pinned(l, e);
+            if (off == nullptr && pageable == 0) off = "every expert is page-locked already";
+            int dev = 0;
+            if (off == nullptr && (cudaGetDevice(&dev) != cudaSuccess ||
+                                   !abounce.init((size_t) strata::kernels::cpu::expert_layout().max_blob, dev, adapt_stream, adapt_ev)))
+                off = "the page-locked ring could not be allocated";
+            if (off != nullptr) std::fprintf(stderr, "strata serve: STRATA_ADAPT_BOUNCE=1 is off: %s\n", off);
+            else
+                std::fprintf(stderr, "strata serve: STRATA_ADAPT_BOUNCE=1: the adaptive tier copies the %lld experts that are not page-locked on a helper "
+                                     "thread, through a ring of %.1f MiB\n", (long long) pageable, (double) abounce.ring_bytes() / 1048576.0);
         }
         strata::core::AdaptAsyncSelf asw;   // the session's choice between the two tiers (adapt_async_default.hpp)
         if (a_self && !ahomes.empty()) asw.arm();
@@ -26879,7 +27108,7 @@ int main(int argc, char** argv) {
             if (adapt_run.th.joinable()) {
                 const Clock::time_point wa = Clock::now();
                 adapt_run.th.join();
-                if (!adapt_run.ok) {
+                if (!adapt_run.ok || abounce.failed()) {
                     std::printf("ERR an adaptive refill failed\n");
                     return false;
                 }
@@ -33302,6 +33531,10 @@ int main(int argc, char** argv) {
                 return true;
             };
             apply_pending(true);
+            if (abounce.failed()) {
+                std::printf("ERR an adaptive refill failed\n");
+                return 1;
+            }
             const auto drain_t0 = Clock::now();
             const bool drained_ok = adapt_tick(true);
             // 149: how long the request waited for the adaptive round still in flight (in the prompt's time)
@@ -37178,6 +37411,7 @@ int main(int argc, char** argv) {
                 if (!drive.d.usage.empty() && !tier_rests() && !ajob && pending.empty() && ((rounds + 1) % o.adapt_iv(rounds)) == 0) {
                     adapt_active_slots = 1;
                     auto usnap = snapshot_usage();
+                    if (atiming.on) atiming.spawned = Clock::now();
                     adapt_thr = std::thread([&, u = std::move(usnap)] { strata::platform::name_this_thread("strata-adapt"); strata::aux_cpus::pin_current_thread(); adapt_ok = adapt(u); });
                 }
                 bool commit_ok = false;
@@ -37439,7 +37673,7 @@ int main(int argc, char** argv) {
                     dt_adapt_join += asw_join;
                     asw_wait_ms += asw_join;
                 }
-                if (!adapt_ok) {
+                if (!adapt_ok || abounce.failed()) {
                     std::printf("ERR an adaptive refill failed\n");
                     return 1;
                 }
@@ -38483,6 +38717,10 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata serve: decode expert cache hit rate: %.1f%% (%lld hits / %lld lookups)%s\n",
                              100.0 * (double) req_hits / (double) req_look,
                              (long long) req_hits, (long long) req_look, off);
+            }
+            if (atiming.on) {   // STRATA_ADAPT_TIMING, since the last request
+                const std::pair<double, double> ring = abounce.take_times();
+                atiming.report(ring.first, ring.second);
             }
             if (drive.d.tail_experts > 0)   // STRATA_ROUTE_TAIL_SKIP, cumulative
                 std::fprintf(stderr, "strata serve: route tail skip: %lld missed experts skipped (%lld entries) since the "
