@@ -335,6 +335,7 @@ them in the server config's `env`, or in the shell.
 | `STRATA_SELECT_WMMA=1` | gfx12 | Off | Matrix-core block scorer for the QSA top-k; selects slightly differently |
 | `STRATA_HC_Q8` | gfx12, gfx11 (RX 7000), gfx1151 | On | 8-bit hyper-connection weights; `=0` restores the bf16 read ([below](#strix-halo-8-bit-hyper-connection-weights-default-on-gfx1151)) |
 | `STRATA_GDN_CHUNKED=1` | gfx11 | Off | Chunked prompt GDN (next section) |
+| `STRATA_PA_PAIRS=1` | gfx1100 | Off | QSA prompt attention for two queries at a time, Qwen4-35B-A3B with int8 KV ([below](#opt-in-prompt-attention-for-two-queries-at-a-time-strata_pa_pairs1)). Changes the output bits |
 | `STRATA_PF_GEMM`, `STRATA_PF_PAD` | gfx11 only | Off | RDNA4 runs neither; the engine does not pad where no kernel reads the stride |
 | `STRATA_HIP_ROUTER_OLD=1` | all HIP | Off | Run the portable MoE router kernel instead of the fast one |
 | `STRATA_PREFILL_WARM=0` | all | On | Turn off the warm-up BF16 and FP16 products run while the expert arena loads |
@@ -387,6 +388,17 @@ cmake --build build-hip --target hip_gdn_chunked hip_gdn_rec_head
 ctest --test-dir build-hip -R 'hip_gdn_(chunked|rec_head)' --output-on-failure
 for i in 1 2 3; do ./build-hip/hip_gdn_chunked --bench-default; ./build-hip/hip_gdn_chunked --bench; done
 ```
+
+### Opt-in prompt attention for two queries at a time (`STRATA_PA_PAIRS=1`)
+
+Every token of a prompt reads its own cells, up to 2,051 of them. The general matrix-core program works on one query per wave
+and uses half of what a gfx11 matrix instruction can do. With this switch the two halves of a wave serve two queries.
+
+It runs on gfx1100 with `--kv int8`, in the engine built for Qwen4-35B-A3B, where `STRATA_HIP_WMMA=1` and `STRATA_PA_FAST=1`
+hold (the engine sets both on a discrete gfx1100). Everywhere else the general program runs. The engine prints a line with the
+first prompt that takes this path. The sums are added in another order, so the output bits differ. Speed and quality were not
+measured in this version. `hip_attn_pairs` compares it with FP64 and with the general program; `--time` prints ms per call.
+The program is by [6Xkljk8Vj7Tk1k4](https://github.com/6Xkljk8Vj7Tk1k4/Strata) (commit 0ee261839).
 
 ### Exact long-prompt QSA scorer
 
@@ -741,6 +753,43 @@ card, or a machine with another GPU visible to strata, prints one refusal line a
 
 Like the CUDA Q4_OPT build it changes the answers in the last bits: the router on the logits picks the same experts as the full
 softmax, but its weights are within fp32 rounding of it, so greedy text can diverge after some tokens.
+
+### `STRATA_XTX_Q4_PF`: a long prompt's experts on the matrix cores (RX 7900 XTX and RX 7900 XT)
+
+Off by default. On these cards the fused prompt kernels do not take every expert pair of the Qwen4 files. An IQ4_XS gate/up with a Q4_K
+down runs on the int8 expert kernels, and Q3_K with Q3_K is dequantized to FP16 and multiplied expert by expert. This switch runs them
+on the grouped matrix-core kernels instead, the ones `STRATA_KQP_STRIX=1` uses on Strix Halo.
+
+| Value | What runs |
+| --- | --- |
+| `fp16` | every K-quant and i-quant pair on the FP16 kernels |
+| `int8` | the pairs `STRATA_PF_F16=2` does not take, on the int8 kernels (not IQ1_M, not a Q5_0 down; a Q8_0 down keeps its FP16 kernel) |
+| unset, `0` | nothing changes |
+
+It needs neither `STRATA_XTX_Q4=1` nor `STRATA_RDNA23=1`, and `STRATA_PF_FUSED=0` still turns every grouped kernel off. The RX 7900 XT is
+the same chip with 84 CUs and 20 GB; the kernels take the CU count from the card and check their buffers, so they do not depend on
+either. Every other card, the RX 7900 GRE included, prints one refusal line and runs as before.
+
+Both values change the answers. The one measurement so far is the author's, with `fp16` on another card and another file:
+
+> **Measured by the author of the change, not repeated here:** RX 7900 XTX (303 W cap), Qwen4-35B-A3B Q3_K_XL, `--kv int8`, ROCm 7.2.1,
+> 0.2.44, two runs each.
+
+| New prompt tokens | Without | With |
+| ---: | ---: | ---: |
+| 1,000 | 0.63 s | 0.29 s |
+| 4,000 | 1.27 s | 0.75 s |
+| 16,000 | 3.98 s | 3.13 s |
+| 62,000 | 11.24 s | 9.23 s |
+
+Not measured: speed or answer quality on the RX 7900 XT, and the `int8` value on any card. An earlier trial on an RX 7900 XT put only the
+Q4_K downs on the same FP16 kernel. The answers moved away from the default int8 path's, while a kernel test found the FP16 kernel closer
+to an FP64 reference than the int8 one (relative RMS 6.2e-4 against 1.5e-2). No end-to-end check against a reference that is
+independent of both has been run, so compare the answers yourself before you rely on it.
+
+**With `STRATA_PA_PAIRS=1`.** The two switches work on different kernels: this one on the experts, the other on the QSA prompt attention.
+They share no buffer (`mixed_h` and `H` here, the free `attn` rows there), so the time each one saves should add. Test all four
+combinations before you use both: each changes the answers on its own, and their errors can add too. Not measured together.
 
 ## gfx906 (Instinct MI50 / MI60, Radeon VII): wave64, built from source
 
