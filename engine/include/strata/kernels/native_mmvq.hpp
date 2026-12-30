@@ -147,6 +147,21 @@ void native_q6_k_packed_register(const void* gguf_weights, const void* packed, i
 void native_q6_k_packed_unregister(const void* gguf_weights);
 bool native_q6_k_pack(const void* weights, int n_in, int n_out, const char* what);
 void native_q6_k_unpack(const void* weights);
+/// STRATA_Q6_INPLACE=1 (opt-in, HIP, needs STRATA_Q6_PACKED=1): the planes replace the GGUF blocks in the matrix's own
+/// allocation instead of standing beside them, so the packed kernels run at the VRAM of one head. Off where another
+/// kernel reads the blocks first (STRATA_KQP_*, STRATA_R9700_Q4, STRATA_HALO_Q4's fast form).
+/// native_q6_k_inplace_eligible: the switch is on and the shape is one native_q6_k_pack takes.
+bool native_q6_k_inplace_enabled();
+bool native_q6_k_inplace_eligible(int n_in, int n_out);
+/// Packs in place. The caller must have allocated native_q6_k_packed_bytes(n_in, n_out) at `weights` (the planes are
+/// aligned: up to 765 bytes more than the blocks) and calls native_q6_k_unpack before it frees them. false: the blocks
+/// are still there. Throws when a failed write left neither layout.
+bool native_q6_k_pack_in_place(void* weights, int n_in, int n_out, const char* what);
+/// Is `weights` a Q6_K matrix packed in place (its GGUF blocks are gone)? Only native_mmvq / native_mmvq_il /
+/// native_q6_k_mmvq read such a matrix (all of its rows or the first n_out of them).
+bool native_q6_k_is_inplace(const void* weights);
+/// GGUF rows `rows[0..n)` of a matrix packed in place, rebuilt in host memory (what gather_rows reads from the blocks).
+bool native_q6_k_inplace_rows(const void* weights, const int32_t* rows, int64_t n, void* gguf_rows);
 
 /// STRATA_Q45_PACKED=1 (default on GB10 sm_121; =0 disables): lossless load-time repack of Q4_K (12) / Q5_K (13)
 /// dense projections into lane-coalesced planar qs / (qh) / scales / dm planes for 1-warp streaming decode MMVQ

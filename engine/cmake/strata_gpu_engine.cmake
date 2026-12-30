@@ -796,6 +796,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_test(NAME hip_prefill_gr_write_norm_parity COMMAND hip_prefill_gr_write_norm_parity)
     set_tests_properties(hip_prefill_gr_write_norm_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
     list(APPEND _strata_hip_tests hip_prefill_gr_write_norm_parity)
+    # STRATA_Q6_INPLACE: a Q6_K head packed in its own allocation against the GGUF-layout kernels and the packed copy, bitwise
+    # (--bench N_IN times it at the output head's size)
+    add_executable(hip_q6_inplace_parity tests/hip/q6_inplace_parity.cpp)
+    target_link_libraries(hip_q6_inplace_parity PRIVATE strata_kernels strata_hip_runtime)
+    add_test(NAME hip_q6_inplace_parity COMMAND hip_q6_inplace_parity)
+    set_tests_properties(hip_q6_inplace_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+    list(APPEND _strata_hip_tests hip_q6_inplace_parity)
     # S6: the AMD fast router against the portable kernel, bitwise
     add_executable(hip_router_fast tests/hip/router_fast.cpp)
     target_link_libraries(hip_router_fast PRIVATE strata_kernels strata_hip_runtime)

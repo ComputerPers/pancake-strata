@@ -354,6 +354,22 @@ warm server, median of 9 answers of 128 tokens: 5,433 -> 5,923 expert slots, dec
 93.7 -> 97.2 tok/s without, 8K prompt 2,851 -> 3,083 tok/s. A pack with few Q8_0 dense matrices has little to win back (ISTA-DASLab
 IQ3_S: 6 matrices, 51 MiB). It stays opt-in; it was measured on this one card only.
 
+### Opt-in in-place Q6_K output head (`STRATA_Q6_INPLACE=1`)
+
+With `STRATA_Q6_PACKED=1` (the default on discrete gfx11) the packed kernels read a second copy of a Q6_K output head: 398 MiB on
+Qwen4-35B-A3B, 497 MiB on Flash-Next. When the experts do not all fit on the card, the engine leaves that copy out (the start log
+says `A13: skipping duplicate packed Q6_K output head copy`) and the head runs on the kernels that read the GGUF layout.
+`STRATA_Q6_INPLACE=1` rewrites the head as packed planes inside its own allocation, so the packed kernels run at the memory of one
+head. A Q6_K draft-head subset (MTP or DFlash2) is packed the same way, which saves its second copy (213 MiB for 106,299 tokens on
+Flash-Next); the expert cache is sized with that. The output head itself frees no memory against the default when the experts are
+partial, because the default then has no copy either.
+
+The packed kernels give the same bits as the portable GGUF-layout kernel (`hip_q6_inplace_parity`). The gfx11 default for an unpacked
+head (`STRATA_HIP_FAST_DEC=1`) adds in another order, so its last bits can differ from both. AMD only; it has no effect with
+`STRATA_Q6_PACKED=0`, `STRATA_HALO_Q4`, `STRATA_KQP_*` or `STRATA_R9700_Q4`. When a model and its packed copies do not fit on one card,
+the launcher normally sets `STRATA_Q6_PACKED=0`; with `STRATA_Q6_INPLACE=1` it leaves that setting alone. On a card with no room left for
+experts the head can still move to host memory: its GGUF rows are rebuilt first. Off by default: no speed has been measured yet.
+
 ### Opt-in chunked prompt GDN on gfx11
 
 `STRATA_GDN_CHUNKED=1` runs the prompt's gated DeltaNet recurrence in 16-token chunks on the gfx11 matrix cores, with FP16

@@ -14,6 +14,11 @@ std::size_t native_q6_k_packed_bytes(int, int) { return 0; }
 void native_q6_k_pack_host(const void*, void*, int, int) {}
 void native_q6_k_packed_register(const void*, const void*, int, int) {}
 void native_q6_k_packed_unregister(const void*) {}
+bool native_q6_k_inplace_enabled() { return false; }
+bool native_q6_k_inplace_eligible(int, int) { return false; }
+bool native_q6_k_pack_in_place(void*, int, int, const char*) { return false; }
+bool native_q6_k_is_inplace(const void*) { return false; }
+bool native_q6_k_inplace_rows(const void*, const int32_t*, int64_t, void*) { return false; }
 
 bool native_q45_k_packed_enabled() { return false; }
 std::size_t native_q45_k_packed_bytes(int, int, int) { return 0; }

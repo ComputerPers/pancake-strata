@@ -87240,6 +87240,38 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_Q6_INPLACE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/native_mmvq.cu",
+     "line": 5423,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:357",
+    "docs/AMD_HIP.md:362",
+    "docs/AMD_HIP.md:370"
+   ],
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "HIP only, needs STRATA_Q6_PACKED=1: a Q6_K output head and the MTP / DFlash2 draft-head subsets are packed inside their own allocation, so the packed kernels run with no second copy. Refused with STRATA_HALO_Q4 (fast form), STRATA_KQP_* and STRATA_R9700_Q4. No speed measured yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_Q6_PACKED",
    "backends": [
     "cuda-hip",

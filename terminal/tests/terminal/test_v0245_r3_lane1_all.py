@@ -78,6 +78,14 @@ class TestA1SafeCardEnvAllRules(unittest.TestCase):
         )
         self.assertEqual(r["STRATA_Q8_PACKED"], "0")
         self.assertEqual(r["STRATA_Q6_PACKED"], "0")
+        # STRATA_Q6_INPLACE=1 has no second Q6_K head and needs the packed kernels: only the Q8_0 copies are turned off
+        for value, gpus, want in (("1", [0], None), ("0", [0], "0"), ("1", [0, 1], "0")):
+            r = qwen4_card_env.safe_card_env(
+                {"backend": "hip", "gpus": gpus}, existing_env={"STRATA_Q6_INPLACE": value}, platform="linux", archs=["gfx1100"],
+                k_packed_spills=True,
+            )
+            self.assertEqual(r["STRATA_Q8_PACKED"], "0")
+            self.assertEqual(r.get("STRATA_Q6_PACKED"), want)
 
         # 4. a14: Linux Radeon streaming experts
         r = qwen4_card_env.safe_card_env(
