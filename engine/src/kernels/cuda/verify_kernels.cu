@@ -5446,8 +5446,25 @@ namespace {
 constexpr unsigned kL2PfChunk = 16384;   // bytes one bulk prefetch covers
 // BW-5: one thread per 16 KiB chunk (strided); the hint is asynchronous, so the kernel itself ends in a few microseconds
 // while the L2 fills.  Nothing is read into registers and nothing is written.
+// HIP has no such hint: 32 threads read one dword of every 64 bytes of a 16 KiB chunk and drop it.  Plain loads: a volatile or
+// non-temporal load would ask the Infinity Cache not to keep the line.
 __global__ void l2_prefetch_kernel(const L2PrefetchSet s, unsigned total_chunks) {
-#if !defined(__HIPCC__)
+#if defined(__HIPCC__)
+    const unsigned lane = threadIdx.x % 32;
+    for (unsigned c = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32; c < total_chunks; c += gridDim.x * (blockDim.x / 32)) {
+        int r = 0;
+        while (r + 1 < s.n && s.first_chunk[r + 1] <= c) ++r;
+        const unsigned long long off = (unsigned long long) (c - s.first_chunk[r]) * kL2PfChunk;
+        const unsigned long long last = s.bytes[r] - 4;   // the last dword of the range (bytes is a multiple of 16)
+        unsigned x = 0;
+#pragma unroll
+        for (unsigned k = 0; k < kL2PfChunk / (32 * 64); ++k) {
+            const unsigned long long o = off + (k * 32 + lane) * 64;
+            x ^= *reinterpret_cast<const unsigned*>(s.ptr[r] + (o < last ? o : last));
+        }
+        asm volatile("" :: "v"(x));   // keeps the loads
+    }
+#else
     for (unsigned c = blockIdx.x * blockDim.x + threadIdx.x; c < total_chunks; c += gridDim.x * blockDim.x) {
         int r = 0;
         while (r + 1 < s.n && s.first_chunk[r + 1] <= c) ++r;
@@ -5460,8 +5477,6 @@ __global__ void l2_prefetch_kernel(const L2PrefetchSet s, unsigned total_chunks)
         for (unsigned long long o = 0; o < len; o += 128) asm volatile("prefetch.global.L2 [%0];" ::"l"(a + o));
 #endif
     }
-#else
-    (void) s; (void) total_chunks;
 #endif
 }
 }  // namespace
@@ -5476,7 +5491,12 @@ void l2_prefetch_ranges(const L2PrefetchSet& set, void* stream) {
     }
     s.first_chunk[s.n] = total;
     if (total == 0) return;
-    static const int blocks_env = [] { const char* e = std::getenv("STRATA_L2_PF_BLOCKS"); return e != nullptr ? std::atoi(e) : 8; }();
+#if defined(__HIPCC__)
+    constexpr int kBlocks = 40;
+#else
+    constexpr int kBlocks = 8;
+#endif
+    static const int blocks_env = [] { const char* e = std::getenv("STRATA_L2_PF_BLOCKS"); return e != nullptr ? std::atoi(e) : kBlocks; }();
     const unsigned blocks = (unsigned) std::max(1, std::min(blocks_env, 64));
     l2_prefetch_kernel<<<blocks, 128, 0, (cudaStream_t) stream>>>(s, total);
     check("l2_prefetch_ranges");
