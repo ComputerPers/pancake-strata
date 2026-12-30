@@ -81,6 +81,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [6Xkljk8Vj7Tk1k4](https://github.com/6Xkljk8Vj7Tk1k4/Strata), commit 0ee261839 (MIT).
 - The joined decode and draft launches for AMD RDNA3 (`STRATA_XTX_FUSE`, `STRATA_GUMBEL_FAST`) are ported from
   [routhjim/Strata](https://github.com/routhjim/Strata), branch `xtx-qwen4` (MIT).
+- `STRATA_MTP_LOOKUP_SKIP`, no MTP draft before a prompt-lookup window: the idea is from
+  [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/856) (MIT), no code taken.
 
 ## License
 
