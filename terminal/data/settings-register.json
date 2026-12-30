@@ -114364,6 +114364,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_XTX_Q4_PF",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/xtx_q4_pf.hpp",
+     "line": 41,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:745",
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "",
+   "note": "RX 7900 XTX / XT only: fp16 = a long prompt's routed experts on the FP16 matrix-core kernels, int8 = on the int8 ones; unset or 0 = off. Changes the answers.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_ZERO_COPY_COMBINE",
    "backends": [
     "cuda-hip"

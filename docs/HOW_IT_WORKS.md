@@ -72,6 +72,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [android-imdad/Carnelian](https://github.com/android-imdad/Carnelian) (commit `3f5d75803`) by Imdad Ismail.
 - `STRATA_VERIFY_ECAP` (off by default, changes the output): the idea is from upstream PR #3545 and
   [jmnargi/Strata-V100](https://github.com/jmnargi/Strata-V100).
+- `STRATA_XTX_Q4_PF`, a prompt's experts on the matrix cores of the RX 7900 XTX and RX 7900 XT: from
+  [6Xkljk8Vj7Tk1k4/Strata](https://github.com/6Xkljk8Vj7Tk1k4/Strata) (commit `752237e19`, MIT).
 
 ## License
 
