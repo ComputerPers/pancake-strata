@@ -77,6 +77,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [xinhi6716](https://github.com/xinhi6716). The output is the same, since every guess is still checked.
 - `STRATA_MTP_LOOKUP_SKIP`, no MTP draft before a prompt-lookup window: the idea is from
   [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/856) (MIT), no code taken.
+- `STRATA_SUFFIX_KEEP`, a prompt-lookup index kept across requests: the idea is from [QEngine](https://github.com/bpx03/QEngine) (MIT) and
+  [Kinetic](https://github.com/Veloresearch/kinetic) (Apache-2.0), no code taken.
 
 ## License
 
