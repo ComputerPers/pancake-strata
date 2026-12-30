@@ -300,7 +300,7 @@ inline bool g_lfuse_gate() { static const bool on = [] { const char* v = std::ge
 inline bool g_lfuse_pair() { static const bool on = [] { const char* v = std::getenv("STRATA_LFUSE_PAIR"); return v == nullptr || v[0] != '0'; }(); return on; }
 inline bool g_qdedup() { static const bool on = [] { const char* v = std::getenv("STRATA_VERIFY_QDEDUP"); return v != nullptr && std::atoi(v) != 0; }(); return on; }
 inline bool g_sh_q8_reuse() {
-#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
+#if !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)   // HIP wave32 too
     static const bool on = [] { const char* v = std::getenv("STRATA_SH_Q8_REUSE"); return v != nullptr && strata::core::sh_q8_reuse_parse(v); }();
     return on;
 #else
@@ -5101,7 +5101,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             // Opt-in STRATA_SH_Q8_REUSE=1 (default 0=OFF, 0-ULP, +0 MiB): reuse nat_xq_ written by gr_read_group(1)
             // before ev_fork_ across all n=1..kVerifyMaxT and both sh_fork modes without requiring #8211 w64_tc.
             const bool sh_reuse_opt =
-#if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
+#if !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
                 strata::core::sh_q8_reuse_eligible(
                     g_sh_q8_reuse(), q8_ffn, strata::kernels::cpu::expert_layout().native,
                     (size_t) l < strata::kernels::cpu::expert_layout().fmt.size(),
