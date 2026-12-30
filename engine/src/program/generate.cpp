@@ -13264,6 +13264,9 @@ int main(int argc, char** argv) {
         // VMM expansion does not hit 0 MiB free VRAM under WDDM.
         if (slot_kv_elastic && o.batch >= 2)
             late_mib += std::min<int64_t>((int64_t) o.batch * 128, 512);
+        // STRATA_PCIE_STAGING above the default: the verifier takes the extra staging slots after the cache
+        if (const int64_t more = strata::core::pcie_staging_env(strata::core::Verifier::kStagingBlobs) - strata::core::Verifier::kStagingBlobs; more > 0)
+            late_mib += (more * (int64_t) blob + (int64_t(1) << 20) - 1) >> 20;
         strata::core::AutoCacheSlots auto_slots = strata::core::auto_cache_slots(
             (int64_t) free_b, reserve, blob, min_slots, late_mib);
         // #9281: when owned prefill buffers (no loan) fail heuristic pricing, fall back automatically to exact
@@ -21283,6 +21286,12 @@ int main(int argc, char** argv) {
             }
         }
         drive.d.plan = ver.plan_sink();
+        // STRATA_PCIE_CAP_STATS=1: per layer, how many missed experts a window had and which of them the staging slots left to the CPU
+        strata::core::PcieCapStats pcie_cap_stats;
+        if (const char* v = ::strata::program::RuntimeConfig::value("STRATA_PCIE_CAP_STATS"); v != nullptr && std::atoi(v) != 0) {
+            pcie_cap_stats.layers.resize((size_t) g.n_layers);
+            drive.d.cap_stats = &pcie_cap_stats;
+        }
         // Foresight swap space (STRATA_FS_SLOTS, or auto-sized compact async layer l+1 DMA ring under STRATA_KQP_SPILL=1)
         std::unique_ptr<strata::core::ForesightSwap> fs_swap;
         {
@@ -38483,6 +38492,10 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata serve: decode expert cache hit rate: %.1f%% (%lld hits / %lld lookups)%s\n",
                              100.0 * (double) req_hits / (double) req_look,
                              (long long) req_hits, (long long) req_look, off);
+            }
+            if (drive.d.cap_stats != nullptr) {   // STRATA_PCIE_CAP_STATS, since the last request (its prompt windows included)
+                std::fputs(pcie_cap_stats.report().c_str(), stderr);
+                pcie_cap_stats.clear();
             }
             if (drive.d.tail_experts > 0)   // STRATA_ROUTE_TAIL_SKIP, cumulative
                 std::fprintf(stderr, "strata serve: route tail skip: %lld missed experts skipped (%lld entries) since the "
