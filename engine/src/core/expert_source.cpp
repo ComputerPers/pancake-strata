@@ -6599,8 +6599,11 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         if (e >= 0 && e < d.n_expert) d.job_of[(size_t) e] = -1;
     }
     d.multi_misses += njobs;
-    if (fs_ring_on)   // the CPU's work of this layer is done: the next layer's likely misses may use the RAM and the link
-        d.fs->layer_done(d.src, d.layers, d.plan->ahead_ids, n_tok, k, d.host_res);
+    if (fs_ring_on) {   // the CPU's work of this layer is done: the next layer's likely misses may use the RAM and the link
+        if (d.fs->mem != nullptr && d.plan->win_rows > 0)
+            d.fs->mem->record(d.layers, d.plan->win_pos + d.plan->win_row0, n_tok, ids, k);
+        d.fs->layer_done(d.src, d.layers, d.plan->ahead_ids, n_tok, k, d.host_res, d.plan->win_pos, d.plan->win_rows, d.plan->win_last);
+    }
     ++d.layers;
     d.experts += n_tok * k;
 }
@@ -8179,26 +8182,40 @@ bool ForesightSwap::init_ring(int n, int64_t layers, int64_t experts, int device
 void ForesightSwap::layer_begin(int64_t layer) {
     std::lock_guard<std::mutex> smu_lk(smu_);
     calls.fetch_add(1, std::memory_order_release);
-    if (list_layer_ == layer) ++r_layers;
     if (row_ != nullptr) std::fill(row_, row_ + row_n_, -1);   // the GPU wrote them before it rang this layer
     row_ = nullptr;
 }
 
 void ForesightSwap::layer_done(ExpertSource* src, int64_t layer, int32_t* picks, int64_t n_tok, int64_t k,
-                               const int32_t* host_res) {
+                               const int32_t* host_res, int64_t win_pos, int64_t win_rows, bool last) {
     std::lock_guard<std::mutex> smu_lk(smu_);
+    if (!last) return;   // the window's other token group has this layer still to do
+    if (list_layer_ == layer) ++r_layers;
     if (list_layer_ == layer)
         for (int i = 0; i < list_n_; ++i) {
             gate.score(layer, list_[i].cls, list_[i].routed);
             ++r_pred;
             if (list_[i].routed) ++r_right;
+            uint64_t* w = r_who[fs_ring::witness_of(list_[i].cls)];
+            ++w[0];
+            if (list_[i].routed) ++w[1];
         }
     list_layer_ = -1;
-    if (picks == nullptr || src == nullptr || host_res == nullptr || layer + 1 >= n_layers ||
-        failed.load(std::memory_order_relaxed)) return;
-    row_ = picks;
-    row_n_ = n_tok * k;
-    const Picks p{src, layer + 1, n_tok, k, picks, calls.load(std::memory_order_relaxed)};
+    if (src == nullptr || host_res == nullptr || layer + 1 >= n_layers || failed.load(std::memory_order_relaxed)) return;
+    if (picks != nullptr) {
+        row_ = picks;
+        row_n_ = n_tok * k;
+    }
+    Picks p{src, layer + 1, n_tok, k, picks, calls.load(std::memory_order_relaxed)};
+    p.split = win_rows > n_tok;
+    if (mem != nullptr && win_rows > 0 && win_rows <= RouteMemory::kMaxRows && k <= 16 && mem->k == k &&
+        mem->forecast(layer + 1, win_pos, win_rows, mem_ids_) > 0) p.n_mem = win_rows;
+    if (p.n_mem > 0) {   // this forecast is there now: picks the GPU has not written yet are not waited for
+        if (p.ids != nullptr && !fs_ring::picks_ready(p.ids, n_tok * k)) p.ids = nullptr;
+        ring_select_locked(p, host_res + (size_t) (p.layer * n_expert));
+        return;
+    }
+    if (picks == nullptr) return;
     const int32_t* res_row = host_res + (size_t) (p.layer * n_expert);
     if (fs_ring::picks_ready(picks, n_tok * k)) { ring_select_locked(p, res_row); return; }
     {
@@ -8222,8 +8239,9 @@ bool ForesightSwap::ring_cancel(Slot& sl) {
 
 void ForesightSwap::ring_select_locked(const Picks& p, const int32_t* res_row) {
     list_layer_ = p.layer;
-    list_n_ = fs_ring::rank_picks(p.ids, p.n_tok, p.k, res_row, n_expert, gate, p.layer, list_);
+    list_n_ = fs_ring::rank_picks(p.ids, p.n_tok, p.k, res_row, n_expert, gate, p.layer, list_, p.n_mem > 0 ? mem_ids_ : nullptr, p.n_mem);
     const uint64_t now = calls.load(std::memory_order_relaxed);
+    const uint64_t ref = now + (p.split ? 1 : 0);   // the next layer's calls: now + 1, and now + 2 for the second token group
     int in_flight = 0;
     for (int i = 0; i < ring; ++i) {
         Slot& sl = slot[(size_t) i];
@@ -8239,7 +8257,7 @@ void ForesightSwap::ring_select_locked(const Picks& p, const int32_t* res_row) {
         const size_t key = (size_t) (p.layer * n_expert + c.expert);
         if (where[key] >= 0) {                       // still there from an earlier window: keep it for this layer
             Slot& sl = slot[(size_t) where[key]];
-            if (sl.issued.load(std::memory_order_acquire)) sl.last_ref = now;
+            if (sl.issued.load(std::memory_order_acquire)) sl.last_ref = ref;
             continue;
         }
         if (c.share < ring_min) { ++r_gated; continue; }
@@ -8267,7 +8285,7 @@ void ForesightSwap::ring_select_locked(const Picks& p, const int32_t* res_row) {
         sl.issued.store(false, std::memory_order_relaxed);
         sl.src = b;
         sl.bytes = (uint64_t) strata::kernels::cpu::expert_layout().blob_bytes(p.layer);
-        sl.last_ref = now;
+        sl.last_ref = ref;
         where[key] = (int16_t) best;
         ++copies;
         ++in_flight;
@@ -8294,6 +8312,13 @@ std::string ForesightSwap::report() const {
                       (unsigned long long) busy, (unsigned long long) r_unpinned, (unsigned long long) pending,
                       (unsigned long long) r_cancelled, (unsigned long long) r_nopick, (unsigned long long) dropped);
         std::string r = rb;
+        if (mem != nullptr) {
+            char wb[256];
+            std::snprintf(wb, sizeof wb, "; predicted by the router only %llu (%.1f%% right), the route memory only %llu (%.1f%%), both %llu (%.1f%%)",
+                          (unsigned long long) r_who[0][0], pc(r_who[0][1], r_who[0][0]), (unsigned long long) r_who[1][0],
+                          pc(r_who[1][1], r_who[1][0]), (unsigned long long) r_who[2][0], pc(r_who[2][1], r_who[2][0]));
+            r += wb;
+        }
         if (verify) r += ", verified " + std::to_string(verify_ok) + " ok / " + std::to_string(verify_bad) + " BAD";
         return r;
     }

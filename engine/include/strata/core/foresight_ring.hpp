@@ -15,11 +15,13 @@ namespace strata::core::fs_ring {
 constexpr int kMaxPred = 32;   ///< predictions remembered per layer (the best-ranked ones)
 constexpr int kRanks = 10;     ///< best rank over the window's tokens, the last class holds the rest
 constexpr int kVotes = 3;      ///< tokens that picked the expert: 1, 2, 3 or more
-constexpr int kClasses = kRanks * kVotes;
+constexpr int kWitnesses = 3;  ///< who predicted it: the router look-ahead, the route memory (STRATA_ROUTE_MEM), both
+constexpr int kClasses = kRanks * kVotes * kWitnesses;
 
-inline int class_of(int best_rank, int votes) {
-    return std::clamp(best_rank, 0, kRanks - 1) * kVotes + std::clamp(votes, 1, kVotes) - 1;
+inline int class_of(int best_rank, int votes, int witness = 0) {
+    return witness * kRanks * kVotes + std::clamp(best_rank, 0, kRanks - 1) * kVotes + std::clamp(votes, 1, kVotes) - 1;
 }
+inline int witness_of(int cls) { return cls / (kRanks * kVotes); }
 
 /// How often a class of predictions was right, per layer.  A layer with few samples leans on the class's average over
 /// all layers, and a class with few samples starts near 0: nothing is copied before there is evidence for it.
@@ -67,25 +69,34 @@ inline bool picks_ready(const int32_t* picks, int64_t n) {
 
 /// The window's picks for `layer` ([n_tok][k], best first) as distinct experts that `res_row` (VRAM slot or -1 per
 /// expert) does not hold, most promising first.  At most kMaxPred; the best ranks are kept.
+/// `memory` ([n_mem][k], may be null): what the route memory says for the same layer.  An expert that both name is a
+/// class of its own, with the memory's rank and votes (it has seen this very text).
 inline int rank_picks(const int32_t* picks, int64_t n_tok, int64_t k, const int32_t* res_row, int64_t n_expert,
-                      const Gate& gate, int64_t layer, Pred* out) {
+                      const Gate& gate, int64_t layer, Pred* out, const int32_t* memory = nullptr, int64_t n_mem = 0) {
     int n = 0;
-    int best[kMaxPred], votes[kMaxPred];
-    for (int64_t j = 0; j < k; ++j)
-        for (int64_t t = 0; t < n_tok; ++t) {
-            const int32_t e = picks[t * k + j];
-            if (e < 0 || e >= n_expert || res_row[e] >= 0) continue;
-            int i = 0;
-            while (i < n && out[i].expert != e) ++i;
-            if (i < n) { ++votes[i]; continue; }
-            if (n == kMaxPred) continue;
-            out[n] = Pred{};
-            out[n].expert = e;
-            best[n] = (int) j;
-            votes[n++] = 1;
-        }
+    int best[kMaxPred], votes[kMaxPred], who[kMaxPred];
+    const auto add = [&](const int32_t* ids, int64_t rows, int witness) {
+        const int before = n;
+        for (int64_t j = 0; j < k; ++j)
+            for (int64_t t = 0; t < rows; ++t) {
+                const int32_t e = ids[t * k + j];
+                if (e < 0 || e >= n_expert || res_row[e] >= 0) continue;
+                int i = 0;
+                while (i < n && out[i].expert != e) ++i;
+                if (i < before && who[i] != 2) { who[i] = 2; continue; }   // the memory named it first
+                if (i < n) { if (i >= before) ++votes[i]; continue; }
+                if (n == kMaxPred) continue;
+                out[n] = Pred{};
+                out[n].expert = e;
+                best[n] = (int) j;
+                who[n] = witness;
+                votes[n++] = 1;
+            }
+    };
+    if (memory != nullptr) add(memory, n_mem, 1);
+    if (picks != nullptr) add(picks, n_tok, 0);
     for (int i = 0; i < n; ++i) {
-        out[i].cls = class_of(best[i], votes[i]);
+        out[i].cls = class_of(best[i], votes[i], who[i]);
         out[i].share = gate.share(layer, out[i].cls);
     }
     std::stable_sort(out, out + n, [](const Pred& a, const Pred& b) { return a.share > b.share; });

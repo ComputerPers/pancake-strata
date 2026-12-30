@@ -16977,6 +16977,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_FS_RING_ROUTER",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 19394,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": "1",
+   "engine_sets": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 4675
+    }
+   ],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md"
+   ],
+   "status": "opt-in",
+   "owner": "spec",
+   "note": "=0, with STRATA_ROUTE_MEM: the ring uses the route memory alone, the GPU does not apply the next layer's router. For comparisons.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_FS_SLOTS",
    "backends": [
     "cuda-hip"
@@ -97793,6 +97828,41 @@
    "status": "research",
    "owner": "core",
    "note": "[reviewed] Dump switch for routing analysis, off. [round0216/RESULTS-CPU.md:97]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ROUTE_MEM",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 19389,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 4675
+    }
+   ],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md"
+   ],
+   "status": "opt-in",
+   "owner": "spec",
+   "note": "N tokens (1: 65536; 0 or unset: off), with STRATA_FS_RING: the experts the first N positions of the context were routed to are kept in pinned RAM (4 bytes x layers x experts per token, 1.9 KB a token on Flash-Next). A window that copies text (prompt lookup from the history) takes the routes of the text it copies as the forecast for the ring's copies, beside the router look-ahead; the ring's gate learns how often each is right. Placement only. Not measured yet.",
    "retire_after": "",
    "retired_in": ""
   },

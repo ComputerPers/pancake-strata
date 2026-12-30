@@ -7323,6 +7323,10 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         cur_layer_ = want - 1;
         set_plan_slot(grp);
         if (h_ahead_ != nullptr && G == 1 && !has_active_tree()) sink_.ahead_ids = h_ahead_ + (size_t) l * max_t_ * ss.k;
+        sink_.win_pos = pos0;
+        sink_.win_rows = has_active_tree() ? 0 : T;
+        sink_.win_row0 = gtb[grp];
+        sink_.win_last = grp == G - 1;
         sink_.host_zeroes_hits = dev_pcie_run;
         sink_.want_flag = (k == 0 && do_ple && !dev_pcie_run && !layer_ar_ple) ? 0u : want;
         sink_.peer_signals_flag = false;
@@ -7776,6 +7780,8 @@ void Verifier::set_plan_slot(int grp) {
     sink_.device_hits_only = !last_batch_ && device_hits_active();
     sink_.host_zeroes_hits = false;
     sink_.ahead_ids = nullptr;
+    sink_.win_rows = 0;
+    sink_.win_last = true;
     sink_.staging_cap = per;
     const int tb = G == 2 && grp == 1 ? (last_t_ + 1) / 2 : 0;
     // STRATA_P2P_DECODE_SCATTER=1 (opt-in; #6023 had it always on): the decode peer writes its experts' outputs straight into this

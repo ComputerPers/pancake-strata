@@ -191,6 +191,9 @@ public:
     /// 0 = none, 1 = raw suffix lookup, 2 = numeric progression, 3 = json_shadow, 4 = diff_shadow, 5 = line_shadow,
     /// 6 = draft_copy_schema, 7 = draft_copy_source, 8 = series_counter
     int last_source() const { return last_source_; }
+    /// Where the last proposal was copied from: the index in history() of its first token; 0 when it was not copied from the history itself
+    /// (source 1 only, and not in the SAM mode).  Read it right after propose().
+    size_t last_from() const { return last_source_ == 1 && !sam_mode_ ? last_hit_end_ + 1 : 0; }
     size_t size() const { return hist_.size(); }
     const std::vector<int32_t>& history() const { return hist_; }
     /// Total occupied slots across the 3-gram and 6-gram hash tables (diagnostic/test helper).

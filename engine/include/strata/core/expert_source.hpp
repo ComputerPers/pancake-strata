@@ -455,6 +455,10 @@ struct GpuPlanSink {
     /// prompt, batch and pipelined window): off.  Verifier::run sets it around its own pool call only.
     int ecap = -1;
     int ecap_first = 1;
+    /// STRATA_ROUTE_MEM: the window this call belongs to (Verifier::run only; 0 rows everywhere else): its position, its rows, this
+    /// group's first row, and whether the group is the window's last one.
+    int64_t win_pos = 0, win_rows = 0, win_row0 = 0;
+    bool win_last = true;
     int32_t* ahead_ids = nullptr;    ///< Verifier::set_router_ahead: the next layer's likely experts, [n_tok][k] in mapped memory (null: none)
 };
 

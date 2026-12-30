@@ -33,6 +33,7 @@
 // A copy that has not landed when its layer is planned is not used, as above.  The router's own picks and weights are
 // never changed; as with the PCIe share, only the processor that computes an expert changes.
 #include "strata/core/foresight_ring.hpp"
+#include "strata/core/route_memory.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -102,8 +103,12 @@ struct ForesightSwap {
     void layer_begin(int64_t layer);
     /// Ring mode, the pool when it has finished `layer`: score this layer's predictions, then copy the next layer's.
     /// `picks`: [n_tok][k] in mapped memory, written by the GPU, -1 = not written yet; null = none.  The next
-    /// layer_begin sets them to -1 again.
-    void layer_done(ExpertSource* src, int64_t layer, int32_t* picks, int64_t n_tok, int64_t k, const int32_t* host_res);
+    /// layer_begin sets them to -1 again.  `win_pos`, `win_rows`: the whole window, for the route memory (0 rows: not asked).
+    /// `last` is false for a window's first token group: the next layer is predicted once, when both are done.
+    void layer_done(ExpertSource* src, int64_t layer, int32_t* picks, int64_t n_tok, int64_t k, const int32_t* host_res,
+                    int64_t win_pos = 0, int64_t win_rows = 0, bool last = true);
+    RouteMemory* mem = nullptr;              ///< STRATA_ROUTE_MEM: what each position of the context was routed to; null = off
+    uint64_t r_who[fs_ring::kWitnesses][2] = {};   ///< predictions and right ones: router look-ahead, route memory, both
 
     /// Allocates the slots on each card and starts the filler.  `card_of_layer[l]` indexes `devices` (CUDA ids).
     bool init(int slots_per_layer, int64_t layers, int64_t experts, const std::vector<int>& card_of_layer,
@@ -141,7 +146,10 @@ private:
         int64_t layer = -1, n_tok = 0, k = 0;
         int32_t* ids = nullptr;
         uint64_t call = 0;
+        int64_t n_mem = 0;                   ///< rows of mem_ids_ (0: the route memory knows nothing)
+        bool split = false;                  ///< the window has two token groups: the copy is read one call later as well
     };
+    int32_t mem_ids_[RouteMemory::kMaxRows * 16];   ///< the route memory's forecast for the layer being selected
     void ring_select_locked(const Picks& p, const int32_t* res_row);
     bool ring_cancel(Slot& sl);
     int64_t list_layer_ = -1;                ///< the layer `list_` predicts
