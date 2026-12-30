@@ -69261,11 +69261,6 @@
    "doc_mentions": [
     "docs/DETAILS.md:1353"
    ],
-   "first_commit": "",
-   "first_date": "",
-   "since": null,
-   "last_commit": "",
-   "last_date": "",
    "status": "opt-in",
    "owner": "core",
    "note": "=1: with a PCIe share fixed at 0 the decode window graphs (batch windows too) leave out each layer's PCIe part (the flag B wait, the staging copy, the grouped call over zero groups), and the pool plans no PCIe group. Same output. One GPU, not with the automatic share, STRATA_PCIE_BALANCE or --pipeline-windows; a request's own pcie_frac above 0 is not used. Unset or 0: off.",
