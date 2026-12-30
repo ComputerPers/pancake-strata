@@ -211,6 +211,7 @@ bool conversation_session_zero_prefix(SessionState& s, const ModelGeometry& g, i
 #include "strata/program/draft_kv_plan.hpp"
 #include "strata/program/message_boundary.hpp"
 #include "strata/program/reply_branch.hpp"
+#include "strata/spec/copy_lane.hpp"
 #include "strata/spec/draft_policy.hpp"
 #include "strata/spec/draft_vocab.hpp"
 #include "strata/spec/window_rule.hpp"
@@ -4689,6 +4690,21 @@ int main(int argc, char** argv) {
                          det && rep ? "--deterministic + STRATA_REPEATABLE=1" : det ? "--deterministic" : "STRATA_REPEATABLE=1",
                          share_note.c_str());
         }
+    }
+    // STRATA_COPY_LANE=1 (opt-in): the parts of the copy lane by one name; a part set by hand keeps its value (spec/copy_lane.hpp).
+    if (strata::spec::copy_lane::requested(::strata::program::RuntimeConfig::value("STRATA_COPY_LANE"))) {
+        std::string lane;
+        const int n = strata::spec::copy_lane::apply(
+            [](const char* k) { return ::strata::program::RuntimeConfig::value(k); },
+            [&](const char* k, const char* v) {
+#if defined(_WIN32)
+                _putenv_s(k, v);
+#else
+                setenv(k, v, 0);
+#endif
+                lane += std::string(" ") + k + "=" + v;
+            });
+        std::fprintf(stderr, "strata spec: STRATA_COPY_LANE=1 sets %d of its %zu parts:%s\n", n, strata::spec::copy_lane::kPartCount, lane.c_str());
     }
     // Dispatch models with dedicated engines before entering the Flash-Next path.
     for (int i = 1; i + 1 < argc; ++i) {
@@ -23753,6 +23769,10 @@ int main(int argc, char** argv) {
                          shadow_codec.encode != nullptr ? "on" : "off");
         if (draft_file_on)
             std::fprintf(stderr, "strata spec: STRATA_DRAFT_VFILE=1 active (a request may bring its files' current text for the prompt lookup)\n");
+        if (draft_file_on && ::strata::spec::copy_lane::requested(::strata::program::RuntimeConfig::value("STRATA_DRAFT_VFILE_CURSOR"))) {
+            sfx.set_file_cursor(true);
+            std::fprintf(stderr, "strata spec: STRATA_DRAFT_VFILE_CURSOR=1 active (a copy broken by an edit goes on near where it stopped)\n");
+        }
         strata::spec::DraftPolicy policy(S);   // MTP or lookup window, learned over the whole process
         strata::spec::DraftPolicy policy_idle(S);   // --draft auto: the other drafter's learned costs; swapped in with it when a request uses the other drafter
         bool policy_is_df2 = use_df2;   // which drafter's costs `policy` holds (the engine's first drafter; swapped with policy_idle when a request uses the other one)
@@ -34371,6 +34391,7 @@ int main(int argc, char** argv) {
                 policy.reset_lookup_ema();
                 const Clock::time_point tk0 = Clock::now();
                 sfx_kept = sfx_keep.begin(sfx, ids, o.turn_token);
+                sfx.set_draft_file(req_draft_file);   // (begin() sets the prompt's end; the files are this request's)
                 sfx_keep_ms = std::chrono::duration<double, std::milli>(Clock::now() - tk0).count();
             } else if (sfx_on) {
                 sfx.reset();

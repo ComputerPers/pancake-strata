@@ -172,6 +172,10 @@ public:
     /// proposal runs across it.  Where two places match equally well the later one is proposed.  Kept across reset() and
     /// set_prompt_len(); an empty list clears it.  The same list again costs a comparison, not a new index.
     void set_draft_file(const std::vector<int32_t>& tokens);
+    /// Remember where in the draft file the reply was copying (STRATA_DRAFT_VFILE_CURSOR=1).  After an edit broke the copy, two or three
+    /// tokens that fit just behind that place are enough to go on from there; without it the longest match anywhere decides.  The same idea as
+    /// set_v3()'s cursor, which knows the history only.  Not in the SAM mode.
+    void set_file_cursor(bool on) { file_cursor_ = on; }
     /// Feed verification outcome for the last proposal into per-shadow silence trackers.
     /// `source_override >= 0` attributes to that specific source (useful for pipelined windows).
     void observe(int proposed, int accepted, int source_override = -1);
@@ -253,6 +257,7 @@ private:
     size_t mask_ = 0;
     int last_match_ = 0;
     int last_source_ = 0;
+    bool file_cursor_ = false;    // set_file_cursor
     size_t last_hit_end_ = 0;
     size_t last_hit_cur_ = 0;
     size_t confirmed_end_ = 0;

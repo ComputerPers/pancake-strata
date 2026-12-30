@@ -533,6 +533,21 @@ public:
         return {};
     }
 
+    /// The best place to go on within `reach` tokens after `from` (the next token of a copy that was broken off): the longest match with the end
+    /// of `hist`, the nearest of equal ones.  Two tokens are enough close by, three further on.  Never beyond the end of that file.
+    Match match_behind(const std::vector<int32_t>& hist, size_t from, size_t reach, int max_match) const {
+        constexpr size_t kClose = 64;
+        Match best;
+        const size_t hi = std::min(tokens_.size(), from + reach + 1);
+        for (size_t j = std::max<size_t>(from, 1); j < hi && tokens_[j] != kShadowSentinel; ++j) {
+            const size_t cap = std::min({(size_t) std::max(0, max_match), hist.size(), j});
+            size_t n = 0;
+            while (n < cap && tokens_[j - 1 - n] != kShadowSentinel && tokens_[j - 1 - n] == hist[hist.size() - 1 - n]) ++n;
+            if ((int) n > best.len && n >= (j - from <= kClose ? 2u : 3u)) best = {(int) n, j};
+        }
+        return best;
+    }
+
     int emit(size_t cont_pos, int max_k, int32_t* out) const {
         int k = 0;
         const size_t N = tokens_.size();
@@ -956,6 +971,12 @@ struct SuffixDrafter::ShadowState {
     // reset_session() starts its silence tracker again and leaves the index alone.
     ShadowSam file_sam;
     SilenceTracker file_silence;
+    // set_file_cursor: the file token after the last accepted copy, and how long the history was then
+    static constexpr size_t kFileReach = 512;   ///< tokens of the file searched behind the cursor, and of the reply it stays valid for
+    static constexpr int kFileBonus = 4;        ///< what a match at the cursor counts more than its length
+    bool file_cur_on = false;
+    size_t file_cur = 0, file_cur_hist = 0;
+    size_t file_cont = 0;                       ///< where the last committed proposal of source 9 started
 
     struct ChunkData {
         bool decoded = false;
@@ -1008,6 +1029,7 @@ struct SuffixDrafter::ShadowState {
         diff_silence.reset();
         line_silence.reset();
         file_silence.reset();
+        file_cur_on = false;
         for (auto& ch : chunks) ch.clear();
         json_reply_indexed_to = 0;
         diff_reply_indexed_to = 0;
@@ -2112,7 +2134,7 @@ void SuffixDrafter::set_prompt_len(size_t prompt_len) {
 
 void SuffixDrafter::set_draft_file(const std::vector<int32_t>& tokens) {
     if (tokens.empty()) {
-        if (shadow_) shadow_->file_sam.clear();
+        if (shadow_) { shadow_->file_sam.clear(); shadow_->file_cur_on = false; }
         return;
     }
     if (!shadow_) shadow_ = std::make_unique<ShadowState>();
@@ -2121,6 +2143,7 @@ void SuffixDrafter::set_draft_file(const std::vector<int32_t>& tokens) {
         if (t < 0) t = kShadowSentinel;
     if (seq == shadow_->file_sam.tokens()) return;
     shadow_->file_sam.build(std::move(seq), /*prefer_long_cont=*/true);
+    shadow_->file_cur_on = false;
 }
 
 void SuffixDrafter::observe(int proposed, int accepted, int source_override) {
@@ -2172,7 +2195,14 @@ void SuffixDrafter::observe(int proposed, int accepted, int source_override) {
     if (src == 3) shadow_->json_silence.observe(proposed, accepted, v3_);
     else if (src == 4) shadow_->diff_silence.observe(proposed, accepted, v3_);
     else if (src == 5) shadow_->line_silence.observe(proposed, accepted, v3_);
-    else if (src == kSourceDraftFile) shadow_->file_silence.observe(proposed, accepted, v3_);
+    else if (src == kSourceDraftFile) {
+        shadow_->file_silence.observe(proposed, accepted, v3_);
+        if (accepted > 0) {   // nothing accepted: the copy stays where it was broken off
+            shadow_->file_cur = shadow_->file_cont + (size_t) accepted;
+            shadow_->file_cur_hist = hist_.size();
+            shadow_->file_cur_on = true;
+        }
+    }
     else if ((src == kSourceDraftCopySchema || src == kSourceDraftCopySource) && shadow_->draft_copy) {
         shadow_->draft_copy->observe(proposed, accepted);
     }
@@ -2697,12 +2727,18 @@ int SuffixDrafter::propose_impl(size_t committed_len, int max_k, int32_t* out, b
     // is old: on a tie with a match in the prompt the file wins, on a tie with the reply's own text the reply does.
     if (max_k > 0 && shadow_ && !shadow_->file_sam.empty() && last_source_ != kSourceSeriesCounter &&
         !(tick_silence ? shadow_->file_silence.check_and_tick() : shadow_->file_silence.is_silenced())) {
-        const ShadowSam::Match m = shadow_->file_sam.match(hist_, min_match_, max_match_);
+        ShadowSam::Match m = shadow_->file_sam.match(hist_, min_match_, max_match_);
+        if (file_cursor_ && shadow_->file_cur_on && hist_.size() <= shadow_->file_cur_hist + ShadowState::kFileReach) {
+            const ShadowSam::Match c = shadow_->file_sam.match_behind(hist_, shadow_->file_cur, ShadowState::kFileReach, max_match_);
+            const int len = std::min(c.len + ShadowState::kFileBonus, max_match_);
+            if (c.len > 0 && c.cont_pos != m.cont_pos && len > m.len) m = {len, c.cont_pos};
+        }
         const bool raw_in_prompt = last_source_ == 1 && last_hit_end_ < prompt_len_;
         if (m.len > 0 && (cur_k == 0 || m.len > last_match_ || (m.len == last_match_ && raw_in_prompt))) {
             cur_k = shadow_->file_sam.emit(m.cont_pos, max_k, out);   // match() found a continuation: at least one token
             last_match_ = m.len;
             last_source_ = kSourceDraftFile;
+            if (tick_silence) shadow_->file_cont = m.cont_pos;   // (a probe with propose_after is never observed)
             if (cur_k >= max_k && m.len >= 12) return cur_k;
         }
     }

@@ -7135,6 +7135,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_COPY_LANE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 4695,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md"
+   ],
+   "first_commit": "",
+   "first_date": "",
+   "since": null,
+   "last_commit": "",
+   "last_date": "",
+   "status": "opt-in",
+   "owner": "spec",
+   "note": "=1: sets the switches that belong together when a reply copies text the engine already holds: STRATA_MTP_LOOKUP_SKIP=8, STRATA_MTP_LOOKUP_SKIP_FULL=24, STRATA_MTP_DROP_TAIL=1, STRATA_MTP_MIN_CUM_P=0.3, STRATA_DRAFT_VFILE=1, STRATA_DRAFT_VFILE_CURSOR=1, STRATA_SUFFIX_KEEP=4. One that is set by hand, 0 included, keeps its value. Unset or 0: off. Not measured together.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_CPUEXP_ACT",
    "backends": [
     "cuda-hip"
@@ -12832,6 +12867,41 @@
    "status": "opt-in",
    "owner": "spec",
    "note": "=1: prompt lookup can also copy from the conversation's files as they are now. The engine says draft_file=1 in its INFO line; the server (serve/draft_vfile.py) then replays the conversation's read, write and edit calls into each file's current text and sends it as draft-only tokens (GEN / BGEN key draft_file=, at most 32,768). The model does not read them and the verifier checks every draft. Needs the prompt lookup (--suffix-draft above 0). CUDA / HIP engine. Unset or 0: off. Not measured yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_DRAFT_VFILE_CURSOR",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 23772,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md"
+   ],
+   "first_commit": "",
+   "first_date": "",
+   "since": null,
+   "last_commit": "",
+   "last_date": "",
+   "status": "opt-in",
+   "owner": "spec",
+   "note": "=1, with STRATA_DRAFT_VFILE=1: remember where in a file the reply was copying. After an edit broke the copy, two tokens that fit within 64 tokens behind that place (three within 512) are enough to go on from there. Drafts only; the verifier checks each one. Requests outside the batch slots; not with the SAM index. Unset or 0: off. Not measured yet.",
    "retire_after": "",
    "retired_in": ""
   },
