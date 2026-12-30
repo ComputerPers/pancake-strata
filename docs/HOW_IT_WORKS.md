@@ -74,6 +74,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [jmnargi/Strata-V100](https://github.com/jmnargi/Strata-V100).
 - `STRATA_XTX_Q4_PF`, a prompt's experts on the matrix cores of the RX 7900 XTX and RX 7900 XT: from
   [6Xkljk8Vj7Tk1k4/Strata](https://github.com/6Xkljk8Vj7Tk1k4/Strata) (commit `752237e19`, MIT).
+- `STRATA_PA_PAIRS` (off by default, changes the output): the prompt attention for two queries at a time is by
+  [6Xkljk8Vj7Tk1k4](https://github.com/6Xkljk8Vj7Tk1k4/Strata), commit 0ee261839 (MIT).
 
 ## License
 
