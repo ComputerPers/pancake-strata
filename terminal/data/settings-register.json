@@ -3217,8 +3217,7 @@
    "owner": "kernels/cuda",
    "note": "4 or 8: the INT8 decode attention kernel of STRATA_ATTN_V3=1 on wave32 AMD cards (attn_chunk_q8_v3_kernel) loads the K codes, then the V codes, of that many selected cells before it uses the first, instead of waiting for each cell in turn; the same sums in the same order. Unset, 0 or anything else = off. Not read on CUDA or by the batch-slot kernels. Speed not measured. Test: hip_attn_v3_ahead.",
    "retire_after": "",
-   "retired_in": "",
-   "since": null
+   "retired_in": ""
   },
   {
    "name": "STRATA_AUTO_NOBORROW",
