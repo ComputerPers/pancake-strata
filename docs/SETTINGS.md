@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (1059)
+## Switches you can turn on (1061)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -243,6 +243,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_GR_RDNA_Q8_MODE` | number | NVIDIA and AMD | [README.md](bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md) |
 | `STRATA_GR_SPLIT` | on / off | AMD | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_GR_V70` | number | NVIDIA and AMD | [NVIDIA_V100.md](NVIDIA_V100.md) |
+| `STRATA_GUMBEL_FAST` | number | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_HALO_Q4` | on / off | NVIDIA and AMD | [QWEN4_35B.md](QWEN4_35B.md) |
 | `STRATA_HALO_Q4_EXACT` | on / off | NVIDIA and AMD | [QWEN4_35B.md](QWEN4_35B.md) |
 | `STRATA_HALO_Q4_INJECT_EXACT` | on / off | NVIDIA and AMD | [QWEN4_35B.md](QWEN4_35B.md) |
@@ -1072,6 +1073,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_WATCHDOG_S` | text | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md) |
 | `STRATA_WDDM_BUDGET` | number | AMD, Intel Arc | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_XMXG_SMALL_BELOW` | number | Intel Arc | - |
+| `STRATA_XTX_FUSE` | number | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_XTX_Q4` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_XTX_Q4_PF` | text | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_ZERO_COPY_COMBINE` | number | NVIDIA and AMD | - |

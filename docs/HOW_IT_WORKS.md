@@ -79,6 +79,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [6Xkljk8Vj7Tk1k4/Strata](https://github.com/6Xkljk8Vj7Tk1k4/Strata) (commit `752237e19`, MIT).
 - `STRATA_PA_PAIRS` (off by default, changes the output): the prompt attention for two queries at a time is by
   [6Xkljk8Vj7Tk1k4](https://github.com/6Xkljk8Vj7Tk1k4/Strata), commit 0ee261839 (MIT).
+- The joined decode and draft launches for AMD RDNA3 (`STRATA_XTX_FUSE`, `STRATA_GUMBEL_FAST`) are ported from
+  [routhjim/Strata](https://github.com/routhjim/Strata), branch `xtx-qwen4` (MIT).
 
 ## License
 
