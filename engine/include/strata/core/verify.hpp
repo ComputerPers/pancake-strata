@@ -150,6 +150,8 @@ public:
 
     /// One window: `tokens[0..T)` at positions pos0.., the pool served per layer; `out[t]` = argmax after token t.
     /// The PLE rows are gathered here from `ss.ple_prev` and the tokens.  Captures the T-token graph on first use.
+    /// --grammar on: row t of the window just run, drawn again under `bias` (-inf where the grammar refuses).
+    bool resample_row(int t, int64_t pos0, const std::vector<float>& bias, int32_t& token, std::string& err);
     bool run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
     /// Spec S2 (STRATA_UBTREE): verify a compact T<=8 rooted tree (Bole/TreeWY GDN + QSA ancestor append).
     bool run_tree(int T, const strata::spec::TreePlan& tree, int64_t pos0, PoolMultiFn pool, void* user,
@@ -266,6 +268,15 @@ public:
     int64_t tmask_words_ = 0;
     int tmask_rows_ = 0;              // mask rows held at tmask_ (1 for the old 2-arg call, 0 when off)
     std::vector<float> tmask_row_;    // the masked head logits staged host side: tmask_rows_ rows of n_vocab_
+
+    /// pancake STRATA_VERIFY_ECAP=<n> (opt-in, changes the output; core/verify_ecap.hpp): the NEXT run's rows 1..T-1 are drafts,
+    /// so the expert pool may skip the CPU experts that only those rows name past the cap.  The decode loop says so per
+    /// window: not for a merged first window (its rows are prompt tokens), nor (grammar wave, not ported yet) while a grammar
+    /// guard enforces.  A borrow for that run only: run clears it on every path, so a window whose caller says nothing (a
+    /// prompt read, a batch or pipelined window) is never capped.
+    void set_ecap_window(bool drafts) { ecap_next_ = drafts; if (next_) next_->set_ecap_window(drafts); }
+    /// STRATA_VERIFY_ECAP as init took it: the cap per draft row, -1 off.
+    int ecap() const { return ecap_; }
 
     /// LAYER SPLIT (multi-GPU): this verifier runs layers [layer_begin, layer_end) of every window.  A stage that
     /// does not start at layer 0 takes its residual from `handoff_in` instead of embedding the tokens; a stage that
@@ -812,6 +823,10 @@ private:
     int32_t* d_spec_ = nullptr;          ///< device: kVerifyMaxT draft ids, then kVerifyMaxT q rows
     int hist_len_ = 0;
     bool head_sampling_ = true;          ///< set_head_sampling
+    // pancake STRATA_VERIFY_ECAP=<n> (opt-in, changes the output): host side only (sink_.ecap around run's pool call); the
+    // captured graphs do not change, so it costs no new capture
+    int ecap_ = -1;                        ///< init: the cap per draft row, -1 off
+    bool ecap_next_ = false;               ///< set_ecap_window: the next run's draft rows may be capped
 #if defined(STRATA_GPU_METAL)
     void* metal_ = nullptr;              ///< the Metal decode window (metal/src/engine/window.cpp): init/run/commit go there
 #endif
@@ -1015,6 +1030,7 @@ private:
     int32_t* h_pos_ = nullptr;   int32_t* m_pos_ = nullptr;     // T * n_head
     int32_t* h_commit_ = nullptr; int32_t* m_commit_ = nullptr; // [n_keep, n_keep-1, pos_0 .. pos_{T-1}]
     float* h_ple_ = nullptr;     float* m_ple_ = nullptr;       // T * n_embd
+    float* row_bias_device_ = nullptr;   ///< resample_row's masked bias
     int32_t* h_out_ = nullptr;   int32_t* m_out_ = nullptr;     // T argmax ids
     // STRATA_TAP_FILE (off by default; nothing is allocated or captured without it): the DFlash2 experiment's hook.
     // After each layer in STRATA_TAP_LAYERS (default 5,15,25,35,45) the window copies the layer's completed output

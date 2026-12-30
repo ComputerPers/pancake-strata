@@ -420,6 +420,7 @@ from serve import ready as ready_file  # noqa: E402
 from serve import owner_guard  # noqa: E402
 from serve import launch_identity  # noqa: E402
 from serve import logit_bias as bias_api  # noqa: E402
+from serve import grammar as grammar_api  # noqa: E402  (pancake --grammar on)
 from serve import lifeline  # noqa: E402
 from serve.structured import StructuredOutputError, prepare_format, format_schema, validated_json, extract_json  # noqa: E402
 from serve import responses as responses_api  # noqa: E402
@@ -750,6 +751,7 @@ def popen(what: str, args: list, role: str = "engine", **kw):
 
 # How long close() gives the engine at each step of ending it (seconds). Module values so that a test can shorten them.
 ENGINE_QUIT_WAIT_S, ENGINE_TERM_WAIT_S, ENGINE_KILL_WAIT_S = 20, 5, 20
+CLOSE_WLOCK_WAIT_S = 5.0          # close(): how long to wait for another thread's stdin write
 ENGINE_QUIT_WAIT_WSL2_S = 60.0
 
 
@@ -1346,6 +1348,13 @@ class StrataEngine:
             tl = self.__dict__.setdefault("_tl", threading.local())
             tl.last = value
 
+    @property
+    def grammar(self) -> bool:
+        """pancake --grammar on (serve/grammar.py, TEST_LEDGER.md T-315): this engine holds a request's grammar=<JSON> key - its
+        READY line said `grammar` and it runs no batch slots (it refuses a grammar there: "ERR grammar: continuous batching is
+        not supported").  False for every other engine, which is then sent no key."""
+        return bool(self.__dict__.get("can_grammar")) and not self.batch
+
     def __init__(self, exe: str, args: list[str], cwd: str | None = None, log: str | None = None,
                  env: dict | None = None, lazy: bool = False, cpus: list[int] | None = None, _attempt: int = 0,
                  retry_args: list[str] | None = None, retry_vram_args: list[str] | None = None,
@@ -1382,6 +1391,7 @@ class StrataEngine:
         self.can_stop = False           # the engine honours a STOP line mid-request (READY <ctx> stop)
         self.can_hold = False            # the engine takes GEN hold=N:ID (READY <ctx> ... hold)
         self.can_hold_batch = False      # ... and its --batch slots end at the hold too, BDONE hold (READY ... holdb)
+        self.can_grammar = False         # pancake --grammar on (READY ... grammar; serve/grammar.py)
         self.last = {}
         self.info = {}                   # INFO key=value facts (engine 0.1.8+): kv, expert slots, ... (Monitor tab)
         self.terminal_stages: list[dict] = []  # final layer ranges from this engine start's bounded stderr log
@@ -1479,6 +1489,7 @@ class StrataEngine:
                             n = 0
                         if (self.dsv41_engine or self.nemochonk_engine) and n > 1:
                             self.dsv41_multi = n
+                self.can_grammar = "grammar" in f[2:]
                 break
         loading.set()
         if self.max_context <= 0:
@@ -2088,8 +2099,12 @@ class StrataEngine:
         if device is not None and reserve_mib is None:   # per-GPU (#533): a device only makes sense with an explicit reserve.
             raise ValueError("VRAM with a device needs an explicit reserve_mib")
         cmd = "VRAM" + ("" if reserve_mib is None else f" {int(reserve_mib)}" + (f" {int(device)}" if device is not None else ""))
-        self.proc.stdin.write(cmd + "\n")
-        self.proc.stdin.flush()
+        try:                                             # a pipe that is gone (or a close() on another thread) is the engine ending, not a 500
+            with (getattr(self, "wlock", None) or contextlib.nullcontext()):
+                self.proc.stdin.write(cmd + "\n")
+                self.proc.stdin.flush()
+        except (OSError, ValueError, AttributeError):
+            raise EngineDied("the engine ended before the VRAM command") from None
         deadline = time.time() + timeout
         while True:
             try:
@@ -2250,7 +2265,7 @@ class StrataEngine:
         keys += StrataEngine._penalty_keys(sampling)
         seed = sampling.get("seed")
         if isinstance(seed, int) and seed == -1:        # standard convention: -1 asks for a fresh seed
-            seed = time.time_ns() & 0x7fffffffffffffff or 1
+            seed = secrets.randbits(63) or 1        # not the clock: Windows ticks in about 15 ms, so two requests got the same seed
         if isinstance(seed, int) and seed > 0:
             keys += f" seed={seed}"
         if hy4 or inkling:
@@ -2339,7 +2354,8 @@ class StrataEngine:
         predict = sampling.get("strata_predict")
         if isinstance(predict, list) and predict and all(isinstance(t, int) and not isinstance(t, bool) and t >= 0 for t in predict):
             keys += " prediction=" + ",".join(str(t) for t in predict)
-        return keys + StrataEngine.projection_key(sampling) + bias_api.engine_key(sampling.get("logit_bias"))
+        return keys + StrataEngine.projection_key(sampling) + bias_api.engine_key(sampling.get("logit_bias")) + \
+            grammar_api.engine_key(sampling.get(grammar_api.REQUEST_KEY))
 
     @staticmethod
     def projection_key(sampling: dict) -> str:
@@ -4041,13 +4057,16 @@ class StrataEngine:
             head = "GEN 0 prefill=1"
         line = f"{head} {','.join(str(int(t)) for t in ids)}\n"   # (a bad id stays the request's own ValueError)
         try:
-            self.proc.stdin.write(line)
-            self.proc.stdin.flush()
+            with (getattr(self, "wlock", None) or contextlib.nullcontext()):
+                self.proc.stdin.write(line)
+                self.proc.stdin.flush()
         except (OSError, ValueError, AttributeError, EngineDied):   # the pipe is gone: the engine died (not the client)
             if getattr(self, "closing", False):         # #6055: or close() closed it (a write then raises ValueError)
                 raise EngineClosing("this instance is draining; retry against the next instance") from None
             raise self._engine_died(proc0) from None
         done = False
+        # pancake --grammar on: the same line without its grammar, for an engine that cannot build it
+        regrammar = grammar_api.strip_key(line) if (sampling or {}).get(grammar_api.REQUEST_KEY) else None
         # #481: how long the engine may stay silent from here.  Until the first line: the request's first prompt
         # chunk at the slowest prompt reading on top of silence_s; a PP line resets it to its own chunk's time.
         silence = float(self.silence_s or 0)
@@ -4139,6 +4158,18 @@ class StrataEngine:
                     self._raise_if_closed_under(self.last.get("finish"), cancel)
                     return
                 elif line.startswith("ERR"):
+                    if regrammar is not None and line.startswith("ERR grammar:"):
+                        # pancake --grammar on: the engine could not build this request's grammar and ended the request before
+                        # reading it (no line before this one): the same request once more without it, as plain upstream sends it
+                        print(f"[strata] the engine refused this request's grammar ({line[4:].strip()}): sent again without one",
+                              flush=True)
+                        retry, regrammar = regrammar, None
+                        try:
+                            proc0.stdin.write(retry)
+                            proc0.stdin.flush()
+                        except (OSError, ValueError, AttributeError):
+                            raise self._engine_died(proc0) from None
+                        continue
                     done = True
                     self._raise_if_fatal_gpu(line)
                     self._swallow_trailing_done(lines_q)  # an engine that ended the request on ERR may still print its DONE
@@ -4153,9 +4184,10 @@ class StrataEngine:
                     proc = None
                 if self.can_stop and proc is not None:
                     try:
-                        proc.stdin.write(stop_line)
-                        proc.stdin.flush()
-                    except (OSError, ValueError):
+                        with (getattr(self, "wlock", None) or contextlib.nullcontext()):
+                            proc.stdin.write(stop_line)
+                            proc.stdin.flush()
+                    except (OSError, ValueError, AttributeError):
                         pass
                 # #481: never an untimed wait here - it holds the request FIFO, and an engine that lost step never
                 # answers.  An engine that honours STOP gets the current allowance in all (a STOP during a prompt
@@ -4282,9 +4314,10 @@ class StrataEngine:
         if action not in ("save", "restore") or any(c in path for c in "\r\n\0"):
             raise ValueError("invalid session command")
         try:
-            self.proc.stdin.write(f"{'SAVE' if action == 'save' else 'RESTORE'} {path}\n")
-            self.proc.stdin.flush()
-        except OSError:
+            with (getattr(self, "wlock", None) or contextlib.nullcontext()):
+                self.proc.stdin.write(f"{'SAVE' if action == 'save' else 'RESTORE'} {path}\n")
+                self.proc.stdin.flush()
+        except (OSError, ValueError, AttributeError):     # (ValueError / AttributeError: close() took the pipe on another thread)
             raise self._engine_died() from None
         silence = float(self.silence_s or 0)
         heard = time.monotonic()
@@ -4380,9 +4413,16 @@ class StrataEngine:
                     # engine reads stdin on its own thread; QUIT behind a long answer would sit in its queue).
                     # #6055: marked first, so that request fails (EngineClosing) instead of ending as a reply
                     self.closing = True
-                    self.proc.stdin.write("STOP\nQUIT\n")
-                    self.proc.stdin.flush()
-                    self.proc.stdin.close()  # Windows' detached stdin reader must see EOF before shutdown
+                    # a writer stuck on a full pipe must not hang close(): after the timeout, write without the lock
+                    lock = getattr(self, "wlock", None)
+                    held = lock is not None and lock.acquire(timeout=CLOSE_WLOCK_WAIT_S)
+                    try:
+                        self.proc.stdin.write("STOP\nQUIT\n")
+                        self.proc.stdin.flush()
+                        self.proc.stdin.close()  # Windows' detached stdin reader must see EOF before shutdown
+                    finally:
+                        if held:
+                            lock.release()
                     quit_wait = getattr(self, "quit_wait_s", None)
                     self.proc.wait(timeout=quit_wait if quit_wait is not None else engine_quit_wait_s())
                 except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -5993,6 +6033,16 @@ def monitor_backend(cfg: dict, env: dict | None) -> str | None:
     return saved if saved in engine_component.BACKEND_MATRIX else backend
 
 
+_TIER_SAID: set = set()
+
+
+def _tier_say_once(line: str) -> None:
+    """The install tier's startup line, once per process (the env is built for every start)."""
+    if line not in _TIER_SAID:
+        _TIER_SAID.add(line)
+        print(line, flush=True)
+
+
 def child_env(cfg: dict, *, offline: bool = False) -> dict:
     """The engine's environment: the CUDA libraries setup installed (pip's nvidia packages, or the toolkit that
     compiled it) first on the library search path."""
@@ -6019,6 +6069,12 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
     for k, v in (cfg.get("env") or {}).items():      # engine settings the config carries (AMD: the GEMM tuning table)
         env[str(k)] = str(v)
     setup_lanecell_dropped(cfg, env)                 # 0.2.34: an older setup's STRATA_ATTN_LANECELL=1 (780M / 890M switch set) is not passed on
+    if cfg.get("install_tier") or os.environ.get("STRATA_INSTALL_TIER"):   # the install tier's env members (strata_control/install_tiers.py): the person's own environment / "env" win
+        try:
+            from strata_control import install_tiers as _install_tiers
+            _install_tiers.runtime_env(cfg, env, os.environ, say=_tier_say_once)
+        except ImportError:
+            pass
     qwen4_kind.with_exact_default_env(cfg, env)     # a .strata build on a matched Strix Halo / a gfx1100: the engine's EXACT switches (a name of the person's in the environment or the config wins, =0 too)
     hip_graph_env.with_gfx103_graph_env(cfg, env)    # 0.2.34: an engine on an RX 6000 card (gfx103x): the HIP runtime's graph segment scheduling off (a name of the person's wins)
     if qwen4_kind.is_qwen4(cfg):                     # #8413: a Windows start of the GGUF build keeps RAM free for the system (STRATA_RAM_KEEP_GIB; a value of the person's stays)
@@ -6615,6 +6671,20 @@ class Service:
     def force_text(self, force):
         """forced_call's opening of the call the reply must make, in this model's spelling."""
         return self._force_text(force) if self._force_text is not None else force
+
+    def grammar_for(self, req: dict, tools, response_format, deferred: bool = False) -> dict:
+        """pancake --grammar on (serve/grammar.py, TEST_LEDGER.md T-315): the request's tool-call or JSON grammar under
+        grammar_api.REQUEST_KEY, for an engine whose READY line says `grammar`; for any other engine nothing is set.  `tools`:
+        the tools the parser takes for this reply; no tool grammar where the parser takes a call the grammar would refuse:
+        another call form than the template's XML one, a name the history called (#4663), any name (deferred tools #4663,
+        "undeclared_tool_calls": "call")."""
+        if not grammar_api.enabled(self.engine):        # (the unset path: nothing is computed, a client's own value is dropped)
+            req.pop(grammar_api.REQUEST_KEY, None)
+            return req
+        return grammar_api.attach(req, self.engine, tools, response_format,
+                                  xml_calls=self.family in (None, "qwen4") and self.parser_cls is OutputParser,
+                                  parser_tools=with_history_tools(tools, req),
+                                  any_name=bool(deferred) or getattr(self, "undeclared_tool_calls", None) == "call")
 
     def _supports_logit_bias(self) -> bool:
         """The engine takes token biases (its INFO says so) and is not the all-cards split engine or one of the
@@ -9520,6 +9590,10 @@ class Service:
                     for ev in opening:
                         yield "event", ev
                     pass_n = 0      # (the passes of this request sent so far)
+                    # pancake --grammar on (serve/grammar.py): the request's grammar, and the think tags the engine reads it by
+                    gspec = (sampling or {}).get(grammar_api.REQUEST_KEY)
+                    gthink = grammar_api.think_ids(self.tok) if gspec else (None, None)
+                    gnoted = False
                     draft_downgraded = False
                     hy4_clamp_retried = False
                     if hasattr(self, "record_warmup_prompt"):
@@ -9550,6 +9624,16 @@ class Service:
                             pass_sampling = {**(pass_sampling or {}), "logit_bias": merged_bias}
                         if draft_downgraded:
                             pass_sampling = {**(pass_sampling or {}), "spec": 0}
+                        if gspec and (pass_sampling or {}).get(grammar_api.REQUEST_KEY) and not grammar_api.pass_keeps(
+                                gspec, prompt, gthink, parser.state in ("reasoning", "rcall") or bool(getattr(parser, "reasoning_now", False)),
+                                answered):
+                            # pancake --grammar on: the engine would read this pass's prompt wrongly (a thinking block it cannot
+                            # see from the prompt's end, a JSON reply already begun): this pass goes without the grammar
+                            pass_sampling = {k: v for k, v in pass_sampling.items() if k != grammar_api.REQUEST_KEY}
+                            if not gnoted:
+                                gnoted = True
+                                print("[strata] grammar: a pass of this reply goes without it (its prompt ends where the engine "
+                                      "would apply it wrongly)", flush=True)
                         pass_n += 1
                         pass_max = 1 if was_banned_step else (max_new - n)
                         if emb and self.inkling:
@@ -10796,6 +10880,7 @@ def make_handler(svc: Service):
 
         record = None                                       # #332: this request's monitor record, if kept
         watch_done = None                                   # #430 #431: stops this request's disconnect watcher
+        watch_lock = None                                   # set with watch_done (_watch_client)
         cancel_event = None                                 # active generation owned by this handler
         body_read = False                                   # whether a handler took this request's body
         DRAIN_SECONDS = 5                                   # the longest an unread body is read and dropped
@@ -10982,6 +11067,9 @@ def make_handler(svc: Service):
             was done.  Every 0.5 s: the socket readable with nothing to read (EOF) means the client closed it.  A
             request is HTTP/1.0 and fully read here, so no later bytes are expected - data is not a hang-up."""
             done = self.watch_done = threading.Event()
+            # one lock serializes the watcher's EOF decision with _json retiring a finished response, so a client that
+            # closes right after the last body byte is not logged (and cancelled) as disconnected
+            self.watch_lock = threading.Lock()
             self.cancel_event = cancel
             # #5004 (the config's "api_keys"): carry the key this request arrived on to Service.run(), where the
             # per-key limits count it.  Every inference path watches its cancel Event right after creating it.
@@ -10999,9 +11087,12 @@ def make_handler(svc: Service):
                         gone = True
                     except (OSError, ValueError):            # the socket was closed here: the request has ended
                         return
-                    if gone and not done.is_set():
-                        self._note(outcome="disconnected")
-                        svc.note_client_disconnect(cancel, "the client closed its connection (seen by the 0.5 s watcher)")
+                    if gone:
+                        with self.watch_lock:                # decided against a retiring _json
+                            if done.is_set():
+                                return
+                            self._note(outcome="disconnected")
+                            svc.note_client_disconnect(cancel, "the client closed its connection (seen by the 0.5 s watcher)")
                         return
 
             threading.Thread(target=watch, daemon=True, name="strata-client-watch").start()
@@ -11062,6 +11153,11 @@ def make_handler(svc: Service):
                     for key in ("error", "usage", "timings"):
                         if key in obj:
                             self.record[key] = obj[key]
+            # the response is complete; a client may close right after its last Content-Length byte, so the watcher retires
+            # first (a failed send is still recorded by _post() as outcome="disconnected")
+            if self.watch_done is not None:
+                with self.watch_lock:
+                    self.watch_done.set()
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             for k, v in (headers or {}).items():
@@ -12269,6 +12365,7 @@ def make_handler(svc: Service):
                 predict = nemochonk_kind.predict_ids(svc.tok, req)
                 if predict:
                     req = {**req, "strata_predict": predict}
+            svc.grammar_for(req, tools, req.get("response_format"))   # pancake --grammar on
             svc.validate_loop_request(req)                    # ... and an unsupported loop_passes value
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
@@ -12537,6 +12634,7 @@ def make_handler(svc: Service):
             svc.load()
             try:
                 svc.validate_loop_request(req)
+                svc.grammar_for(req, tools, responses_api.text_format(req))   # pancake --grammar on
             except ValueError as e:
                 raise ResponsesError(str(e), str(e).partition(":")[0]) from None
             # #924 (opt-in): a Codex compaction request is rendered with its conversation's tools, so its prompt
@@ -12693,6 +12791,7 @@ def make_handler(svc: Service):
             svc.reasoning_budget(req)                         # a bad value is a 400 before anything is sent
             stop_strings(req)                                 # ... and so is a bad stop / stop_sequences
             check_request_sampling(req)                       # ... and a sampling field of the wrong type
+            svc.grammar_for(req, callable_tools, None, deferred)   # pancake --grammar on
             svc.validate_loop_request(req)                    # ... and an unsupported loop_passes value
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)

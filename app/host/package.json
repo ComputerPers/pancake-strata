@@ -41,7 +41,7 @@
     "html-to-image": "^1.11.13",
     "playwright-core": "^1.63.0",
     "typescript": "^5.7.3",
-    "vite": "^6.0.7"
+    "vite": "^6.4.6"
   },
   "engines": {
     "node": ">=24.12.0"

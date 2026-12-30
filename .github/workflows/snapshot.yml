@@ -57,6 +57,8 @@ jobs:
         # runs all 51 in 3m20s and Linux CI in 4m25s.  Twice the step's time there; Linux keeps 900 s.
         # 2026-12-15: 80 tests now (Linux CI 9m26s); the Windows job reached 50 of them in the 1800 s and timed out on the pushes of 12-12 to 12-15.  So the Windows job is
         # four jobs, each a quarter of the test files (tools/check --shard, as for the Python tests); the slowest quarter is the drafting round trips, ~3 min on a Linux box.
+        # 2026-12-29: Linux and shard 4/4 ran out of time again, with the same tests: every simulated launch re-read the settings and the family tables several times
+        # per model and compiled setup.py anew.  Fixed at the cause (Catalog.one_look; tools/check keeps the compiled files), the limits are unchanged.
         include:
           - os: ubuntu-24.04
             timeout_scale: 1
@@ -65,17 +67,17 @@ jobs:
           - { os: windows-2022, timeout_scale: 2, shard: "3/4" }
           - { os: windows-2022, timeout_scale: 2, shard: "4/4" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements*.txt
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '24'
+          node-version: '26'
           cache: npm
           cache-dependency-path: app/host/package-lock.json
       - name: Python packages
@@ -87,7 +89,7 @@ jobs:
         run: python tools/check --only snapshot ${{ matrix.shard && format('--shard {0}', matrix.shard) || '' }} --keep --scratch "${{ runner.temp }}/check" --timeout-scale ${{ matrix.timeout_scale }}
       - name: Logs
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: snapshot-${{ matrix.os }}${{ matrix.shard && format('-{0}', strategy.job-index) || '' }}
           path: ${{ runner.temp }}/check/*.log
