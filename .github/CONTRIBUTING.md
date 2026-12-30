@@ -98,10 +98,21 @@ heading and write `n/a — <reason>` (never bare `n/a` or deleted headings).
   any failed runs. One fast run does not justify changing a default or claiming a speedup for other hardware. Follow
   [COMMUNITY_BENCHMARKS.md](../docs/COMMUNITY_BENCHMARKS.md) (and the draft
   [BENCHMARK_PROTOCOL.md](../docs/BENCHMARK_PROTOCOL.md) once activated).
-- **Numerics and Quantization PRs (Golden-36 + parity required):** Any change affecting quantization, dequantization,
-  kernels, sampling, or numerical precision requires full **Golden-36** KLD/top-1 results vs. BF16 plus greedy and
-  speculative-drafting lossless parity checks — smoke tests alone are not sufficient. Anything that materially hurts
-  Golden-36 KLD/top-1 vs. BF16 stays strictly opt-in.
+- **Numerics and Quantization PRs (Public Quality Suites + Golden-36 + parity):** Any change affecting quantization,
+  dequantization, kernels, sampling, or numerical precision requires quality and parity proof — smoke tests alone are
+  not sufficient. Because Golden-36 is private to maintainers, contributors can and should run the three public quality
+  suites directly (on NVIDIA cards `>= 22 GB`, pass `--env STRATA_VHEAD_BITPLANE=0` per `#9151`):
+  - **Decode kernels:** `python terminal/tools/quant_quality.py run` (old and new engine on the same file with
+    `--gpu-experts auto`, compared against the Q8_0 reference run; passes when top-1 is within `0.5` points and KL is
+    within `10%` of baseline).
+  - **Prompt kernels / switches:** `python terminal/tools/force_check.py gate` on neutral text written by neither arm
+    (`"inconclusive"` is **not** a pass; for short prompts also `quant_quality.py prompt` + `pcompare`). For drafter
+    changes, run `force_check.py gen` on both engines and `check --stock A B --cand C`.
+  - **New builds or defaults:** The 454-question paired suite in
+    `docs/bench-results/2026-12-06-community-rtx-4070-qwen4-35b-a3b-ud-q4-k-xl/quality` (not worse in a paired test at
+    `p = 0.05`, at most `16` answers over `4,096` tokens).
+  Maintainers run Golden-36 before merging changes to defaults. Anything that materially hurts KLD/top-1 vs. BF16 stays
+  strictly opt-in.
 - **Real Hardware vs. Compile:** Build every backend a code change touches (CUDA, HIP, SYCL, Metal) before asking for
   review. Report compilation separately from real-hardware execution. A mock, static check, or clean compile does not
   prove GPU correctness. If you cannot build every touched backend or run on real target GPU hardware, keep the PR as
@@ -147,7 +158,7 @@ passed, failed, skipped and not run. Run the **whole** step set, or at least eve
 | `host-typecheck`, `host-test`, `host-build` | `npm run typecheck`, `npm test`, `npm run build` in `app/host` |
 | `cmake-cpu` | the CPU CMake preset (MSVC on Windows), build and CTest |
 | `cmake-metal`, `cuda-compile`, `hip-compile` | the engine without the Qwen4 shape for Metal (macOS), CUDA and AMD: compile and link only; "not run" (with the reason) where the toolkit is missing |
-| `snapshot`, `docs` | the config snapshot (needs Node 24) and the documentation checks (including `tools/check_no_ggml.py --sources`) |
+| `snapshot`, `docs` | the config snapshot (needs Node 24 or newer) and the documentation checks (including `tools/check_no_ggml.py --sources`) |
 
 - Running only the test folder next to the code you changed is not enough. A switch, a default, a model table or a data file
   (for example a model's release word) changes tests in `terminal/tools`, `terminal/serve` and `app/host` too. A red check on `main` that

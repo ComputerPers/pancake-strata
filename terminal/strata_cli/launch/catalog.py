@@ -9,13 +9,16 @@ words instead of guessing.
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import functools
 import hashlib
 import importlib.util
 import json
 import os
 import re
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -24,6 +27,13 @@ from strata_cli.launch import settings as S
 
 
 def _merge_families(cat: Any, families: dict) -> dict:
+    """_merged_families, worked out once per list (Catalog.one_look); a stand-in catalog without that merges every time."""
+    if getattr(type(cat), "_looked", None) is None:
+        return _merged_families(cat, families)
+    return dict(cat._looked("families", lambda: _merged_families(cat, families)))
+
+
+def _merged_families(cat: Any, families: dict) -> dict:
     """Flash-Next families plus own-path families (Qwen3.6, Hy4-Flash) so CLI/plan/resolve handle every family setup knows (works with StubCatalog and monkeypatched Catalog)."""
     all_fams = dict(families)
     try:
@@ -38,6 +48,15 @@ def _merge_families(cat: Any, families: dict) -> dict:
     except Exception:                                  # noqa: BLE001
         pass
     return all_fams
+
+
+def _one_look(method):
+    """A Catalog method that asks for the tables and the data folder once per model: they are read once for the whole call (Catalog.one_look)."""
+    @functools.wraps(method)
+    def held(self, *args, **kw):
+        with self.one_look():
+            return method(self, *args, **kw)
+    return held
 
 
 class CatalogUnavailable(RuntimeError):
@@ -286,7 +305,7 @@ def install_root(explicit: str | os.PathLike | None = None, src: str | os.PathLi
 # Zero sysman) is used when it can be read, and the kernel does not always tell an ordinary user. The discrete cards are listed (the same ids as sycl/setup_intel.py; tests/terminal/test_intel_cards_029.py keeps the two in step).  An id that is not
 # here is NOT counted: it is skipped, because an Intel chip built into the processor shares this vendor id and must never be named as a card.
 # (A770: the 8 GB model shares the id of the 16 GB one, so the smaller figure is used.)
-INTEL_ARC = {"0x56a1": ("Arc A750", 8.0), "0x56a2": ("Arc A580", 8.0), "0x56a0": ("Arc A770", 8.0), "0x56a5": ("Arc A380", 6.0),
+INTEL_ARC = {"0x56a1": ("Arc A750", 8.0), "0x56be": ("Arc A750E", 8.0), "0x56a2": ("Arc A580", 8.0), "0x56a0": ("Arc A770", 8.0), "0x56a5": ("Arc A380", 6.0),
              "0x56a6": ("Arc A310", 4.0), "0x5690": ("Arc A770M", 16.0), "0xe20b": ("Arc B580", 12.0), "0xe20c": ("Arc B570", 10.0),
              "0xe223": ("Arc Pro B70", 32.0), "0xe222": ("Arc Pro B65", 32.0), "0xe221": ("Arc Pro B60", 24.0), "0xe211": ("Arc Pro B60", 24.0),
              "0xe212": ("Arc B50", 16.0)}
@@ -351,6 +370,57 @@ def arc_vram_gb(card: Path) -> float | None:
     return round(size / 2**30, 1) if size and size > 0 else None
 
 
+#: Intel Xe / Xe2 / Xe3 integrated GPUs (Arrow Lake, Lunar Lake, Panther Lake; U6). Kept separate from INTEL_ARC so discrete
+#: card scans (intel_arc_cards) never confuse an iGPU with a discrete card beside a B65/B70; Linux setup falls back to intel_igpu_cards()
+#: only when no discrete Arc card is present.
+INTEL_IGPU = {
+    "0x7d51": "Arc 140T", "0x7d55": "Arc Graphics", "0x7dd5": "Arc Graphics",
+    "0x64a0": "Arc 140V", "0x64b0": "Arc 130V",
+    "0xb080": "Arc B390", "0xb081": "Arc B370", "0xb082": "Arc B390", "0xb083": "Arc B365", "0xb086": "Arc Pro B390",
+}
+
+
+def intel_igpu_cards(root: str = "/sys/class/drm", meminfo_path: str = "/proc/meminfo") -> list[dict]:
+    """Supported Intel Xe/Xe2/Xe3 integrated GPUs on Linux (/sys/class/drm), reporting shared UMA memory (half of system RAM when readable)."""
+    cards: list[dict] = []
+    try:
+        entries = sorted(Path(root).glob("card[0-9]*"), key=lambda p: (len(p.name), p.name))
+    except OSError:
+        return cards
+    ram_gib = 16.0
+    try:
+        for line in Path(meminfo_path).read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("MemTotal:"):
+                ram_gib = round(int(line.split()[1]) / (1024.0 * 1024.0), 1)
+                break
+    except (OSError, ValueError):
+        pass
+    shared_gb = round(max(4.0, ram_gib * 0.5), 1)
+    for card in entries:
+        if "-" in card.name:
+            continue
+        dev = card / "device"
+        try:
+            if (dev / "vendor").read_text().strip().lower() != "0x8086":
+                continue
+            did = (dev / "device").read_text().strip().lower()
+        except OSError:
+            continue
+        name = INTEL_IGPU.get(did)
+        if name is None:
+            try:
+                val = int(did, 16)
+            except ValueError:
+                continue
+            if 0xb080 <= val <= 0xb08f:
+                name = "Arc Xe3 iGPU"
+            else:
+                continue
+        gb = arc_vram_gb(card) or shared_gb
+        cards.append({"vendor": "intel", "name": "Intel " + name, "vram_gb": gb, "usable": True, "uma": True, "integrated": True, "index": len(cards)})
+    return cards
+
+
 def intel_arc_cards(root: str = "/sys/class/drm") -> list[dict]:
     """The Intel Arc cards on this Linux computer, read from the kernel's device list (empty elsewhere). One unreadable entry or a card number
     above 9 never hides the others, and the cards of other makes beside them (an AMD APU's graphics) do not matter here (#4971, #5111)."""
@@ -408,11 +478,35 @@ class Catalog:
                 sys.stdout = real
         self.mcp = mod
         self.strata = mod.Strata(self.root, self.src)
+        self._look = threading.local()                # one_look: the answers of the list being made on this thread
         self._mcp_data_dir = self.strata.data_dir
         self.strata.data_dir = self.data_dir          # one answer to "where is the data folder" for every caller, the app's included
         self._hardware_override = hardware
         self._engine_report: dict | None = None       # the last engine_component.status(), kept until the components folder says otherwise (engine_report below)
         self._engine_world: tuple | None = None       # what that report was read from (engine_world below)
+
+    # ---- one look at the disk for one list
+    @contextlib.contextmanager
+    def one_look(self):
+        """While this is open, the tables, the merged families and the data folder are worked out once and that answer is used again.  Each of them reads
+        the settings files and every family's data/*-sources.json, and the model list asks for them several times per model: about 1,400 times for one list.
+        Only this thread, and only until the outermost block ends: the next list reads the files again, so a changed setting is seen."""
+        if getattr(self._look, "seen", None) is not None:     # inside another list: that one's answers
+            yield
+            return
+        self._look.seen = {}
+        try:
+            yield
+        finally:
+            self._look.seen = None
+
+    def _looked(self, key: str, read):
+        seen = getattr(self._look, "seen", None)
+        if seen is None:
+            return read()
+        if key not in seen:
+            seen[key] = read()
+        return seen[key]
 
     # ---- the computer
     def hardware(self, fresh: bool = False) -> dict:
@@ -478,42 +572,12 @@ class Catalog:
     # fresh=True asks now.
 
     def engine_world(self) -> tuple:
-        """A cheap fingerprint of everything `engine_component.status()` reads: every engine package's folder name and
-        manifest content, the engines of every model shape, the update state file (the pin it honours and the cached
-        "update available" notice live in it), and the backend this computer was read as. Small reads only, never an
-        engine's own files: on the AMD Windows PC this was measured on, 15 small reads and folder listings for the
-        6,375 manifest entries those same packages make `status()` walk. A package's manifest is only rewritten when the
-        package is built or replaced, so this notices an install, an update, a rollback and a new model shape's engine;
-        files swapped inside an installed package while the wizard is open are not noticed (a start verifies them anyway).
-        The same shape as `_engine_world` in strata_control/updater.py (#7614), widened to the model shapes the wizard asks about."""
+        """A cheap fingerprint of everything `engine_component.status()` reads, delegated to `engine_component.engine_world`
+        (#9631, #11807): every engine package's folder name and manifest content, the engines of every model shape, the
+        update state file, and the backend this computer was read as."""
         from strata_control import engine_component as ec
         root = ec.components_dir()
-        world: list = [(str(root), str(self.hardware().get("backend") or ""))]
-        folders: list[tuple[str, Path]] = [("", ec.engine_dir(root))]
-        try:
-            from strata_control import shape_engine
-            folders += [(shape.name, ec.engine_dir(shape_engine.root(shape.name, root)))
-                        for shape in sorted((p for p in shape_engine.shapes_dir(root).iterdir() if shape_engine.valid(p.name) and p.is_dir()),
-                                            key=lambda p: p.name)]
-        except Exception:                                    # noqa: BLE001 - no model shapes here, or nothing that reads as one
-            pass
-        for where, folder in folders:
-            packages = []
-            try:
-                for item in sorted(folder.iterdir(), key=lambda p: p.name):
-                    try:
-                        packages.append((item.name, hashlib.sha256((item / ec.MANIFEST).read_bytes()).hexdigest()))
-                    except OSError:
-                        packages.append((item.name, None))   # a folder with no readable manifest: `status()` calls it a problem, and so does this
-            except OSError:
-                pass                                         # no such folder: nothing installed there yet
-            world.append((where, tuple(packages)))
-        try:
-            info = (root / ec.UPDATE_STATE).stat()
-            world.append((info.st_mtime_ns, info.st_size))
-        except OSError:
-            world.append(None)
-        return tuple(world)
+        return ((str(root), str(self.hardware().get("backend") or "")),) + ec.engine_world(root, include_shapes=True)
 
     def engine_report(self, fresh: bool = False) -> dict:
         """The installed engine's report (`engine_component.status()` of the components folder of this computer), asked once
@@ -571,8 +635,8 @@ class Catalog:
 
     # ---- the tables
     def tables(self):
-        models, families, contexts, source = self.strata.tables()
-        return models, families, list(contexts), source
+        models, families, contexts, source = self._looked("tables", self.strata.tables)
+        return models, dict(families), list(contexts), source
 
     def contexts(self) -> list[int]:
         return [int(c) for c in self.tables()[2]]
@@ -605,6 +669,7 @@ class Catalog:
     def recommendation(self, hw: dict | None = None) -> dict:
         return self.strata.recommend(hw or self.hardware())
 
+    @_one_look
     def rows(self, hw: dict | None = None, own: tuple[str, str] | None = None) -> list[ModelRow]:
         """The model list for this computer. `own`: (family, model) of the files in the person's own folder (apply_disk: no download for it)."""
         hw = hw or self.hardware()
@@ -667,6 +732,7 @@ class Catalog:
         rows.sort(key=lambda r: (order.get(r.family, 99), r.display_name.lower()))
         return rows
 
+    @_one_look
     def apply_disk(self, rows: list[ModelRow], hw: dict, own: tuple[str, str] | None = None) -> None:
         """T10: "fits" said nothing about the disk. A model that is not on this computer yet and whose download (what is still missing, plus room
         to work) is more than the free space of the data folder's drive gets the verdict `disk`, whatever its memory verdict (T10b: "may run slower"
@@ -687,6 +753,24 @@ class Catalog:
             base = Path(self.data_dir())
         except Exception:                                  # noqa: BLE001
             base = None
+        def _on_disk_gb(folder: Path, expected_map: dict[str, int]) -> float:
+            """Bytes already on disk in `folder` across completed files AND `.part` files (deduped & clamped, #12131)."""
+            total_b = 0
+            for fname, exp in expected_map.items():
+                exp_i = int(exp or 0)
+                p = folder / fname
+                part = folder / (fname + ".part")
+                try:
+                    if p.is_file():
+                        sz = p.stat().st_size
+                        total_b += min(sz, exp_i) if exp_i else sz
+                    elif part.is_file():
+                        sz = part.stat().st_size
+                        total_b += min(sz, exp_i) if exp_i else sz
+                except OSError:
+                    pass
+            return total_b / 1e9
+
         for r in rows:
             if r.installed or r.verdict in (NO, DISK) or (own is not None and (r.family, r.model) == tuple(own)):
                 continue
@@ -698,37 +782,50 @@ class Catalog:
                         from strata_control import hy4_family, hy4_gguf
                         gguf_build = hy4_gguf.canonical(r.model)
                         if gguf_build:
-                            got = sum(p.stat().st_size for p in hy4_gguf.local_files(folder, build=gguf_build).values()) / 1e9
+                            exp_map = {n: hy4_gguf.size_of(n) or 0 for n in hy4_gguf.files_of(gguf_build, True)}
+                            got = _on_disk_gb(folder, exp_map)
                         else:
-                            got = sum(f.stat().st_size for f in folder.glob("*.strata")
-                                      if f.name in hy4_family.FILES) / 1e9
+                            exp_map = {n: hy4_family.FILES[n][0] for n in hy4_family.FILES}
+                            got = _on_disk_gb(folder, exp_map)
                     elif r.family == "inkling-2-mini":
                         from strata_control import inkling_family
-                        got = sum(f.stat().st_size for f in folder.glob("*.strata")
-                                  if f.name in inkling_family.ALL_FILES) / 1e9
+                        exp_map = {n: inkling_family.ALL_FILES[n][0] for n in inkling_family.ALL_FILES}
+                        got = _on_disk_gb(folder, exp_map)
                     elif r.family == "ling-3.2-air":
                         from strata_control import ling32_family
-                        got = sum(f.stat().st_size for f in folder.glob("*.strata")
-                                  if f.name in ling32_family.FILES) / 1e9
+                        exp_map = {n: ling32_family.FILES[n][0] for n in ling32_family.FILES}
+                        got = _on_disk_gb(folder, exp_map)
                     elif r.family == "nemochonk":
                         from strata_control import nemochonk_family
                         need_names = set(nemochonk_family.files_of(r.model, True, True)) if r.model in nemochonk_family.ALL_MODEL_FILES else set(nemochonk_family.ALL_FILES)
-                        got = sum(f.stat().st_size for f in folder.iterdir()
-                                  if f.is_file() and f.name in need_names) / 1e9
+                        exp_map = {n: nemochonk_family.size_of(n) for n in need_names}
+                        got = _on_disk_gb(folder, exp_map)
                     elif r.family == "glimmer":
                         from strata_control import glimmer_family
                         resolved_g = glimmer_family.resolve_build(r.model)
                         need_names = set(glimmer_family.files_of(resolved_g, True, True)) if resolved_g else set(glimmer_family.FILE_BYTES)
-                        got = sum(f.stat().st_size for f in folder.glob("*.gguf")
-                                  if f.name in need_names) / 1e9
+                        exp_map = {n: glimmer_family.size_of(n) or 0 for n in need_names}
+                        got = _on_disk_gb(folder, exp_map)
+                    elif r.family == "deepseek41":
+                        from strata_control import dsv41_family
+                        resolved_d = dsv41_family.resolve_build(r.model)
+                        need_names = set(dsv41_family.files_of(resolved_d, vision=True, dspark=True, engram="iq4_nl")) if resolved_d else set(dsv41_family.FILE_BYTES)
+                        exp_map = {n: dsv41_family.size_of(n) or 0 for n in need_names}
+                        got = _on_disk_gb(folder, exp_map)
                     elif r.family == "qwen4-35b-a3b":
                         from strata_control import qwen4_family
-                        gguf_names = {v[0] for v in qwen4_family.gguf_files(r.model).values()}      # this quant's shard 1 and the shared files
-                        got = sum(f.stat().st_size for f in folder.iterdir()
-                                  if f.name in qwen4_family.FILES or f.name in gguf_names) / 1e9
+                        exp_map = {n: qwen4_family.FILES[n][0] for n in qwen4_family.FILES}
+                        for v in qwen4_family.gguf_files(r.model).values():
+                            exp_map[v[0].rsplit("/", 1)[-1]] = v[1]
+                        got = _on_disk_gb(folder, exp_map)
                     else:
-                        got = sum(f.stat().st_size for f in folder.glob("*.gguf")
-                                  if not f.name.lower().startswith("mmproj")) / 1e9
+                        done_names = {f.name for f in folder.glob("*.gguf") if not f.name.lower().startswith("mmproj")}
+                        got_b = sum((folder / name).stat().st_size for name in done_names)
+                        for p in folder.glob("*.gguf.part"):
+                            base_name = p.name[:-5]
+                            if not base_name.lower().startswith("mmproj") and base_name not in done_names:
+                                got_b += p.stat().st_size
+                        got = got_b / 1e9
                 except OSError:
                     got = 0.0
             need = max(r.download_gb - got, 0.0) + DISK_ROOM_GB
@@ -834,7 +931,8 @@ class Catalog:
         _m, families, _c, _s = self.tables()
         all_families = _merge_families(self, families)
         models = Path(base) / "models"
-        if all_families.get(family, {}).get("hy4") or all_families.get(family, {}).get("inkling") or all_families.get(family, {}).get("ling32") or all_families.get(family, {}).get("qwen4"):
+        fam_meta = all_families.get(family, {})
+        if any(fam_meta.get(k) for k in ("hy4", "inkling", "ling32", "qwen4", "dsv41", "glimmer", "nemochonk")) or family in ("deepseek41", "glimmer", "nemochonk"):
             fam_dir = models / family
             return {"folder": fam_dir, "rule": "exact" if fam_dir.is_dir() else "fallback", "tried": [{"path": fam_dir, "rule": "exact", "exists": fam_dir.is_dir()}]}
         own = models / (all_families[family].get("tag", "") + model)
@@ -1034,7 +1132,7 @@ class Catalog:
         """(the data folder, where it came from): the person's own setting, the desktop app's folder, a Documents/Strata that holds models,
         else the default beside the install. The same rule for every command."""
         from strata_control import discovery
-        return discovery.data_dir(Path(self._mcp_data_dir()))
+        return self._looked("data_dir", lambda: discovery.data_dir(Path(self._mcp_data_dir())))
 
     def data_dir(self) -> Path:
         return self.data_dir_choice()[0]

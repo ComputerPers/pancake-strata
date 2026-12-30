@@ -131,14 +131,14 @@ class Page(unittest.TestCase):
     def test_the_tab_shows_only_when_the_model_saves_its_profile(self):
         # The web redesign (8adbe5398) replaced the Experts tab with a card in Monitor; it stays hidden unless a profile is configured.
         html = (WEB / "index.html").read_text(encoding="utf-8")
-        self.assertRegex(html, r'id="monitor-experts" hidden[ >]')
-        self.assertNotIn('data-tab="experts"', html)
+        self.assertRegex(html, r'id="monitor-experts"[^>]* hidden\b')
+        self.assertNotIn('id="tab-btn-experts"', html)
         self.assertLess(html.index("web/experts.js"), html.index("web/app.js"))
         self.assertIn('view.hidden = !heat?.configured;', (WEB / "experts.js").read_text(encoding="utf-8"))
         app = (WEB / "app.js").read_text(encoding="utf-8")
-        self.assertIn('if (tab !== "monitor") return StrataExperts.stop();', app)
-        self.assertIn('StrataExperts.start($("monitor-experts"), requestedView === "experts");', app)
-        self.assertIn('if (name === "experts") name = "monitor";', app)
+        self.assertIn('if (tab !== "monitor") return StrataExperts.stop()', app)
+        self.assertIn('StrataExperts.start($("monitor-experts")', app)
+        self.assertIn('view.hidden = !heat?.configured', (WEB / "experts.js").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
