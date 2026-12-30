@@ -334,8 +334,8 @@ them in the server config's `env`, or in the shell.
 | `STRATA_SCORES_THREAD` | gfx12, gfx1100 | gfx12: on; gfx1100: `=1` | Exact long-prompt QSA scorer (below). `=0` off. |
 | `STRATA_SELECT_WMMA=1` | gfx12 | Off | Matrix-core block scorer for the QSA top-k; selects slightly differently |
 | `STRATA_HC_Q8` | gfx12, gfx11 (RX 7000), gfx1151 | On | 8-bit hyper-connection weights; `=0` restores the bf16 read ([below](#strix-halo-8-bit-hyper-connection-weights-default-on-gfx1151)) |
-| `STRATA_GDN_PP=3` | gfx1100 | On | The prompt's GDN recurrence and its output norm in one program, the same bits. `=2`: the two programs it replaces |
-| `STRATA_SELECT_PICK` | gfx1100 | On | A prompt's block selection from FP16 estimates of every block and exact scores of the few that an error bound leaves open: the cells of the FP32 scorer. `=0`: `STRATA_SELECT_WMMA`'s or `STRATA_SCORES_THREAD`'s scorer and the top-k |
+| `STRATA_GDN_PP=3` | gfx1100 | Off | The prompt's GDN recurrence and its output norm in one program, the same bits. Unset, gfx1100 runs `=2`, the two programs it replaces. Needs `STRATA_GDN_NOY=1`, the default there |
+| `STRATA_SELECT_PICK=1` | gfx1100 | Off | A prompt's block selection from FP16 estimates of every block and exact scores of the few that an error bound leaves open: the cells of the FP32 scorer. For reads of 32 tokens or more over more than 512 blocks (2,048 tokens), resident indexer keys only. From 28,672 tokens on the default scorer there is `STRATA_SELECT_WMMA`'s, which picks slightly different cells, so long prompts can give another text |
 | `STRATA_GDN_CHUNKED=1` | gfx11 | Off | Chunked prompt GDN (next section) |
 | `STRATA_PF_GEMM`, `STRATA_PF_PAD` | gfx11 only | Off | RDNA4 runs neither; the engine does not pad where no kernel reads the stride |
 | `STRATA_HIP_ROUTER_OLD=1` | all HIP | Off | Run the portable MoE router kernel instead of the fast one |
@@ -753,17 +753,24 @@ over several hardware queues with signals between them, which costs more than it
 [above](#switches-for-shared-expert-and-draft-streams)).
 
 With two settings of the ROCm runtime, `DEBUG_HIP_FORCE_GRAPH_QUEUES=1` and `DEBUG_HIP_FORCE_ASYNC_QUEUE=1`, such a graph stays on one
-hardware queue and its independent programs start together. The engine sets both before HIP starts, turns the two branch switches on and
-links every graph to fit the runtime's rule (`engine/include/strata/core/hip_levels.hpp`). The programs, their inputs and the text stay
-the same.
+hardware queue and its independent programs start together. With `STRATA_HIP_LEVELS=1` the engine sets both before HIP starts, turns the
+two branch switches on (a value you set yourself wins) and links every graph to fit the runtime's rule
+(`engine/include/strata/core/hip_levels.hpp`). The programs, their inputs and the text stay the same.
+
+ROCm 10.2 (HIP 7.17) no longer has the second setting. Its runtime has a rule of its own that does the same on one queue, so the switch
+works there too; this was read in the runtime's sources and has not been measured. With HIP 7.13 to 7.16 (up to ROCm 10.1) the branches
+stay off: those runtimes were not checked, or have neither.
+
+Branches and fused programs exclude each other: with `STRATA_SIDE_MIXER=2`, `STRATA_FUSE_CONVAB` and `STRATA_MEGAKERNEL` have no effect.
+With some experts in RAM a window also waits for the CPU, and the shared expert then runs beside that wait one step at a time;
+`STRATA_SH_STREAM=0` keeps it in line. The numbers below are from a card that holds every expert.
 
 | `STRATA_HIP_LEVELS` | Effect |
 | --- | --- |
-| unset | On for the Qwen4-35B-A3B build on gfx1100 under Linux |
-| `0` | Off: the chain, as before |
-| `1` | On for any card and model under Linux. ROCm 6.3 to 7.2 only: other versions do not have the second setting, and the branches stay off |
+| unset, `0` | Off: the chain, as before |
+| `1` | On for any card and model under Linux, with ROCm 6.3 to 7.2 or 10.2. The engine says at start-up which rule it uses, or why the branches stay off |
 
-> **Measured on:** RX 7900 XTX 24 GB, ROCm 7.2.1, engine 0.2.44, Qwen4-35B-A3B Q3_K_XL (ISTA GSQ-RCO), greedy, 400 tokens, median of 4 runs.
+> **Measured by the author, 6Xkljk8Vj7Tk1k4, on:** RX 7900 XTX 24 GB, every expert in VRAM, ROCm 7.2.1, engine 0.2.44, Qwen4-35B-A3B Q3_K_XL (ISTA GSQ-RCO), greedy, 400 tokens, median of 4 runs.
 > The text was the same with and without it in every run.
 
 | Decode, tok/s | Off | On |
