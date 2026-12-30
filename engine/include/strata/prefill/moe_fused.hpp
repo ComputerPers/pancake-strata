@@ -72,6 +72,8 @@ void quantize_act(const float* x, int64_t rows, int64_t cols, void* xa, void* st
 /// `src[row]` = its token (i / k).  The order of the rows within an expert is not fixed; no output depends on it.
 void group(const int32_t* ids, int64_t n, int k, int n_expert, void* scratch, int32_t* slot, int32_t* src,
            void* stream);
+/// The rows of each expert that `group` counted (n_expert ints on the device): the first of the tables in `scratch`.
+inline const int32_t* group_counts(const void* scratch) { return (const int32_t*) scratch; }
 /// The tables of one GATHERED group (the layer-major walk's): its experts get the local indices 0..n_expert-1, expert e
 /// the rows [bounds[e], bounds[e + 1]) of the group (`bounds` on the device, n_expert + 1 ints, bounds[0] = 0, rows
 /// sorted by expert).  The row's token is the caller's (`src` of experts_native); the outputs go to the group's rows.

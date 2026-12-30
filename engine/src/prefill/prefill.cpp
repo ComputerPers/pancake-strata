@@ -2116,6 +2116,11 @@ struct Prefill::Impl {
     int32_t* grp_host = nullptr;
     int32_t* grp_dev = nullptr;          // its device alias
     size_t grp_n = 0, grp_tk = 0;        // int32s allocated; T_max * K (the offset of slot, and of src past it)
+    // on_route_counts: per layer the routed count of every expert (mapped pinned memory, had at the first use), and the ids
+    // behind them (0: nothing to hand over)
+    int32_t* route_host = nullptr;
+    int32_t* route_dev = nullptr;
+    std::vector<int64_t> route_n;
     uint16_t* dq_gu[DQ] = {};
     uint16_t* dq_d[DQ] = {};
     // Few-row experts on the FP16 path (fewrows.hpp, STRATA_PF_FEWROWS): fr_xq: the layer's T rows as q8_1 (the grouped
@@ -2421,6 +2426,7 @@ void Prefill::release() {
     }
     if (impl_->ex_start) (void) cudaEventDestroy(impl_->ex_start);
     if (impl_->grp_host) cudaFreeHost(impl_->grp_host);
+    if (impl_->route_host) cudaFreeHost(impl_->route_host);
 #ifdef STRATA_RTX30_CUDA
     if (impl_->lm.dev && !impl_->lm.dev_borrowed) cudaFree(impl_->lm.dev);
 #else  // not STRATA_RTX30_CUDA: the base text
@@ -5463,6 +5469,34 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
     core::SessionState& ss = *m.ss;
     const auto t_start = Clock::now();
     const int64_t LB = stage_lb_, LE = stage_le_;
+    // on_route_counts: routes_out queues a fused layer's counts behind its grouping, routes_in hands over what has arrived (after a
+    // wait for m.cs).  A chunk whose counts were not taken before the next one keeps them, and the next one's are not counted.
+    std::fill(m.route_n.begin(), m.route_n.end(), (int64_t) 0);   // (what a run that ended early left)
+    auto routes_out = [&](int64_t l, int64_t rows) {
+        const size_t ne = (size_t) g.n_expert;
+        if (m.route_n.empty()) {
+            m.route_n.assign((size_t) g.n_layers, 0);
+            void *h = nullptr, *d = nullptr;
+            if (cudaHostAlloc(&h, (size_t) g.n_layers * ne * 4, cudaHostAllocMapped) == cudaSuccess && cudaHostGetDevicePointer(&d, h, 0) == cudaSuccess) {
+                m.route_host = (int32_t*) h;
+                m.route_dev = (int32_t*) d;
+            } else {
+                if (h != nullptr) cudaFreeHost(h);
+                (void) cudaGetLastError();
+                std::fprintf(stderr, "prefill: no host memory for the fused layers' routing counts: they are not reported\n");
+            }
+        }
+        if (m.route_host == nullptr || m.route_n[(size_t) l] != 0) return;
+        copy_i32(m.route_dev + (size_t) l * ne, fused::group_counts(m.GU), (int64_t) ne, m.cs);
+        m.route_n[(size_t) l] = rows;
+    };
+    auto routes_in = [&] {
+        for (size_t l = 0; l < m.route_n.size(); ++l) {
+            if (m.route_n[l] == 0) continue;
+            if (on_route_counts) on_route_counts((int64_t) l, m.route_host + l * (size_t) g.n_expert, m.route_n[l]);
+            m.route_n[l] = 0;
+        }
+    };
     // STRATA_KVA: the approximate-prefix plan of this run, if it qualifies (a cold read of one long prompt, one
     // stage, no capture).  Positions [0, kva_frontier) are approximated in the layers at and after the split.
     const KvaConfig& kva = kva_config();
@@ -8355,6 +8389,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         if (fused_nat && !fp4_nat && !fp8_nat) fused::p1a_input(had_gu ? nullptr : m.mixed_h, m.H_bytes);
                         bool p1a_layer = false;
                         fused::group(m.ids, T * K, (int) K, (int) m.g->n_expert, m.GU, m.slot_dev, m.src_dev, m.cs);
+                        if (on_route_counts && next_ == nullptr) routes_out(l, T * K);
                         // launches over the experts in id order, each at most kMaxBatch experts (STRATA_PF_BATCH: below)
                         // of which at most a third of the ring streamed: the next batch's blobs arrive while one computes.
                         // An expert the routing did not pick has no tiles; its ring slot is given back with its batch.
@@ -11354,6 +11389,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 return false;
             }
             const auto toc2 = Clock::now();
+            routes_in();
             if (on_stage_chunk && !on_stage_chunk(p0 + T, err)) return false;
             if (on_chunk && !on_chunk(m.R, T, p0, err)) return false;
             host_sync_ms += std::chrono::duration<double, std::milli>(toc2 - toc).count();
@@ -11393,6 +11429,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         err = std::string("prefill: ") + cudaGetErrorString(cudaGetLastError());
         return false;
     }
+    routes_in();
     // (PR #121) an expert copy that failed on the copy stream surfaces here, not in the next request
     if (const cudaError_t cst = cudaStreamSynchronize(m.copy); cst != cudaSuccess) {
         err = std::string("prefill: expert copy stream: ") + cudaGetErrorString(cst);

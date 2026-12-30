@@ -23128,6 +23128,16 @@ int main(int argc, char** argv) {
         if (ram_adapt2.on && ram_adapt2.prompt_w > 0.0f) {
             ram_adapt2.seed.assign((size_t) (g.n_layers * g.n_expert), 0.0f);
         }
+        // a prompt chunk's routing of one layer (how often each expert, among n ids) into the adaptive tier's counts
+        auto seed_usage = [&](int64_t l, const int32_t* cnt, int64_t n) {
+            if (!prompt_warm_on || drive.d.usage.empty() || tier_rests()) return false;
+            const int64_t n_tok = std::max<int64_t>(1, n / std::max<int64_t>(1, g.n_expert_used));
+            strata::core::async_promo::seed_usage_from_prefill(
+                drive.d.usage.data() + l * g.n_expert, cnt, (int32_t) g.n_expert,
+                n_tok, (int32_t) g.n_expert_used);
+            return true;
+        };
+        int64_t fused_seeded = 0, fused_seeded_ids = 0;   // STRATA_PREFILL_FUSED_ROUTES, since the last request
         if ((ram_adapt2.on && ram_adapt2.prompt_w > 0.0f) || prompt_warm_on) {
             sp.on_routes = [&](int64_t l, const int32_t* ids, int64_t n) {
                 if (l < 0 || l >= g.n_layers || n <= 0) return;
@@ -23141,12 +23151,31 @@ int main(int argc, char** argv) {
                     std::vector<int32_t> cnt((size_t) g.n_expert, 0);
                     for (int64_t i = 0; i < n; ++i)
                         if (ids[i] >= 0 && ids[i] < g.n_expert) ++cnt[(size_t) ids[i]];
-                    const int64_t n_tok = std::max<int64_t>(1, n / std::max<int64_t>(1, g.n_expert_used));
-                    strata::core::async_promo::seed_usage_from_prefill(
-                        drive.d.usage.data() + l * g.n_expert, cnt.data(), (int32_t) g.n_expert,
-                        n_tok, (int32_t) g.n_expert_used);
+                    (void) seed_usage(l, cnt.data(), n);
                 }
             };
+            // STRATA_PREFILL_FUSED_ROUTES=1 (opt-in): the layers on the fused prompt kernels keep their routing on the GPU, so on_routes never
+            // sees them (Flash-Next IQ2_XS: 45 of 48 layers in a chunk of 3072 tokens or more).  Their counts come back behind the chunk's work.
+            if (const char* v = ::strata::program::RuntimeConfig::value("STRATA_PREFILL_FUSED_ROUTES"); v != nullptr && std::atoi(v) != 0) {
+                if (multi_gpu || !stages.empty())
+                    std::fprintf(stderr, "strata serve: STRATA_PREFILL_FUSED_ROUTES=1 is off: not on a layer split\n");
+                else
+                    sp.on_route_counts = [&](int64_t l, const int32_t* cnt, int64_t n) {
+                        if (l < 0 || l >= g.n_layers || n <= 0) return;
+                        bool used = false;
+                        if (ram_adapt2.on && ram_adapt2.prompt_w > 0.0f && !ram_adapt2.seed.empty()) {
+                            const float per = ram_adapt2.prompt_w * 20.0f * (float) g.n_expert_used / (float) n;   // as in on_routes
+                            float* sd = ram_adapt2.seed.data() + l * g.n_expert;
+                            for (int64_t e = 0; e < g.n_expert; ++e) sd[e] += per * (float) cnt[e];
+                            used = true;
+                        }
+                        used = seed_usage(l, cnt, n) || used;
+                        if (used) {
+                            ++fused_seeded;
+                            for (int64_t e = 0; e < g.n_expert; ++e) fused_seeded_ids += cnt[e];
+                        }
+                    };
+            }
         }
         // STRATA_TRACE=1: one stderr line per step of a request (the log shows where a request stops)
         const bool trace = ::strata::program::RuntimeConfig::value("STRATA_TRACE") != nullptr;
@@ -38483,6 +38512,11 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata serve: decode expert cache hit rate: %.1f%% (%lld hits / %lld lookups)%s\n",
                              100.0 * (double) req_hits / (double) req_look,
                              (long long) req_hits, (long long) req_look, off);
+            }
+            if (fused_seeded > 0) {   // STRATA_PREFILL_FUSED_ROUTES
+                std::fprintf(stderr, "strata serve: STRATA_PREFILL_FUSED_ROUTES: %lld fused layer-chunks (%lld routed ids) went into the adaptive tier's "
+                                     "counts\n", (long long) fused_seeded, (long long) fused_seeded_ids);
+                fused_seeded = fused_seeded_ids = 0;
             }
             if (drive.d.tail_experts > 0)   // STRATA_ROUTE_TAIL_SKIP, cumulative
                 std::fprintf(stderr, "strata serve: route tail skip: %lld missed experts skipped (%lld entries) since the "
