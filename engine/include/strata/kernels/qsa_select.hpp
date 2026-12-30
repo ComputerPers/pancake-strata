@@ -106,7 +106,7 @@ bool qsa_block_scores_tc(const float* pooled, const float* dead, const float* q_
 /// A prompt's scores and top cells in one go on an RX 7900 (gfx1100): the cells of qsa_block_scores + qsa_block_topk, the same ones, from FP16 estimates of
 /// every block and exact scores of only those an error bound leaves open (src/kernels/cuda/select_pf_gfx1100.cuh).
 /// qsa_block_pick_batch: how many of nq queries a call takes with this much scratch memory (blocks: the layer's whole blocks); 0: not on this card, for
-/// these shapes or in so little memory.  STRATA_SELECT_PICK=0: always 0.
+/// these shapes or in so little memory.  Opt-in: always 0 without STRATA_SELECT_PICK=1.
 int64_t qsa_block_pick_batch(int64_t nq, int64_t blocks, const QsaShapes& s, int64_t cap, uint64_t scratch_bytes);
 /// `batch`: what qsa_block_pick_batch said; blocks: the whole blocks of the call's last query; keys_ready: an earlier call on this scratch memory had the
 /// same layer, and nothing was written there since.

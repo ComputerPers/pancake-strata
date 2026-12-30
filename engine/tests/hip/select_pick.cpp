@@ -66,6 +66,7 @@ std::vector<float> keys(Kind kind, int64_t n, int64_t dim, std::mt19937& rng) {
         }
     return v;
 }
+int taken = 0;       // cases the program ran in: a build where it never runs must not pass
 int run(Kind kind, int64_t context, int64_t nq, bool time) {
     const auto s = k::qsa_real_shapes();
     const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s), whole = context / s.idx_block, max_blocks = whole + 2;
@@ -83,6 +84,7 @@ int run(Kind kind, int64_t context, int64_t nq, bool time) {
     Buffer dk(key), dq(q), dd(dead), ds(steps), scratch((size_t) 300 << 20), ids((size_t) (nq * cap) * 4), ref((size_t) (nq * cap) * 4);
     const int64_t batch = k::qsa_block_pick_batch(nq, whole, s, cap, (int64_t) scratch.bytes);
     if (batch <= 0) { std::printf("  %-13s %7lld cells %5lld queries: not taken\n", kNames[kind], (long long) context, (long long) nq); return 0; }
+    ++taken;
     auto pick = [&] {
         for (int64_t t = 0; t < nq; t += batch) {
             const int64_t n = std::min(batch, nq - t);
@@ -126,6 +128,7 @@ int run(Kind kind, int64_t context, int64_t nq, bool time) {
 
 int main(int argc, char** argv) {
     setenv("STRATA_SELECT_WMMA", "0", 1);      // the definition is the FP32 scorer
+    setenv("STRATA_SELECT_PICK", "1", 1);      // opt-in
     int dev = 0;
     cudaDeviceProp prop{};
     if (cudaGetDevice(&dev) != cudaSuccess || cudaGetDeviceProperties(&prop, dev) != cudaSuccess || !k::gfx_arch_is(prop.gcnArchName, "gfx1100")) {
@@ -142,6 +145,7 @@ int main(int argc, char** argv) {
         if (kind == Normal || kind == NearlyEqual) bad += run((Kind) kind, 262144, 4100, false);
     }
     if (time) for (int64_t c : {4096, 16384, 65536, 229376}) bad += run(Normal, c, 1024, true);
-    std::printf("hip_select_pick: %s\n", bad ? "FAILURES" : "all the same");
+    if (taken == 0) ++bad;
+    std::printf("hip_select_pick: %s (%d cases)\n", taken == 0 ? "NOT RUN" : bad ? "FAILURES" : "all the same", taken);
     return bad ? 1 : 0;
 }

@@ -430,15 +430,16 @@ template <int P> __global__ void __launch_bounds__(512) __attribute__((amdgpu_nu
 #endif
 }
 
-// Is there an RX 7900 (gfx1100) to run this on?  STRATA_SELECT_PICK=0: the prompt's scorer and top-k as before
+// STRATA_SELECT_PICK=1 (opt-in) on an RX 7900 (gfx1100); else the prompt's scorer and top-k as before
 bool pick_gfx1100_on() {
     static const bool on = [] {
         const char* const v = std::getenv("STRATA_SELECT_PICK");
-        if (v && v[0] == '0') return false;
+        if (v == nullptr || v[0] == '\0' || v[0] == '0') return false;
         int dev = 0;
         cudaDeviceProp prop;
         const bool ok = cudaGetDevice(&dev) == cudaSuccess && cudaGetDeviceProperties(&prop, dev) == cudaSuccess && strata::kernels::gfx_arch_is(prop.gcnArchName, "gfx1100");
         if (!ok) (void) cudaGetLastError();
+        if (!ok) std::fprintf(stderr, "qsa select: STRATA_SELECT_PICK=1: not used, this card is not a gfx1100\n");
         return ok;
     }();
     return on;

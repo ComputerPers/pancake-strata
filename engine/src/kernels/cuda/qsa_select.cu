@@ -5600,6 +5600,10 @@ void qsa_block_pick(const float* pooled, const float* q_idx, const int32_t* step
                     int64_t cap, int32_t* ids, void* scratch, bool keys_ready, void* stream) {
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
     strata::dispatch::Stats::get().note("qsa_pf_pick_gfx1100");
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true))
+        std::fprintf(stderr, "qsa select: STRATA_SELECT_PICK=1: a prompt's blocks from FP16 estimates and an error bound (gfx1100; first call: %lld queries, %lld blocks, %lld queries at a time)\n",
+                     (long long) nq, (long long) layer_blocks, (long long) batch);
     pick_gfx1100(pooled, q_idx, steps, nq, layer_blocks, blocks, cap, ids, (uint8_t*) scratch, pick1100::layout(layer_blocks, batch), keys_ready, (cudaStream_t) stream);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_pick: %s\n", cudaGetErrorString(e)); std::exit(1); }
