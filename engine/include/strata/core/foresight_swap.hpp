@@ -27,7 +27,11 @@
 //     (Verifier::set_router_ahead), so no CPU thread computes routers beside the expert pool;
 //   - the picks are used when the pool has finished layer l, so the copies run while the CPU and RAM are idle;
 //   - a prediction is copied only when its class was right often enough so far (STRATA_FS_RING_MIN, percent, default
-//     40), at most STRATA_FS_RING_COPIES (default 2) copies in flight;
+//     40; per rank or layer: fs_ring::parse_floors), at most STRATA_FS_RING_COPIES (default 2) copies in flight;
+//   - STRATA_FS_RING_PACE=P, instead of a fixed number of copies: as many as fit in P% of the time the link was idle
+//     before this layer so far (fs_ring::Pace), at most STRATA_FS_RING_COPIES (then default 8) in flight, from a used
+//     share of 20% on (STRATA_FS_RING_MIN).  The choice then runs after the layer's flag is up, not before;
+//   - STRATA_FS_RING_STATS=1 adds what these limits cost, by rank and by layer, to every request's line;
 //   - a slot is free again two pool calls after the plan that named it (fs_ring::slot_free), so the ring turns over
 //     many times in one window.
 // A copy that has not landed when its layer is planned is not used, as above.  The router's own picks and weights are
@@ -35,6 +39,7 @@
 #include "strata/core/foresight_ring.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -90,11 +95,16 @@ struct ForesightSwap {
     // ---- ring mode (under smu_, except `calls`, which the filler also polls)
     int ring = 0;                            ///< STRATA_FS_RING: slots shared by all layers; 0 = slots per layer
     int ring_copies = 2;                     ///< STRATA_FS_RING_COPIES: copies in flight at most
-    float ring_min = 0.40f;                  ///< STRATA_FS_RING_MIN: the used share a prediction must reach
+    fs_ring::Floors floors;                  ///< STRATA_FS_RING_MIN: the used share a prediction must reach
+    int ring_pace = 0;                       ///< STRATA_FS_RING_PACE: percent of the measured idle time to fill; 0 = ring_copies alone
+    bool ring_stats = false;                 ///< STRATA_FS_RING_STATS
+    fs_ring::Pace pace;
+    fs_ring::Stats stats;
     std::atomic<uint64_t> calls{0};          ///< pool calls so far: the ring's clock
     fs_ring::Gate gate;
     uint64_t r_layers = 0, r_pred = 0, r_right = 0, r_miss = 0;      ///< predicted layers, predictions, right ones, misses of those layers
     uint64_t r_used = 0, r_cancelled = 0, r_gated = 0, r_capped = 0, r_unpinned = 0, r_nopick = 0;
+    uint64_t r_fate[fs_ring::kFates] = {};   ///< the right predictions by what became of them
 
     /// Ring mode: `n` slots of the largest expert's size on `device`, and the filler.
     bool init_ring(int n, int64_t layers, int64_t experts, int device, std::string& err);
@@ -104,6 +114,16 @@ struct ForesightSwap {
     /// `picks`: [n_tok][k] in mapped memory, written by the GPU, -1 = not written yet; null = none.  The next
     /// layer_begin sets them to -1 again.
     void layer_done(ExpertSource* src, int64_t layer, int32_t* picks, int64_t n_tok, int64_t k, const int32_t* host_res);
+    /// STRATA_FS_RING_PACE: layer_done, but once the verifier has raised the layer's flag (GpuPlanSink::after_flag), so the
+    /// GPU does not wait for the choice.  The pool's thread, like layer_begin, which runs one that nobody ran.
+    void layer_done_later(ExpertSource* src, int64_t layer, int32_t* picks, int64_t n_tok, int64_t k, const int32_t* host_res) {
+        later_ = {src, layer, picks, n_tok, k, host_res};
+    }
+    void run_later() {
+        const Later l = later_;
+        later_.layer = -1;
+        if (l.layer >= 0) layer_done(l.src, l.layer, l.picks, l.n_tok, l.k, l.host_res);
+    }
 
     /// Allocates the slots on each card and starts the filler.  `card_of_layer[l]` indexes `devices` (CUDA ids).
     bool init(int slots_per_layer, int64_t layers, int64_t experts, const std::vector<int>& card_of_layer,
@@ -144,6 +164,18 @@ private:
     };
     void ring_select_locked(const Picks& p, const int32_t* res_row);
     bool ring_cancel(Slot& sl);
+    double measure_copy_us_per_byte(void* stream, uint64_t blob);
+    struct Later {
+        ExpertSource* src = nullptr;
+        int64_t layer = -1;
+        int32_t* picks = nullptr;
+        int64_t n_tok = 0, k = 0;
+        const int32_t* host_res = nullptr;
+    };
+    Later later_;                            ///< (the pool's thread only)
+    std::chrono::steady_clock::time_point done_at_{};   ///< when the CPU's work on done_layer_ ended
+    int64_t done_layer_ = -1;
+    uint64_t layer_miss_ = 0;                ///< the misses of the layer being planned
     int64_t list_layer_ = -1;                ///< the layer `list_` predicts
     int list_n_ = 0;
     fs_ring::Pred list_[fs_ring::kMaxPred];

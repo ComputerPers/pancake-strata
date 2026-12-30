@@ -449,6 +449,8 @@ struct GpuPlanSink {
     uint32_t want_flag = 0;          ///< direct GPU-to-GPU: flag value to signal upon peer completion
     bool peer_signals_flag = false;  ///< direct GPU-to-GPU: set when peer GPU directly signals the flag over PCIe
     int32_t* ahead_ids = nullptr;    ///< Verifier::set_router_ahead: the next layer's likely experts, [n_tok][k] in mapped memory (null: none)
+    void (*after_flag)(void*) = nullptr;   ///< STRATA_FS_RING_PACE: set by the pool for this layer, called by Verifier::run once the layer's flag is up
+    void* after_ctx = nullptr;
     /// pancake STRATA_VERIFY_ECAP=<n> (verify.cpp, opt-in, changes the output; core/verify_ecap.hpp): >= 0 when this call is one
     /// token group of a decode window whose rows from `ecap_first` on are drafts.  Each draft row then reads at most `ecap`
     /// missed experts that the committed row and the earlier rows do not read anyway; the others are skipped like a tail

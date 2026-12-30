@@ -7398,6 +7398,11 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         if (h_bal_ != nullptr) bal_p_[(size_t) ((k / G) * 2 + grp)] = ms_since(b);
         ms_wait += std::chrono::duration<double, std::milli>(b - a).count();
         ms_pool += ms_since(b);
+        if (sink_.after_flag != nullptr) {   // STRATA_FS_RING_PACE: the flag is up, the GPU goes on beside this
+            auto* const then = sink_.after_flag;
+            sink_.after_flag = nullptr;
+            then(sink_.after_ctx);
+        }
     }
     // (#646 staged the next stage's inputs here; 0.1.39b keeps the layer split's order: each stage stages its own)
     if (chain) {
@@ -7825,6 +7830,7 @@ void Verifier::set_plan_slot(int grp) {
     sink_.device_hits_only = !last_batch_ && device_hits_active();
     sink_.host_zeroes_hits = false;
     sink_.ahead_ids = nullptr;
+    sink_.after_flag = nullptr;
     sink_.staging_cap = per;
     const int tb = G == 2 && grp == 1 ? (last_t_ + 1) / 2 : 0;
     // STRATA_P2P_DECODE_SCATTER=1 (opt-in; #6023 had it always on): the decode peer writes its experts' outputs straight into this

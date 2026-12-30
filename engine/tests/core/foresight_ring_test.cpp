@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <set>
+#include <string>
 #include <vector>
 
 using namespace strata::core::fs_ring;
@@ -64,6 +65,43 @@ int main() {
 
     // the slot named at pool call 5 may still be read during call 6 (the window's other token group)
     require(!slot_free(5, 5) && !slot_free(5, 6) && slot_free(5, 7), "the reuse rule");
+
+    // STRATA_FS_RING_MIN: one floor, one per rank, one per layer; other text changes nothing
+    Floors f(0.40f);
+    require(f.at(0, class_of(0, 1)) == 0.40f && f.at(47, class_of(9, 3)) == 0.40f, "the default floor");
+    require(parse_floors("101", 48, f) && f.at(5, class_of(0, 3)) > 1.0f, "101 must let nothing through");
+    require(parse_floors("20,25,40", 48, f), "a floor per rank");
+    require(f.at(0, class_of(0, 1)) == 0.20f && f.at(0, class_of(1, 3)) == 0.25f && f.at(0, class_of(2, 1)) == 0.40f &&
+                f.at(0, class_of(9, 1)) == 0.40f, "the last rank named holds for the rest");
+    require(parse_floors("30,0-7:60,47:10", 48, f), "floors per layer");
+    require(f.at(0, class_of(0, 1)) == 0.60f && f.at(7, class_of(9, 1)) == 0.60f && f.at(8, class_of(0, 1)) == 0.30f &&
+                f.at(47, class_of(3, 2)) == 0.10f, "a layer's own floor holds for every rank");
+    for (const char* bad : {"", "x", "20,", ",20", "20;30", "-5", "7-3:10", "0-48:10", "3-5", "5:", "1,2,3,4,5,6,7,8,9,10,11"}) {
+        Floors g(0.40f);
+        require(!parse_floors(bad, 48, g) && g.at(0, 0) == 0.40f && g.layer.empty(), "a bad floor was taken");
+    }
+
+    // STRATA_FS_RING_PACE: the idle time of a layer less its spread, and a copy time that late copies raise
+    Pace pace;
+    pace.reset(3, 1.0e-4);   // 100 us for 1 MB
+    require(!pace.known(1) && pace.idle_us(1) == 0.0, "no idle time before a measurement");
+    for (int i = 0; i < 400; ++i) pace.idle(1, i % 2 != 0 ? 300.0 : 500.0);
+    require(pace.known(1) && !pace.known(2), "each layer is measured for itself");
+    require(pace.idle_us(1) > 250.0 && pace.idle_us(1) < 350.0, "the average less the average deviation");
+    pace.idle(1, 200000.0);   // the driver paused the GPU
+    require(pace.idle_us(1) < 420.0, "one pause must not open the gate");
+    require(pace.copy_us(1000000) > 99.0 && pace.copy_us(1000000) < 101.0, "the copy time measured at start");
+    pace.landed(false);
+    require(pace.copy_us(1000000) > 120.0, "a late copy must slow the next ones down");
+    for (int i = 0; i < 1000; ++i) pace.landed(true);
+    require(pace.copy_us(1000000) > 49.0 && pace.copy_us(1000000) < 51.0, "copies in time allow more, down to half the time");
+
+    Stats st;
+    st.layer.assign(3, {});
+    st.layer[1] = {4, 1, 12, 20, 8, 4, 4, 1200.0};
+    st.cls[class_of(0, 1)] = {10, 6};
+    require(st.text().find(" 0 60%/10 ") != std::string::npos, "the table by rank");
+    require(st.text().find(" 1: 3.00 5.00 2.00 1.00 25% 300;") != std::string::npos, "the table by layer");
     std::puts("foresight_ring_test: ok");
     return 0;
 }

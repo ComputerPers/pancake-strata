@@ -1134,6 +1134,39 @@ void test_foresight_ring() {
     for (int32_t e : {0, 1, 2, 3, 4, 7}) window(e, 6, e, false);   // more experts than slots: they are reused
     require(ring.verify_bad == 0 && ring.busy == 0, "a bad slot, or none free");
     std::cout << ring.report() << ": PASS\n";
+
+    // STRATA_FS_RING_PACE: chosen after the flag, two copies where the link has the time, none where it has not
+    ForesightSwap paced;
+    paced.verify = true;
+    paced.ring_pace = 90;
+    paced.ring_copies = 3;
+    paced.ring_stats = true;
+    paced.floors = fs_ring::Floors(0.20f);
+    require(paced.init_ring(9, L, E, dev, err), err);
+    auto paced_window = [&](int32_t a, int32_t b, int idle_ms) {
+        paced.layer_begin(0);
+        picks[0] = a;
+        picks[1] = b;
+        paced.layer_done_later(&src, 0, picks.data(), 1, 2, res.data());
+        paced.run_later();
+        if (idle_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(idle_ms));
+        paced.layer_begin(1);
+        const int served = (paced.take(1, a, ptr) ? 1 : 0) + (paced.take(1, b, ptr) ? 1 : 0);
+        paced.layer_done_later(&src, 1, nullptr, 1, 2, res.data());   // (nobody runs it: the next layer_begin has to)
+        paced.layer_begin(2);
+        paced.layer_done_later(&src, 2, nullptr, 1, 2, res.data());
+        paced.run_later();
+        return served;
+    };
+    int served = 0;
+    for (int i = 0; i < 40; ++i) served += paced_window(1, 2, 5);
+    require(paced.copies == 2 && served > 40, "both experts fit into 5 ms and were not copied");
+    require(paced.r_pred == 80 && paced.r_right == 80, "a layer_done that nobody ran was lost");
+    for (int i = 0; i < 300; ++i) paced_window(1, 2, 0);
+    paced_window(3, 4, 0);
+    require(paced.copies == 2 && paced.r_capped > 0, "a copy was started that cannot land in time");
+    require(paced.verify_bad == 0 && paced.report().find("by layer") != std::string::npos, "a bad slot, or no statistics");
+    std::cout << paced.report() << ": PASS\n";
 }
 
 // STRATA_RAM_ADAPT: an expert read from the file takes the RAM place of another of its layer.
