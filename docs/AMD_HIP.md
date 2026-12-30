@@ -787,6 +787,10 @@ Q4_K downs on the same FP16 kernel. The answers moved away from the default int8
 to an FP64 reference than the int8 one (relative RMS 6.2e-4 against 1.5e-2). No end-to-end check against a reference that is
 independent of both has been run, so compare the answers yourself before you rely on it.
 
+**With `STRATA_PA_PAIRS=1`.** The two switches work on different kernels: this one on the experts, the other on the QSA prompt attention.
+They share no buffer (`mixed_h` and `H` here, the free `attn` rows there), so the time each one saves should add. Test all four
+combinations before you use both: each changes the answers on its own, and their errors can add too. Not measured together.
+
 ## gfx906 (Instinct MI50 / MI60, Radeon VII): wave64, built from source
 
 gfx906 is wave64 and has no WMMA and no packed byte arithmetic, so the wave32 backend refuses it. A separate opt-in build
