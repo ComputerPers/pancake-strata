@@ -604,6 +604,12 @@ public:
     /// arena directly, 2 = a copy kernel stages it inside the graph (no API calls on the pool's thread; best when
     /// the CPU is RAM-bound, Q2_0).  Set before the first `run`.
     void set_pcie_mode(int mode) { sink_.pcie_mode = mode; }
+    /// STRATA_FS_RING: behind each layer's doorbell the window also applies the next layer's router to this layer's MoE
+    /// input and writes the picks to mapped memory (GpuPlanSink::ahead_ids).  A guess for the pool's copies; the
+    /// layer's own routing does not read it.  Single-chat windows in one token group only.  Before `init`, which leaves
+    /// it off (router_ahead_on) where the routers are not the ones the native top-k takes.
+    void set_router_ahead(bool on) { router_ahead_ = on; }
+    bool router_ahead_on() const { return h_ahead_ != nullptr; }
     /// Called before every window this verifier launches (run, the batch and pipelined launches): the device's
     /// residency table catches up with the host's (the adaptive tier's evictions while its copies are in flight,
     /// STRATA_ADAPT_FETCH's admissions).
@@ -1057,6 +1063,9 @@ private:
     void note_nonfinite(int T, const int64_t* pos_b);          ///< the window's flags (+ STRATA_NAN_INJECT) -> nf_row_
     float* h_x_ = nullptr;       float* m_x_ = nullptr;         // doorbell payload: T * n_embd
     int32_t* h_ids_ = nullptr;   int32_t* m_ids_ = nullptr;     // T * k
+    bool router_ahead_ = false;                                 // set_router_ahead
+    int32_t* h_ahead_ = nullptr; int32_t* m_ahead_ = nullptr;   // n_layers * T * k: layer l holds the picks for layer l + 1
+    float *ahead_logits_ = nullptr, *ahead_w_ = nullptr;        // ... and its scratch
     float* h_w_ = nullptr;       float* m_w_ = nullptr;         // T * k
     uint32_t* h_seq_ = nullptr;  uint32_t* m_seq_ = nullptr;
     uint32_t* h_flag_ = nullptr; uint32_t* m_flag_ = nullptr;

@@ -67,6 +67,10 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - Built with parts of [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp) (MIT). Ideas from
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
+- Foresight ring (`STRATA_FS_RING`, off by default): copying a layer's predicted experts while the link is idle follows
+  Apex ([arXiv 2610.23006](https://arxiv.org/abs/2610.23006)) and Speculating Experts
+  ([arXiv 2603.19289](https://arxiv.org/abs/2603.19289)); holding copies back when too few are used follows
+  [radiance](https://codeberg.org/StillDeadcode/radiance) (Apache-2.0). Ideas only, no code was copied.
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
 - Q4_K output projection on the gfx11 F16 expert kernel: the gating follows
   [android-imdad/Carnelian](https://github.com/android-imdad/Carnelian) (commit `3f5d75803`) by Imdad Ismail.

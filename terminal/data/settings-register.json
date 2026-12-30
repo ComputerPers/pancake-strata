@@ -16880,6 +16880,103 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_FS_RING",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/expert_source.cpp",
+     "line": 8280,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 4675
+    }
+   ],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1355",
+    "docs/DETERMINISM.md:16",
+    "docs/HOW_IT_WORKS.md:70"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "Foresight ring: N VRAM slots shared by all layers for the predicted next-layer experts, off by default; not measured yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_FS_RING_COPIES",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/expert_source.cpp",
+     "line": 8293,
+     "backend": "cuda-hip",
+     "fn": "env_int"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1355"
+   ],
+   "status": "research",
+   "owner": "core",
+   "note": "Copies in flight at most with STRATA_FS_RING (default 2).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_FS_RING_MIN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/expert_source.cpp",
+     "line": 8294,
+     "backend": "cuda-hip",
+     "fn": "env_int"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1355"
+   ],
+   "status": "research",
+   "owner": "core",
+   "note": "Used share, in percent, a class of predictions must reach before STRATA_FS_RING copies it (default 40; 101 copies nothing and only counts).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_FS_SLOTS",
    "backends": [
     "cuda-hip"
