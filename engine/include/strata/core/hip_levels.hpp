@@ -6,6 +6,8 @@
 // (STRATA_SH_STREAM, STRATA_SIDE_MIXER), but ROCm spreads a graph with branches over several hardware queues: no ready-made packets any more and
 // signals at every fork and join, 4-5 us each.  Slower than the chain, so those branches are off on this card.
 //
+// Off unless STRATA_HIP_LEVELS=1 asks for it.
+//
 // Two settings of the runtime, read once when HIP starts, keep a graph with branches on the queue of its stream, ready-made packets included:
 //   DEBUG_HIP_FORCE_GRAPH_QUEUES=1   one queue for all branches
 //   DEBUG_HIP_FORCE_ASYNC_QUEUE=1    a kernel node starts without the barrier bit when it has exactly one parent, that parent has several children, and
@@ -20,11 +22,19 @@
 // The packets go out level by level.  The first one of a level has the barrier bit: it waits for everything queued before it, and the others of its level
 // come after it in the queue, so they cannot start earlier.  All packets keep their acquire and release fences.
 //
+// ROCm 10.2 (HIP 7.17) has no DEBUG_HIP_FORCE_ASYNC_QUEUE any more (a variable it does not know changes nothing) and a rule of its own in its place
+// (GraphExecSegmented::BuildSyncPlan): it cuts a graph into segments (chains without a fork or a join) and gives them levels; of the segments of a level that
+// share a queue, all but the first start without the barrier bit, if every node of the graph is a ready-made packet (kernels, device copies, empty nodes; one
+// copy from or to the host switches the rule off for the whole graph).  With one queue and the links below that is the same picture, with two differences: a
+// join is a barrier packet there, and the packets go out one segment at a time.  Read in the sources, not measured.
+//
 // The new links order more than the recorded ones, never less: whatever the runtime does with the two settings, the graph stays correct.  Only the speed
 // depends on them, and what may run side by side is what the recorder put on different branches (the CUDA build runs these branches by default).
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <utility>
@@ -83,15 +93,17 @@ inline Edges links_of(const Levels& by, int n, int& joins) {
     return links;
 }
 
-/// The switch.  STRATA_HIP_LEVELS=0: off, any other value: on, whatever the card.  Unset: on where it is measured, `measured` = a gfx1100 and the
-/// Qwen4-35B-A3B build.
-inline bool wanted(const char* env, bool measured) { return env != nullptr && *env != '\0' ? env[0] != '0' : measured; }
+/// The switch: STRATA_HIP_LEVELS=1 (any value but 0) turns it on, whatever the card.  Unset, empty or 0: off.
+inline bool wanted(const char* env) { return env != nullptr && *env != '\0' && env[0] != '0'; }
 
-/// The runtime versions with the second setting (from the sources of ROCm 6.3 to 7.2; 6.2 does not have it, the development branch has dropped it).
-/// `version` as hipRuntimeGetVersion returns it, major * 10^7 + minor * 10^5 + patch.  Elsewhere the branches would only cost time and stay off.
-inline bool runtime_has_rule(int version) {
+/// What starts a branch without the barrier bit in this runtime.  none: nothing does; the branches would only cost time and stay off.
+/// `version` as hipRuntimeGetVersion returns it, major * 10^7 + minor * 10^5 + patch.
+enum class Rule { none, setting, built_in };
+inline Rule runtime_rule(int version) {
     const int v = version / 100000;
-    return v == 603 || v == 604 || (v >= 700 && v <= 702);
+    if (v == 603 || v == 604 || (v >= 700 && v <= 702)) return Rule::setting;   // the second setting (from the sources of ROCm 6.3 to 7.2; 6.2 does not have it)
+    if (v == 717) return Rule::built_in;                                         // ROCm 10.2, its own rule; HIP 7.16 (ROCm 10.1) has neither
+    return Rule::none;                                                           // also HIP 7.13 to 7.15, which know the setting but were not read or tried
 }
 
 inline constexpr const char* kSettings[] = {"DEBUG_HIP_FORCE_GRAPH_QUEUES", "DEBUG_HIP_FORCE_ASYNC_QUEUE"};
@@ -116,10 +128,17 @@ inline bool on() {
 }
 
 #if defined(__HIP_PLATFORM_AMD__) && !defined(STRATA_HIP_GFX906)   // (some targets of a HIP build do not define STRATA_USE_HIP)
-/// The recorder's branches pay on this card: the settings are on, this runtime follows them, and the switch covers the card.
-inline bool branches_pay(const char* env, bool measured) {
+/// May the recorder put work on branches: the switch is on, HIP started with both settings, and this runtime has a rule.  Says why not when it was asked for.
+inline Rule branches_rule(const char* env) {
+    if (!wanted(env)) return Rule::none;
     int version = 0;
-    return on() && wanted(env, measured) && hipRuntimeGetVersion(&version) == hipSuccess && runtime_has_rule(version);
+    if (hipRuntimeGetVersion(&version) != hipSuccess) version = 0;
+    const Rule rule = on() ? runtime_rule(version) : Rule::none;
+    if (rule == Rule::none)
+        std::fprintf(stderr, "strata: STRATA_HIP_LEVELS=1: the branches stay off: %s (HIP runtime %d.%d)\n",
+                     on() ? "this ROCm runtime has no rule that starts a branch without the barrier bit" : "DEBUG_HIP_FORCE_GRAPH_QUEUES or DEBUG_HIP_FORCE_ASYNC_QUEUE is set to another value than 1",
+                     version / 10000000, version / 100000 % 100);
+    return rule;
 }
 
 /// Links `graph` in levels, before it is instantiated or handed to an update of an instantiated one.  Nothing happens while the settings are off, or to a
@@ -153,6 +172,13 @@ inline hipError_t relink(hipGraph_t graph) {
     if (by.empty() || chain) return hipSuccess;   // a graph with a cycle is the runtime's to refuse
     int joins = 0;
     const Edges links = links_of(by, (int) n, joins);
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true)) {
+        size_t beside = 0, widest = 0;
+        for (const auto& level : by) { beside += level.size() - 1; widest = std::max(widest, level.size()); }
+        std::fprintf(stderr, "strata: STRATA_HIP_LEVELS: first graph linked in levels: %zu programs, %zu levels, %zu programs beside another one, at most %zu in a level, %d joins\n",
+                     n, by.size(), beside, widest, joins);
+    }
     if (m > 0 && (e = hipGraphRemoveDependencies(graph, from.data(), to.data(), m)) != hipSuccess) return e;
     for (int j = 0; j < joins; ++j) {
         node.push_back(nullptr);

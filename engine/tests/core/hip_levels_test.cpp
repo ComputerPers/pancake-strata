@@ -37,6 +37,38 @@ static std::vector<Packet> rocm_queue(int n, const Edges& links) {
     return queue;
 }
 
+/// The same for ROCm 10.2 (HIP 7.17, BuildSyncPlan, one queue): the graph is cut into segments (a chain ends at a fork and before a join), the segments get
+/// levels and go out level by level, and the first packet of every segment but a level's first has no barrier bit.  A join has a packet here.
+static std::vector<Packet> rocm_10_2_queue(int n, const Edges& links) {
+    std::vector<std::vector<int>> parents((size_t) n), children((size_t) n);
+    for (const auto& [a, b] : links) {
+        children[(size_t) a].push_back(b);
+        parents[(size_t) b].push_back(a);
+    }
+    const auto starts = [&](int i) { return parents[(size_t) i].size() != 1 || children[(size_t) parents[(size_t) i][0]].size() != 1; };
+    std::vector<int> order, waits((size_t) n), level((size_t) n, 0);        // level: of the segment a node is in
+    for (int i = 0; i < n; ++i)
+        if ((waits[(size_t) i] = (int) parents[(size_t) i].size()) == 0) order.push_back(i);
+    int last = 0;
+    for (size_t k = 0; k < order.size(); ++k)
+        for (const int b : children[(size_t) order[k]]) {
+            level[(size_t) b] = std::max(level[(size_t) b], level[(size_t) order[k]] + (starts(b) ? 1 : 0));
+            last = std::max(last, level[(size_t) b]);
+            if (--waits[(size_t) b] == 0) order.push_back(b);
+        }
+    std::vector<Packet> queue;
+    for (int l = 0; l <= last; ++l) {
+        bool first = true;
+        for (const int i : order) {
+            if (level[(size_t) i] != l || !starts(i)) continue;
+            queue.push_back({i, first});
+            first = false;
+            for (int x = i; children[(size_t) x].size() == 1 && !starts(children[(size_t) x][0]);) queue.push_back({x = children[(size_t) x][0], true});
+        }
+    }
+    return queue;
+}
+
 /// Does every node start after all its recorded parents have ended?  That takes a barrier bit behind the parent and not behind the node.
 static bool in_order(const std::vector<Packet>& queue, int n, const Edges& recorded) {
     std::vector<int> at((size_t) n, -1), barrier((size_t) n, -1);
@@ -112,6 +144,10 @@ int main() {
         for (const Packet& p : rocm_queue(6 + joins, l))
             if (p.node < 6 && !p.barrier) free_nodes.push_back(p.node);
         CHECK(free_nodes == (std::vector<int>{2, 4}));
+        free_nodes.clear();
+        for (const Packet& p : rocm_10_2_queue(6 + joins, l))
+            if (p.node < 6 && !p.barrier) free_nodes.push_back(p.node);
+        CHECK(free_nodes == (std::vector<int>{2, 4}));
     }
     // a copy never takes the first place of its level, where the barrier bit is needed
     {
@@ -145,6 +181,7 @@ int main() {
         const Edges l = links_of(by, n, joins);
         CHECK(contains(n + joins, l, e));
         CHECK(in_order(rocm_queue(n + joins, l), n, e));
+        CHECK(in_order(rocm_10_2_queue(n + joins, l), n, e));
         k.resize((size_t) (n + joins), 0);
         int again = 0;
         CHECK(links_of(levels_of(n + joins, l, k), n + joins, again).size() == l.size() && again == 0);
@@ -172,9 +209,10 @@ int main() {
     }
     CHECK(alike > 1000);
 
-    // the switch, and the runtimes that have the second setting
-    CHECK(wanted(nullptr, true) && !wanted(nullptr, false) && wanted("", true) && !wanted("0", true) && wanted("1", false));
-    CHECK(runtime_has_rule(60342131) && runtime_has_rule(70253211) && !runtime_has_rule(60241134) && !runtime_has_rule(71900000));
+    // the switch is opt-in, and the runtimes that have a rule
+    CHECK(!wanted(nullptr) && !wanted("") && !wanted("0") && wanted("1"));
+    CHECK(runtime_rule(60342131) == Rule::setting && runtime_rule(70253211) == Rule::setting && runtime_rule(71726434) == Rule::built_in);
+    for (const int v : {60241134, 71300000, 71500000, 71600000, 71800000, 71900000}) CHECK(runtime_rule(v) == Rule::none);
 
     std::printf(fails ? "%d checks failed\n" : "hip_levels: all checks passed\n", fails);
     return fails ? 1 : 0;

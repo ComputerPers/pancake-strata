@@ -4815,17 +4815,9 @@ int main(int argc, char** argv) {
         }
     }
 #if !defined(_WIN32)
-    {   // Independent programs of a window side by side on one hardware queue (hip_levels.hpp).  The runtime reads its two settings when it starts, so the
-        // card is looked up in the KFD topology.  Measured with Qwen4-35B-A3B on an RX 7900 XTX; elsewhere STRATA_HIP_LEVELS=1 asks for it.
-        bool measured = false;
-#if defined(STRATA_Q4_OPT)
-        if (!strata::core::gfx11_defaults_disabled(strata::qwen_defaults_026()))
-            for (const auto& n : strata::core::kfd_quiet::read_topology("/sys/class/kfd/kfd/topology/nodes"))
-                measured = measured || (n.simds > 0 && n.gfx == 110000);
-#endif
-        if (strata::core::hip_levels::wanted(::strata::program::RuntimeConfig::value("STRATA_HIP_LEVELS"), measured))
-            strata::core::hip_levels::set_runtime_settings();
-    }
+    // STRATA_HIP_LEVELS=1 (opt-in): independent programs of a window side by side on one hardware queue (hip_levels.hpp).  The runtime reads its settings when it
+    // starts, so they are set before the first HIP call
+    if (strata::core::hip_levels::wanted(::strata::program::RuntimeConfig::value("STRATA_HIP_LEVELS"))) strata::core::hip_levels::set_runtime_settings();
 #endif
     prime_hw_queues(argc, argv);
 #endif
@@ -5420,16 +5412,16 @@ int main(int argc, char** argv) {
                 if (const char* sd = std::getenv("STRATA_SUFFIX_DRAFT")) o.suffix_draft = std::max(0, std::atoi(sd));
             }
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(_WIN32)
-            {   // the recorder's branches, where they run side by side (hip_levels.hpp): the shared expert, and the mixers' work that reads only their input
-#if defined(STRATA_Q4_OPT)
-                const bool measured = strata::kernels::gfx_arch_is(ad.gcnArchName, "gfx1100");
-#else
-                const bool measured = false;
-#endif
-                if (strata::core::hip_levels::branches_pay(::strata::program::RuntimeConfig::value("STRATA_HIP_LEVELS"), measured)) {
+            {   // the recorder's branches, where they run side by side (hip_levels.hpp): the shared expert, and the mixers' work that reads only their input.
+                // A value the user set wins: STRATA_SH_STREAM=0 keeps the shared expert in line
+                using namespace strata::core::hip_levels;
+                const Rule rule = branches_rule(::strata::program::RuntimeConfig::value("STRATA_HIP_LEVELS"));
+                if (rule != Rule::none) {
                     setenv("STRATA_SH_STREAM", "1", 0);
                     setenv("STRATA_SIDE_MIXER", "2", 0);
-                    std::fprintf(stderr, "strata: independent programs of a window run side by side on one hardware queue (STRATA_HIP_LEVELS=0 turns it off)\n");
+                    std::fprintf(stderr, "strata: STRATA_HIP_LEVELS=1: independent programs of a window on branches, one hardware queue, %s (STRATA_SH_STREAM=%s STRATA_SIDE_MIXER=%s)\n",
+                                 rule == Rule::built_in ? "the runtime's own rule (ROCm 10.2, not measured)" : "DEBUG_HIP_FORCE_ASYNC_QUEUE", std::getenv("STRATA_SH_STREAM"),
+                                 std::getenv("STRATA_SIDE_MIXER"));
                 }
             }
 #endif
