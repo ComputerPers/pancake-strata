@@ -68,6 +68,7 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
+- `STRATA_GDN_AB_MULTI_EXACT`: the 7- and 8-row DeltaNet instances are by AlligatorDan ([#9016](https://github.com/Niko1221/Strata/pull/9016)).
 
 ## License
 

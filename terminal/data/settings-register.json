@@ -17233,6 +17233,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_GDN_AB_MULTI_EXACT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/verify_kernels.cu",
+     "line": 2235,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1366",
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "1 = verify windows of 7 and 8 rows, and the halves of a 16-row window, run the GDN a/b projection (gdn_ab_multi and the fused gdn_conv_ab_multi) with exact instances (off: the 8-row instance with row tests). Written to be bitwise the same; the test gdn_parity_ab_multi_exact has not run on a card yet, and the CUDA build is not compiled yet. Off by default; not measured yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_GDN_BV8",
    "backends": [
     "cuda-hip"

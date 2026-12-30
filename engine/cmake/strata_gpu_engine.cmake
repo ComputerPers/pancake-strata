@@ -1187,6 +1187,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # STRATA_QFUSE q8_1 image on its own
   add_test(NAME gdn_parity_split COMMAND gdn_parity --selftest)
   set_tests_properties(gdn_parity_split PROPERTIES ENVIRONMENT "STRATA_GDN_SPLIT=1")
+  # STRATA_GDN_AB_MULTI_EXACT=1: the exact 7- and 8-row a/b instances, bitwise against fused_gdn_ab like every other T
+  add_test(NAME gdn_parity_ab_multi_exact COMMAND gdn_parity --selftest)
+  set_tests_properties(gdn_parity_ab_multi_exact PROPERTIES ENVIRONMENT "STRATA_GDN_AB_MULTI_EXACT=1")
 
   # v100/gdn-chunk: the chunked GDN prompt recurrence vs the token recurrence and a host reference (GPU,
   # synthetic, no model).  The chunked path changes the summation order - FP32-level, not bit-exact - so the
