@@ -1819,6 +1819,18 @@ __global__ void f16_to_bf16_kernel(const __half* __restrict__ in, uint16_t* __re
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) out[i] = (uint16_t) (__float_as_uint(__half2float(in[i])) >> 16);   // exact: the value was a BF16
 }
+#ifdef STRATA_USE_HIP
+// STRATA_WMMA_SMALL_T=1 (opt-in, default off; meant for RDNA3 / RDNA3.5 - elsewhere it takes what strata_wmma_gemm_*
+// takes, as under STRATA_WMMA_GEMM): the prompt projections of 9 .. 14 tokens (short uncached
+// suffixes and tail chunks) on Strata's own WMMA kernel instead of hipBLASLt.  The idea that this width is worth a
+// kernel of its own is llama.cpp PR 34229's observation; no code from it.  Rounding-level differences (FP32 accumulation
+// in the matrix core's own order).
+static bool wmma_small_t(int64_t T) {
+    static const bool on = [] { const char* v = std::getenv("STRATA_WMMA_SMALL_T"); return v != nullptr && v[0] == '1'; }();
+    return on && T >= 9 && T <= 14;
+}
+#endif
+
 void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
                 float beta, int64_t ldx, bool x_f16) {
     if (T <= 0 || N <= 0) return;
@@ -1830,6 +1842,10 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
     static const bool wmma_on = [] { const char* v = std::getenv("STRATA_WMMA_GEMM"); return v && v[0] != 0 && v[0] != '0'; }();
     static const bool bf16_on = [] { const char* v = std::getenv("STRATA_WMMA_BF16"); return !v || (v[0] != 0 && v[0] != '0'); }();
     if (!f16_io_ && wmma_on && bf16_on && ldx == 0 && T >= 16 && (beta == 0.0f || beta == 1.0f) &&
+        strata_wmma_gemm_bf16(X, W, Y, T, N, K, ldy, beta, stream_)) {
+        return;
+    }
+    if (!f16_io_ && !x_f16 && ldx == 0 && wmma_small_t(T) && (beta == 0.0f || beta == 1.0f) &&
         strata_wmma_gemm_bf16(X, W, Y, T, N, K, ldy, beta, stream_)) {
         return;
     }
@@ -2066,6 +2082,10 @@ void Gemm::f16_impl(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, i
     static const int64_t pf_min_t = [] { const char* v = std::getenv("STRATA_PF_SWITCH_MIN_T"); return v ? (int64_t) std::atoll(v) : (int64_t) 0; }();
     if (pf_on && T >= pf_min_t && strata_pf_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_)) return;   // S23: opt-in
     if (wmma_on && T >= 16 && (beta == 0.0f || beta == 1.0f) &&
+        strata_wmma_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_)) {
+        return;
+    }
+    if (!f16_io_ && wmma_small_t(T) && (beta == 0.0f || beta == 1.0f) &&
         strata_wmma_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_)) {
         return;
     }

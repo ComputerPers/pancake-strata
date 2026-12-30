@@ -291,7 +291,7 @@ int main() {
     DeviceBuffer dw(kMaxWBytes);
     DeviceBuffer dy(kMaxYBytes);
 
-    const std::vector<int64_t> k_t_values = {1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127};
+    const std::vector<int64_t> k_t_values = {1, 9, 12, 14, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127};   // 9 .. 14: STRATA_WMMA_SMALL_T
     const std::vector<int64_t> k_n_values = {16, 17, 32, 48, 64, 65, 127, 256};
     const std::vector<int64_t> k_k_values = {16, 32, 48, 64, 80};
 

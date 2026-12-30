@@ -113496,6 +113496,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_WMMA_SMALL_T",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/gemm.cu",
+     "line": 1829,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:339",
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "prefill",
+   "note": "gfx11: 1 = prompt GEMMs of 9 to 14 tokens on the WMMA kernel instead of hipBLASLt; the last bits differ. Not measured yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_WORKLOAD_TRACE_DECODE_ONLY",
    "backends": [
     "sycl"

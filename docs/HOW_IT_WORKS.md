@@ -68,6 +68,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
+- `STRATA_WMMA_SMALL_T` (9 to 14 token prompt products on the matrix cores) follows an observation of
+  [llama.cpp PR 34229](https://github.com/ggml-org/llama.cpp/pull/34229), with no code from it.
 
 ## License
 
