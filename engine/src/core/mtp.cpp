@@ -3006,11 +3006,18 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
         strata::spec::mtp_round_cum_tau() = eff_tau;
     }
 
+    // Opt-in tail rule (STRATA_MTP_DROP_TAIL / STRATA_MTP_MIN_CUM_P, both default off; spec/window_rule.hpp).  Off under the
+    // cost-aware window (chain_rule_ picks the rows) and under STRATA_SPEC_PROB=1 (a cut that depends on the drawn draft is
+    // not part of its gated acceptance).  It acts only where the chain stops early (min_p or cumulative tau above 0).
+    static const strata::spec::MtpTailRule tail_env = strata::spec::parse_mtp_tail_rule(
+        std::getenv("STRATA_MTP_DROP_TAIL"), std::getenv("STRATA_MTP_MIN_CUM_P"));
+    const strata::spec::MtpTailRule tail = chain_rule_ || (cp && h_q_ != nullptr) ? strata::spec::MtpTailRule{} : tail_env;
+
     cudaGraphExec_t cond_exec = nullptr;
 #if !defined(STRATA_USE_HIP) && !defined(STRATA_GPU_METAL) && defined(CUDART_VERSION)
 #if CUDART_VERSION >= 12040
     if (mtp_cond_graph_env() && !cond_disabled_ && max_steps >= 2 && !chain_rule_ && !force_on_ &&
-        !g_dt.on && !g_mp.on) {
+        !g_dt.on && !g_mp.on && !tail.on()) {   // the device gate has no tail rule: the host loop runs it
         (void) capture_cond_chain(T, max_steps, cp, tier, cond_exec, err);
     }
 #endif
@@ -3079,7 +3086,7 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
     const bool r97_true_early = strata::core::r9700_q4_draft_part("STRATA_R9700_Q4_MTP_EARLY_STOP", true);
     const bool halo_pipe_minp = (strata::core::halo_q4_active() || (strata::core::r9700_q4_draft_active() && !r97_true_early)) &&
                                 min_p > 0.0f && eff_tau <= 0.0f && !cp &&
-                                !chain_rule_ && max_steps > 0 && !g_dt.on && !g_mp.on;
+                                !chain_rule_ && max_steps > 0 && !g_dt.on && !g_mp.on && !tail.on();
     if (cond_exec != nullptr && max_steps > 0) {
         if (cudaGraphLaunch(cond_exec, cs_) != cudaSuccess) {
             err = std::string("mtp draft (cond): ") + cudaGetErrorString(cudaGetLastError());
@@ -3204,7 +3211,8 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
             if (chain_rule_) return chain_rule_(prev_j, p_prev);
             return strata::spec::mtp_continue_draft(p_prev, min_p, eff_tau, cum_p);
         };
-        for (int j = 1; j < max_steps && keep_going(j - 1, pj); ++j) {
+        float chain_p = pj;   // p_0..p_j for the tail rule (cum_p is kept only inside mtp_continue_draft)
+        for (int j = 1; j < max_steps && keep_going(j - 1, pj) && strata::spec::mtp_tail_continue(tail, chain_p); ++j) {
             if (dt) cudaEventRecord(g_dt.eb[j], cs_);
             tl = Clock::now();
             if (cudaGraphLaunch(cp ? step_exec_c_[tier][j] : step_exec_[tier][j], cs_) != cudaSuccess) {
@@ -3221,6 +3229,8 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
             drafts[j] = ((volatile int32_t*) h_out_)[j];
             pj = ((volatile float*) h_prob_)[j];
             if (probs) probs[j] = pj;
+            chain_p *= pj;
+            if (strata::spec::mtp_tail_drop(tail, pj, chain_p, min_p, eff_tau)) break;   // n stays j: drafts[j], probs[j] are cleared below
             ++n;
         }
         if (chain_rule_ && n >= max_steps) (void) chain_rule_(n - 1, pj);   // the last step of a full chain
