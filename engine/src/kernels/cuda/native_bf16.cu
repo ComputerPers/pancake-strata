@@ -291,7 +291,8 @@ __global__ void bf16_f32_mmvf_multi_kernel(const float* x_, int64_t ldx, const u
 // ordered FMAs and the same warp and block reductions: bit-identical to bf16_f32_mmvf_multi_kernel.
 // S26 STRATA_LFUSE=1 (AUX): one more block computes row 0 of w_aux into y_aux[k * ldy_aux] - the same per-output
 // code, so each aux output is bitwise what its own bf16_f32_mmvf_multi_kernel launch gave (the shared expert's gate)
-template <int BLOCK_SIZE, int NT, int RPB, bool TS = false, bool AUX = false>
+// EXACT (STRATA_MMVF_ROWS_EXACT=1): n_tok == NT, so the row tests fall away; the same operations per output.
+template <int BLOCK_SIZE, int NT, int RPB, bool TS = false, bool AUX = false, bool EXACT = false>
 __global__ void bf16_f32_mmvf_rows_kernel(const float* __restrict__ x, int64_t ldx, const uint16_t* __restrict__ w,
                                           float* __restrict__ y, int64_t ldy, int n_in, int n_out, int n_tok,
                                           const uint16_t* __restrict__ w_aux = nullptr, float* __restrict__ y_aux = nullptr,
@@ -319,7 +320,7 @@ __global__ void bf16_f32_mmvf_rows_kernel(const float* __restrict__ x, int64_t l
         float2 in[NT];
 #pragma unroll
         for (int k = 0; k < NT; ++k)
-            if (k < n_tok) in[k] = reinterpret_cast<const float2*>(x + (size_t) k * ldx)[pair];
+            if (EXACT || k < n_tok) in[k] = reinterpret_cast<const float2*>(x + (size_t) k * ldx)[pair];
 #pragma unroll
         for (int r = 0; r < RPB; ++r) {
             if (o0 + r >= n_out) break;
@@ -327,7 +328,7 @@ __global__ void bf16_f32_mmvf_rows_kernel(const float* __restrict__ x, int64_t l
             const float w0 = f32_from_bf16((uint16_t) weight), w1 = f32_from_bf16((uint16_t) (weight >> 16));
 #pragma unroll
             for (int k = 0; k < NT; ++k) {
-                if (k < n_tok) {
+                if (EXACT || k < n_tok) {
                     acc[r][k] = __fmaf_rn(w0, in[k].x, acc[r][k]);
                     acc[r][k] = __fmaf_rn(w1, in[k].y, acc[r][k]);
                 }
@@ -351,7 +352,7 @@ __global__ void bf16_f32_mmvf_rows_kernel(const float* __restrict__ x, int64_t l
             sum = s26ts::tsum<P>(v, lane);
         }
         const int r = j / NT, k = j % NT;
-        if (own && o0 + r < n_out && k < n_tok) y[(size_t) k * ldy + o0 + r] = sum;
+        if (own && o0 + r < n_out && (EXACT || k < n_tok)) y[(size_t) k * ldy + o0 + r] = sum;
         return;
     }
 #pragma unroll
@@ -377,8 +378,24 @@ __global__ void bf16_f32_mmvf_rows_kernel(const float* __restrict__ x, int64_t l
             if (o0 + r < n_out)
 #pragma unroll
                 for (int k = 0; k < NT; ++k)
-                    if (k < n_tok) y[(size_t) k * ldy + o0 + r] = acc[r][k];
+                    if (EXACT || k < n_tok) y[(size_t) k * ldy + o0 + r] = acc[r][k];
 }
+
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+// STRATA_MMVF_ROWS_EXACT=1 (opt-in, needs STRATA_MMVF_ROWS=1): the rows kernels have two sizes, 4 and 8 activation rows, so a window of 5 or 6 rows
+// carries the state and the row tests of 8.  On, a window of 2 to 8 rows takes the instance of its own size (block size 256: the
+// verify window's n_embd-wide projections).  A window of 9 to 16 rows runs as two groups, so it gains through its halves.  Bitwise the same outputs
+// (mmvf_rows_parity runs with it).  Idea: the tight 5- and 6-row verify paths of ExLlamaV3 PR 834 (MIT); no code taken.
+bool mmvf_rows_exact() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_MMVF_ROWS_EXACT");
+        const bool f = v != nullptr && v[0] == '1';
+        if (f) std::fprintf(stderr, "[strata] STRATA_MMVF_ROWS_EXACT=1: BF16 projections of 2 to 8 rows take the kernel of their own size\n");
+        return f;
+    }();
+    return on;
+}
+#endif
 
 template <int B>
 void launch_rows(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy, int n_in, int n_out, int n_tok,
@@ -386,6 +403,32 @@ void launch_rows(const float* x, int64_t ldx, const uint16_t* w, float* y, int64
     constexpr int RPB = 4;
     const unsigned nb = (unsigned) ((n_out + RPB - 1) / RPB);
     static const bool ts = [] { const char* v = std::getenv("STRATA_TSUM"); return v && v[0] == '1'; }();
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    if constexpr (B == 256) {
+        if (n_tok >= 2 && n_tok <= 8 && mmvf_rows_exact()) {
+            const auto go = [&](auto nt) {
+                constexpr int NT = decltype(nt)::value;
+                if (w_aux != nullptr) {
+                    if (ts) bf16_f32_mmvf_rows_kernel<B, NT, RPB, true, true, true><<<nb + 1, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux);
+                    else bf16_f32_mmvf_rows_kernel<B, NT, RPB, false, true, true><<<nb + 1, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux);
+                } else {
+                    if (ts) bf16_f32_mmvf_rows_kernel<B, NT, RPB, true, false, true><<<nb, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok);
+                    else bf16_f32_mmvf_rows_kernel<B, NT, RPB, false, false, true><<<nb, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok);
+                }
+            };
+            switch (n_tok) {
+                case 2: go(std::integral_constant<int, 2>{}); break;
+                case 3: go(std::integral_constant<int, 3>{}); break;
+                case 4: go(std::integral_constant<int, 4>{}); break;
+                case 5: go(std::integral_constant<int, 5>{}); break;
+                case 6: go(std::integral_constant<int, 6>{}); break;
+                case 7: go(std::integral_constant<int, 7>{}); break;
+                default: go(std::integral_constant<int, 8>{}); break;
+            }
+            return;
+        }
+    }
+#endif
     if (w_aux != nullptr) {   // S26 STRATA_LFUSE: + one aux row block
 #define S26_AUX(TSV) \
         if (n_tok <= 4) bf16_f32_mmvf_rows_kernel<B, 4, RPB, TSV, true><<<nb + 1, B, 0, st>>>(x, ldx, w, y, ldy, n_in, n_out, n_tok, w_aux, y_aux, ldy_aux); \

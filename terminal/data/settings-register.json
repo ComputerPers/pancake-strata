@@ -62631,6 +62631,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_MMVF_ROWS_EXACT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/native_bf16.cu",
+     "line": 391,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1366",
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "HIP except gfx906, needs STRATA_MMVF_ROWS=1: 1 = a verify window of 2 to 8 rows runs the BF16 rows kernel with an instance of its own size (off: 4 or 8 rows). Written to be bitwise the same; the test mmvf_rows_exact_parity has not run on a card yet. Off by default; not measured yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_MMVQ_A2",
    "backends": [
     "sycl"
