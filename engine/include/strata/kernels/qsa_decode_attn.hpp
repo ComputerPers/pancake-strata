@@ -90,10 +90,13 @@ bool qsa_decode_attn_slots_indirect(const float* q, const QsaAttnPools* pools_d,
                                     float* scratch, float* attn, int64_t n_q, void* stream);
 /// For src/kernels/qsa_merge_daily_parity.cpp: the current card has STRATA_ATTN_PF's kernels (sm_86, with sm_86 code in the binary).
 bool qsa_decode_attn_pf_built();
-/// For src/kernels/qsa_merge_daily_parity.cpp only: qsa_decode_attn_batch's two passes apart, whatever the environment
+/// For tests/hip/attn_v3_ahead.cpp: this build has STRATA_ATTN_V3_AHEAD's kernels (wave32 HIP) and `pools` are plain INT8 ones.
+bool qsa_decode_attn_v3_ahead_built(const QsaAttnPools& pools);
+/// For src/kernels/qsa_merge_daily_parity.cpp and tests/hip/attn_v3_ahead.cpp only: qsa_decode_attn_batch's two passes apart, whatever the environment
 /// says.  `chunks_only` runs the chunk pass into `scratch` with `daily_chunk` 0: attn_chunk_kernel (upstream's default),
 /// 1: the Daily's (attn_chunk_kernel_pre75, what STRATA_ATTN_DAILY=1 picks on CUDA); 2: that kernel as
-/// STRATA_ATTN_PF runs it (INT8 pools only, CUDA sm_86).  `merge_only` merges those
+/// STRATA_ATTN_PF runs it (INT8 pools only, CUDA sm_86); 3, 4, 5: attn_chunk_q8_v3_kernel (STRATA_ATTN_V3=1) with
+/// STRATA_ATTN_V3_AHEAD 0, 4, 8 (where qsa_decode_attn_v3_ahead_built).  `merge_only` merges those
 /// partials with `v2` 0: attn_merge_kernel, 1: attn_merge_v2_kernel (STRATA_ATTN_MERGE_V2, on with STRATA_ATTN_DAILY).
 /// Width must not exceed an unaligned cap (the chunk pass keeps its upstream contract); for aligned caps the grid
 /// bounds widths above cap.  One input can go through every pair and the outputs be compared bit for bit.

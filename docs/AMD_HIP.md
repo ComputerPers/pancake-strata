@@ -342,6 +342,22 @@ them in the server config's `env`, or in the shell.
 | `STRATA_PLE_AUTO_RAM=0` | all | On where the RAM fits | Keep the n-gram table in RAM when `--ple-io` was not given (RDNA4: 8K prompt +22.5%, see [RDNA4](#rdna4-gfx1201)); `=0` keeps the direct reads |
 | `STRATA_TOPK_OLD=1`, `STRATA_TOPK_STREAM=0` | HIP | Off | Run the original top-k kernel, or the register kernel in the 90K-135K band |
 
+### Opt-in look-ahead in the INT8 decode attention (`STRATA_ATTN_V3_AHEAD=4` or `8`)
+
+For decode with `--kv int8` where `STRATA_ATTN_V3=1` runs, which is the default on gfx11. For every selected cell that kernel
+loads a few bytes of the key or value, waits for them, uses them, and only then asks for the next cell. With this switch it asks
+for 4 or 8 cells first, so the waits overlap. The sums are the same numbers in the same order, so the output should not change.
+
+It is off unless you set it. **No speed has been measured**, and the check on a card is still open. It uses more registers per
+thread, which can cost speed where the card is full of work. Batch slots (`--parallel`) use other kernels and do not read it. The
+engine prints one line when the switch is used.
+
+```sh
+cmake --build build-hip --target hip_attn_v3_ahead
+./build-hip/hip_attn_v3_ahead          # 4 and 8 against the kernel without the switch, bit for bit
+./build-hip/hip_attn_v3_ahead --time   # microseconds per call
+```
+
 ### Opt-in in-place Q8_0 packing (`STRATA_Q8_INPLACE=1`)
 
 On gfx11 the default `STRATA_Q8_PACKED=1` keeps a second, packed copy of the dense Q8_0 matrices for decode. On Qwen4-35B-A3B
