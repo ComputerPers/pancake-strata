@@ -671,7 +671,7 @@ __global__ void __launch_bounds__(HX_NT) kernel_hcd_exact(const uint16_t* __rest
 #endif
 }
 
-// STRATA_PF_DIRECT_Q (AlligatorDan's Strata-7900XTX): kernel_bk64 on tiles of 128 x 256, 128 x 128 and 64 x 64, with the weight read as
+// STRATA_PF_DIRECT_Q (moro-mugi, #8433, through AlligatorDan's Strata-7900XTX): kernel_bk64 on tiles of 128 x 256, 128 x 128 and 64 x 64, with the weight read as
 // packed Q8_0 (the signed bytes and one FP16 scale per 32 values, native_mmvq.hpp) and turned into FP16 on its way into the tile.
 // deq_q8p_8: eight bytes to eight halves; the byte plus 128 becomes the low mantissa of 0x64xx = 1024 + value, minus 1152, times the scale: one FP16
 // rounding, as in the dequantizer.
