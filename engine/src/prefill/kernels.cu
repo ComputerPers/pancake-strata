@@ -7129,6 +7129,10 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
         // KVA state-only call passes as null - that combination faulted the device ("unspecified launch failure")
         if (chunked && !serial && with_out &&
             gdn_rec_wmma(state, h, gate, beta, z, gamma, eps, y, y16, T, (cudaStream_t) stream, ld16)) {
+            static const bool pp3 = [] { const char* v = std::getenv("STRATA_GDN_PP"); return v && std::atoi(v) == 3; }();
+            static std::atomic<bool> said{false};
+            if (pp3 && !said.exchange(true))
+                std::fprintf(stderr, "strata prefill: STRATA_GDN_PP=3: not used for %lld tokens, the chunked recurrence goes first (STRATA_GDN_CHUNKED=0 turns it off)\n", (long long) T);
             check("gdn_recurrence (chunked, WMMA)");
             return;
         }
@@ -7168,8 +7172,9 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
             if (pp == 3 && with_out) {   // opt-in: say once which programs run
                 static std::atomic<bool> said{false};
                 if (!said.exchange(true))
-                    std::fprintf(stderr, one_program ? "strata prefill: STRATA_GDN_PP=3: the GDN recurrence and its output norm in one program (gfx1100)\n"
-                                                     : "strata prefill: STRATA_GDN_PP=3: not used, STRATA_GDN_PP=2's programs run (it needs a gfx1100, STRATA_GDN_NOY=1 and scratch on a 128-byte boundary)\n");
+                    std::fprintf(stderr, one_program ? "strata prefill: STRATA_GDN_PP=3: the GDN recurrence and its output norm in one program (gfx1100; first call: %lld tokens)\n"
+                                                     : "strata prefill: STRATA_GDN_PP=3: not used for %lld tokens, STRATA_GDN_PP=2's programs run (it needs a gfx1100, STRATA_GDN_NOY=1 and scratch on a 128-byte boundary)\n",
+                                 (long long) T);
             }
             if (one_program) {   // y is its scratch
                 gdn_rec_gfx1100_kernel<<<HV, 384, 0, (cudaStream_t) stream>>>(state, h, gate, beta, z, gamma, eps, y, y16, ld16, (int) T);

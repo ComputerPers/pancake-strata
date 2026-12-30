@@ -334,7 +334,7 @@ them in the server config's `env`, or in the shell.
 | `STRATA_SCORES_THREAD` | gfx12, gfx1100 | gfx12: on; gfx1100: `=1` | Exact long-prompt QSA scorer (below). `=0` off. |
 | `STRATA_SELECT_WMMA=1` | gfx12 | Off | Matrix-core block scorer for the QSA top-k; selects slightly differently |
 | `STRATA_HC_Q8` | gfx12, gfx11 (RX 7000), gfx1151 | On | 8-bit hyper-connection weights; `=0` restores the bf16 read ([below](#strix-halo-8-bit-hyper-connection-weights-default-on-gfx1151)) |
-| `STRATA_GDN_PP=3` | gfx1100 | Off | The prompt's GDN recurrence and its output norm in one program, the same bits. Unset, gfx1100 runs `=2`, the two programs it replaces. Needs `STRATA_GDN_NOY=1`, the default there |
+| `STRATA_GDN_PP=3` | gfx1100 | Off | The prompt's GDN recurrence and its output norm in one program, the same bits. Unset, gfx1100 runs `=2`, the two programs it replaces. Needs `STRATA_GDN_NOY=1`, the default there; `STRATA_GDN_CHUNKED=1` goes first for chunks of 64 tokens and more |
 | `STRATA_SELECT_PICK=1` | gfx1100 | Off | A prompt's block selection from FP16 estimates of every block and exact scores of the few that an error bound leaves open: the cells of the FP32 scorer. For reads of 32 tokens or more over more than 512 blocks (2,048 tokens), resident indexer keys only. From 28,672 tokens on the default scorer there is `STRATA_SELECT_WMMA`'s, which picks slightly different cells, so long prompts can give another text |
 | `STRATA_GDN_CHUNKED=1` | gfx11 | Off | Chunked prompt GDN (next section) |
 | `STRATA_PF_GEMM`, `STRATA_PF_PAD` | gfx11 only | Off | RDNA4 runs neither; the engine does not pad where no kernel reads the stride |
