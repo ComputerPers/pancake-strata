@@ -931,7 +931,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_STATE_HASH` | on / off | NVIDIA and AMD, Intel Arc | [SPLIT_SERVE.md](SPLIT_SERVE.md) |
 | `STRATA_SUFFIX_CONS` | number | NVIDIA and AMD | - |
 | `STRATA_SUFFIX_DIGIT0` | number | NVIDIA and AMD | - |
-| `STRATA_SUFFIX_KEEP` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
+| `STRATA_SUFFIX_KEEP` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_SUFFIX_SHADOW` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_SUFFIX_V2` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_SUFFIX_V3` | on / off | NVIDIA and AMD | - |
