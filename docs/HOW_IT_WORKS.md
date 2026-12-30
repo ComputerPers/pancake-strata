@@ -72,6 +72,9 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [android-imdad/Carnelian](https://github.com/android-imdad/Carnelian) (commit `3f5d75803`) by Imdad Ismail.
 - `STRATA_VERIFY_ECAP` (off by default, changes the output): the idea is from upstream PR #3545 and
   [jmnargi/Strata-V100](https://github.com/jmnargi/Strata-V100).
+- `STRATA_MTP_DROP_TAIL` and `STRATA_MTP_MIN_CUM_P` (both off by default; they make the MTP helper's guessed run
+  shorter when its confidence in the run is low): the idea and the names are from upstream PR #7936 by
+  [xinhi6716](https://github.com/xinhi6716). The output is the same, since every guess is still checked.
 
 ## License
 

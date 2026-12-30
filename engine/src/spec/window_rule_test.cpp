@@ -311,6 +311,57 @@ int main() {
         check(slot2.step_round(&en_tok, 1) == 0 && st.step_round(&en_tok, 1) == 1,
               "slot 1 (Tier-1) and slot 2 (Tier-0) step independently");
     }
+    {   // 7. the opt-in tail rule (STRATA_MTP_DROP_TAIL / STRATA_MTP_MIN_CUM_P): the drafter's loop, then the window it gives
+        const MtpTailRule off = parse_mtp_tail_rule(nullptr, nullptr);
+        check(!off.on() && !parse_mtp_tail_rule("0", "0").on() && !parse_mtp_tail_rule("", "abc").on() &&
+              !parse_mtp_tail_rule(nullptr, "1.5").on(), "tail rule: unset, 0 and malformed values are off");
+        const MtpTailRule drop = parse_mtp_tail_rule("1", nullptr);
+        const MtpTailRule cum = parse_mtp_tail_rule(nullptr, "0.3");
+        const MtpTailRule both = parse_mtp_tail_rule("1", "0.3");
+        check(drop.drop_tail && drop.min_cum_p == 0.0f && !cum.drop_tail && cum.min_cum_p == 0.3f &&
+              parse_mtp_tail_rule("2", nullptr).drop_tail, "tail rule: the two switches parse alone (2 counts as 1)");
+
+        struct Round { int n; int T; };
+        // the loop of MtpDrafter::draft (core/mtp.cpp) with the same decision functions, then the window over its probabilities
+        const auto round = [](const std::vector<float>& raw, const MtpTailRule& r, float min_p, float tau) -> Round {
+            const int max_steps = (int) raw.size();
+            std::vector<float> dprob(raw.size(), 0.0f);
+            float cum_p = 1.0f, chain_p = raw[0], pj = raw[0];
+            dprob[0] = pj;
+            int n = 1;
+            for (int j = 1; j < max_steps && mtp_continue_draft(pj, min_p, tau, cum_p) && mtp_tail_continue(r, chain_p); ++j) {
+                pj = raw[(size_t) j];
+                dprob[(size_t) j] = pj;
+                chain_p *= pj;
+                if (mtp_tail_drop(r, pj, chain_p, min_p, tau)) break;
+                ++n;
+            }
+            for (int j = n; j < max_steps; ++j) dprob[(size_t) j] = 0.0f;
+            WindowRuleIn in;
+            in.use_mtp = true; in.draft_on = true; in.cap = max_steps + 1; in.start = in.cap;
+            in.spec_min_p = min_p; in.dprob = dprob.data();
+            return {n, choose_window_with_cum_tau(in, tau)};
+        };
+        const auto is = [](Round a, int n, int T) { return a.n == n && a.T == T; };
+
+        const std::vector<float> weak = {0.9f, 0.9f, 0.4f, 0.9f};   // step 2 fails min_p 0.5
+        check(is(round(weak, off, 0.5f, 0.0f), 3, 3), "min-p, switches off: the weak draft is counted, not in the window");
+        check(is(round(weak, drop, 0.5f, 0.0f), 2, 3), "min-p + DROP_TAIL: not counted, the same window");
+
+        const std::vector<float> slide = {0.7f, 0.6f, 0.6f, 0.6f};   // all pass 0.5; the product is .70 .42 .252
+        check(is(round(slide, off, 0.5f, 0.0f), 4, 5), "min-p 0.5, switches off: every draft");
+        check(is(round(slide, drop, 0.5f, 0.0f), 4, 5), "DROP_TAIL alone under min-p: no change while every draft passes");
+        check(is(round(slide, cum, 0.5f, 0.0f), 3, 4), "MIN_CUM_P 0.3: the chain stops, the crossing draft is verified");
+        check(is(round(slide, both, 0.5f, 0.0f), 2, 3), "MIN_CUM_P 0.3 + DROP_TAIL: the crossing draft is left out");
+
+        check(is(round(slide, off, 0.5f, 0.3f), 3, 4), "CONF_TAU 0.3: the crossing draft is verified");
+        check(is(round(slide, drop, 0.5f, 0.3f), 2, 3), "CONF_TAU 0.3 + DROP_TAIL: the crossing draft is left out");
+        check(is(round({0.9f, 0.9f, 0.4f, 0.95f}, drop, 0.5f, 0.3f), 4, 5), "CONF_TAU replaces min-p: a weak draft above the tau stays");
+
+        const std::vector<float> first = {0.1f, 0.9f, 0.9f, 0.9f};
+        check(round(first, both, 0.5f, 0.0f).n == 1 && round(first, both, 0.5f, 0.3f).n == 1,
+              "draft 0 below every bound: kept in the chain, no further step");
+    }
     std::printf("%s\n", g_fail == 0 ? "window_rule_test: ok" : "window_rule_test: FAILED");
     return g_fail == 0 ? 0 : 1;
 }

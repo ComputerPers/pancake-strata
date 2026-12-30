@@ -64434,6 +64434,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_MTP_DROP_TAIL",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/mtp.cpp",
+     "line": 3013,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "MTP draft chain, host loop only (--spec-min-p or STRATA_MTP_CONF_TAU above 0): the step's draft that fails the continuation rule is not sent to the verifier (draft 0 always is). Under --spec-min-p alone the window already ends before such a draft, so it changes a window only with STRATA_MTP_MIN_CUM_P or STRATA_MTP_CONF_TAU. Not applied under the cost-aware window, STRATA_SPEC_PROB=1, or batched drafting. The verifier checks every draft. Unset or 0: off. Idea from upstream PR #7936.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_MTP_DUAL_STREAM",
    "backends": [
     "cuda"
@@ -64694,6 +64724,36 @@
    "status": "opt-in",
    "owner": "program",
    "note": "[auto] documented for users (docs/MULTI_GPU.md:226)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_MTP_MIN_CUM_P",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/mtp.cpp",
+     "line": 3013,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "number",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "MTP draft chain, host loop only: also stop when the product of the step probabilities is below this value in (0, 1] (e.g. 0.3), on top of --spec-min-p (STRATA_MTP_CONF_TAU replaces the per-step rule instead). Same limits as STRATA_MTP_DROP_TAIL. Unset or anything else: off. Idea from upstream PR #7936.",
    "retire_after": "",
    "retired_in": ""
   },

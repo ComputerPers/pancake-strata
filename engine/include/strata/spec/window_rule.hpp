@@ -108,6 +108,34 @@ inline bool mtp_continue_draft(float pj, float min_p, float cum_tau, float& cum_
     return min_p <= 0.0f || pj >= min_p;
 }
 
+// Opt-in tail rule of the MTP draft chain (the host loop of MtpDrafter::draft; both default off).  The idea and the two names are
+// from upstream PR #7936 by xinhi6716 (LinCing).  Under --spec-min-p the window above already ends before the first draft below
+// it, so DROP_TAIL changes a window only for a draft that fails MIN_CUM_P, or the cumulative tau of STRATA_MTP_CONF_TAU (which
+// otherwise keeps the draft that crossed it).
+struct MtpTailRule {
+    bool drop_tail = false;     ///< STRATA_MTP_DROP_TAIL: the step's draft that fails the rule is not sent to the verifier
+    float min_cum_p = 0.0f;     ///< STRATA_MTP_MIN_CUM_P: the chain also stops below this product of p_0..p_j (0: off)
+    bool on() const { return drop_tail || min_cum_p > 0.0f; }
+};
+
+/// STRATA_MTP_DROP_TAIL: any non-zero integer (null, empty, 0: off).  STRATA_MTP_MIN_CUM_P: a number in (0, 1], else off.
+inline MtpTailRule parse_mtp_tail_rule(const char* drop_tail, const char* min_cum_p) {
+    return {drop_tail != nullptr && std::atoi(drop_tail) != 0, parse_mtp_tau(min_cum_p)};
+}
+
+/// May the chain go on after a step, given the product chain_p of the probabilities so far?  Asked beside mtp_continue_draft.
+inline bool mtp_tail_continue(const MtpTailRule& r, float chain_p) {
+    return r.min_cum_p <= 0.0f || chain_p >= r.min_cum_p;
+}
+
+/// Is the draft of step j >= 1 (probability pj, product chain_p through j) left out?  Draft 0 is always kept.  The per-draft
+/// test is the one that stops the chain: the cumulative tau where it is set (it replaces min_p), else min_p.
+inline bool mtp_tail_drop(const MtpTailRule& r, float pj, float chain_p, float min_p, float cum_tau) {
+    if (!r.drop_tail) return false;
+    const bool below = cum_tau > 0.0f ? chain_p < cum_tau : (min_p > 0.0f && pj < min_p);
+    return below || !mtp_tail_continue(r, chain_p);
+}
+
 inline int choose_window_with_cum_tau(const WindowRuleIn& in, float cum_tau) {
     int T = in.start;
     if (cost_window_applies(in.use_mtp, in.spec_cost, in.df2_active, in.first_window)) {
