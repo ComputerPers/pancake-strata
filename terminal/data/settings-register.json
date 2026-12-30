@@ -101906,7 +101906,9 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:71"
+   ],
    "first_commit": "94dde6d77e",
    "first_date": "2026-12-21",
    "since": null,
@@ -101914,7 +101916,7 @@
    "last_date": "2026-12-21",
    "status": "research",
    "owner": "core",
-   "note": "Opt-in (=1, off by default): reuses quantized shared-expert Q8 activations across verify sub-ops.",
+   "note": "Opt-in (=1, off by default): reuses quantized shared-expert Q8 activations across verify sub-ops; CUDA and HIP wave32.",
    "retire_after": "",
    "retired_in": ""
   },

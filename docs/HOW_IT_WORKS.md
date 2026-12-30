@@ -87,6 +87,7 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [routhjim/Strata](https://github.com/routhjim/Strata), branch `xtx-qwen4` (MIT).
 - `STRATA_MTP_LOOKUP_SKIP`, no MTP draft before a prompt-lookup window: the idea is from
   [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/856) (MIT), no code taken.
+- `STRATA_SH_Q8_REUSE` on HIP: from [Alon-W/Strata](https://github.com/Alon-W/Strata) (commit `6a705feba`, MIT).
 
 ## License
 
