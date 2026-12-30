@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (1057)
+## Switches you can turn on (1059)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -277,6 +277,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_HIP_EXP8_EXPDEC_DOWN` | on / off | NVIDIA and AMD | [EXPERTDEC.md](EXPERTDEC.md) |
 | `STRATA_HIP_EXP_STRIDED8` | on / off | NVIDIA and AMD | [EXPERTDEC.md](EXPERTDEC.md) |
 | `STRATA_HIP_KV_FP8_SMALL` | on / off | AMD | [INKLING_KV.md](INKLING_KV.md) |
+| `STRATA_HIP_LEVELS` | text | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_HIP_MMVQ_IL` | number | NVIDIA and AMD | - |
 | `STRATA_HIP_RDNA2_MOE` | on / off | AMD | - |
 | `STRATA_HIP_ROUTER_OLD` | on / off | NVIDIA and AMD, Intel Arc | [AMD_HIP.md](AMD_HIP.md) |
@@ -962,6 +963,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_SELECT_F16_SINGLEPASS` | text | NVIDIA and AMD | - |
 | `STRATA_SELECT_LONG` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [NVIDIA_V100.md](NVIDIA_V100.md), [OLDER_GPUS.md](OLDER_GPUS.md) |
 | `STRATA_SELECT_LONG_AT` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [OLDER_GPUS.md](OLDER_GPUS.md) |
+| `STRATA_SELECT_PICK` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_SELECT_SIMT` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [DETAILS.md](DETAILS.md), [OLDER_GPUS.md](OLDER_GPUS.md) |
 | `STRATA_SELECT_TC_V2` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_SELECT_TIE_FAST` | on / off | NVIDIA and AMD | - |

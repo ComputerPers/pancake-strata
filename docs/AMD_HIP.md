@@ -294,7 +294,7 @@ machine then swaps or stalls, raise it. Re-check after a ROCm update.
 
 | Switch | Default | Effect |
 | --- | --- | --- |
-| `STRATA_SH_STREAM=1` | Off on Windows RX 6000 (`#10466`) and most HIP cards; on for Linux RX 6000 and gfx1151 | Shared-expert fork on its own stream. Output is identical; speed goes both ways by PC. `./setup.sh --calibrate` measures both `0` and `1` and writes the winner (`STRATA_SH_STREAM=0` or `=1`) to the config's `"env"` so an architecture preset does not override it. |
+| `STRATA_SH_STREAM=1` | Off on Windows RX 6000 (`#10466`) and most HIP cards; on for Linux RX 6000 and gfx1151, and with [`STRATA_HIP_LEVELS`](#independent-programs-side-by-side-strata_hip_levels) | Shared-expert fork on its own stream. Output is identical; speed goes both ways by PC. `./setup.sh --calibrate` measures both `0` and `1` and writes the winner (`STRATA_SH_STREAM=0` or `=1`) to the config's `"env"` so an architecture preset does not override it. |
 | `STRATA_MTP_SIDE_STREAM` | Off on HIP, on for gfx103x | `=0` turns it off on gfx103x, `=1` creates it on another HIP card |
 | `STRATA_DENSE_MMQ=1` | No effect since 0.2.16 | The engine has no MMQ kernels any more, so the dense prompt projections always run as dequantize + hipBLAS. Before 0.2.16 this switched them to int8 MMQ kernels. The engine says so at start-up when the setting is on. |
 | `STRATA_HIP_ADAPT_KERNEL_COPY=1` | Off | Adaptive-tier swaps copied by a kernel instead of the SDMA engine; a workaround for a gfx1030 hang with MMQ prompts and adaptive swaps (untested by the reporter) |
@@ -334,6 +334,8 @@ them in the server config's `env`, or in the shell.
 | `STRATA_SCORES_THREAD` | gfx12, gfx1100 | gfx12: on; gfx1100: `=1` | Exact long-prompt QSA scorer (below). `=0` off. |
 | `STRATA_SELECT_WMMA=1` | gfx12 | Off | Matrix-core block scorer for the QSA top-k; selects slightly differently |
 | `STRATA_HC_Q8` | gfx12, gfx11 (RX 7000), gfx1151 | On | 8-bit hyper-connection weights; `=0` restores the bf16 read ([below](#strix-halo-8-bit-hyper-connection-weights-default-on-gfx1151)) |
+| `STRATA_GDN_PP=3` | gfx1100 | Off | The prompt's GDN recurrence and its output norm in one program, the same bits. Unset, gfx1100 runs `=2`, the two programs it replaces. Needs `STRATA_GDN_NOY=1`, the default there; `STRATA_GDN_CHUNKED=1` goes first for chunks of 64 tokens and more |
+| `STRATA_SELECT_PICK=1` | gfx1100 | Off | A prompt's block selection from FP16 estimates of every block and exact scores of the few that an error bound leaves open: the cells of the FP32 scorer. For reads of 32 tokens or more over more than 512 blocks (2,048 tokens), resident indexer keys only. From 28,672 tokens on the default scorer there is `STRATA_SELECT_WMMA`'s, which picks slightly different cells, so long prompts can give another text |
 | `STRATA_GDN_CHUNKED=1` | gfx11 | Off | Chunked prompt GDN (next section) |
 | `STRATA_PA_PAIRS=1` | gfx1100 | Off | QSA prompt attention for two queries at a time, Qwen4-35B-A3B with int8 KV ([below](#opt-in-prompt-attention-for-two-queries-at-a-time-strata_pa_pairs1)). Changes the output bits |
 | `STRATA_PF_GEMM`, `STRATA_PF_PAD` | gfx11 only | Off | RDNA4 runs neither; the engine does not pad where no kernel reads the stride |
@@ -790,6 +792,42 @@ independent of both has been run, so compare the answers yourself before you rel
 **With `STRATA_PA_PAIRS=1`.** The two switches work on different kernels: this one on the experts, the other on the QSA prompt attention.
 They share no buffer (`mixed_h` and `H` here, the free `attn` rows there), so the time each one saves should add. Test all four
 combinations before you use both: each changes the answers on its own, and their errors can add too. Not measured together.
+
+### Independent programs side by side (`STRATA_HIP_LEVELS`)
+
+A verify window is a graph of about 900 GPU programs. In a chain each one starts about 2 µs after the one before has ended, and the
+small ones leave most of the card idle. The engine can put work that does not depend on each other on branches (the shared expert,
+`STRATA_SH_STREAM=1`; the mixers' gates, the QSA indexer and queries, `STRATA_SIDE_MIXER=2`), but ROCm spreads a graph with branches
+over several hardware queues with signals between them, which costs more than it gains (see
+[above](#switches-for-shared-expert-and-draft-streams)).
+
+With two settings of the ROCm runtime, `DEBUG_HIP_FORCE_GRAPH_QUEUES=1` and `DEBUG_HIP_FORCE_ASYNC_QUEUE=1`, such a graph stays on one
+hardware queue and its independent programs start together. With `STRATA_HIP_LEVELS=1` the engine sets both before HIP starts, turns the
+two branch switches on (a value you set yourself wins) and links every graph to fit the runtime's rule
+(`engine/include/strata/core/hip_levels.hpp`). The programs, their inputs and the text stay the same.
+
+ROCm 10.2 (HIP 7.17) no longer has the second setting. Its runtime has a rule of its own that does the same on one queue, so the switch
+works there too; this was read in the runtime's sources and has not been measured. With HIP 7.13 to 7.16 (up to ROCm 10.1) the branches
+stay off: those runtimes were not checked, or have neither.
+
+Branches and fused programs exclude each other: with `STRATA_SIDE_MIXER=2`, `STRATA_FUSE_CONVAB` and `STRATA_MEGAKERNEL` have no effect.
+With some experts in RAM a window also waits for the CPU, and the shared expert then runs beside that wait one step at a time;
+`STRATA_SH_STREAM=0` keeps it in line. The numbers below are from a card that holds every expert.
+
+| `STRATA_HIP_LEVELS` | Effect |
+| --- | --- |
+| unset, `0` | Off: the chain, as before |
+| `1` | On for any card and model under Linux, with ROCm 6.3 to 7.2 or 10.2. The engine says at start-up which rule it uses, or why the branches stay off |
+
+> **Measured by the author, 6Xkljk8Vj7Tk1k4, on:** RX 7900 XTX 24 GB, every expert in VRAM, ROCm 7.2.1, engine 0.2.44, Qwen4-35B-A3B Q3_K_XL (ISTA GSQ-RCO), greedy, 400 tokens, median of 4 runs.
+> The text was the same with and without it in every run.
+
+| Decode, tok/s | Off | On |
+| --- | ---: | ---: |
+| Code prompt | 214.7 | 234.1 (+9%) |
+| Prose prompt | 196.8 | 214.6 (+9%) |
+| Code prompt, `STRATA_XTX_Q4=1` | 221.3 | 239.7 (+8%) |
+| Prose prompt, `STRATA_XTX_Q4=1` | 203.6 | 220.5 (+8%) |
 
 ## gfx906 (Instinct MI50 / MI60, Radeon VII): wave64, built from source
 

@@ -8501,6 +8501,9 @@ static bool try_graph_exec_update(cudaGraphExec_t exec, cudaGraph_t graph) {
 #elif defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
     hipGraphNode_t err_node = nullptr;
     hipGraphExecUpdateResult res = hipGraphExecUpdateSuccess;
+#if !defined(STRATA_HIP_GFX906)
+    if (strata::core::hip_levels::relink(graph) != hipSuccess) { (void) cudaGetLastError(); return false; }   // as `exec` was linked: the update compares the shapes
+#endif
     const cudaError_t ue = hipGraphExecUpdate(exec, graph, &err_node, &res);
     if (ue == cudaSuccess && res == hipGraphExecUpdateSuccess) return true;
     (void) cudaGetLastError();

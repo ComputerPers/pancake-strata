@@ -7774,7 +7774,24 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                                                                strata::kernels::kStepNBid)] + 1) : 0;
                     bool lsa_pooled_ready = false;
                     int64_t nb = 0;
-                    for (int64_t t0 = 0; t0 < T; t0 += nb) {
+#if defined(STRATA_USE_HIP)
+                    // an RX 7900 (gfx1100): the same cells in one go, for calls that have to choose; its scratch is m.attn, as above
+                    const int64_t pick_blocks = layer_active_max - 1;
+                    const int64_t pick_batch = T >= 32 && pick_blocks > 512 && !sel_paged_direct && !tp_on && std::getenv("STRATA_SELECT_OLD") == nullptr
+                                                   ? strata::kernels::qsa_block_pick_batch(T, pick_blocks, s, m.cap, tp_bytes) : 0;
+                    // the rows that the last layer leaves out, in the loop's steps below
+                    if (pick_batch > 0 && l == 39 && ignored > 0 && bound->prune)
+                        while (pruned_rows + m.sel_batch <= ignored && T - pruned_rows - m.sel_batch >= (wide_terminal ? 256 : 128)) pruned_rows += m.sel_batch;
+                    for (int64_t t0 = pruned_rows; pick_batch > 0 && t0 < T; t0 += pick_batch) {
+                        const int64_t n = std::min(pick_batch, T - t0);
+                        const int64_t blocks = (int64_t) m.steps_host[(size_t) ((t0 + n - 1) * strata::kernels::kStepCount + strata::kernels::kStepNBid)];
+                        strata::kernels::qsa_block_pick(sel_pooled, m.q_idx + t0 * kIdxQW, m.steps_dev + t0 * strata::kernels::kStepCount, n, pick_batch,
+                                                        pick_blocks, std::max<int64_t>(blocks, 1), m.cap, m.sel_ids + t0 * m.cap, m.attn, t0 > pruned_rows, m.cs);
+                    }
+#else
+                    constexpr int64_t pick_batch = 0;
+#endif
+                    for (int64_t t0 = pick_batch > 0 ? T : 0; t0 < T; t0 += nb) {
                         nb = std::min(m.sel_batch, T - t0);
                         float* scores = m.sel_scores;
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER && !defined(STRATA_GPU_METAL)

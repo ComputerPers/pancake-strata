@@ -42,6 +42,7 @@
 #include "strata/core/dispatch_stats.hpp"
 #include "strata/kernels/e12_decode_contract.hpp"
 #include "strata/kernels/native_qsa_indexer.hpp"
+#include "s26_tsum.cuh"
 
 #include "strata/core/dispatch_stats.hpp"
 
@@ -123,6 +124,10 @@ __device__ __forceinline__ uint32_t order_key(float s) {
     const uint32_t b = __float_as_uint(v);
     return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
 }
+
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+#include "select_pf_gfx1100.cuh"
+#endif
 
 __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_kernel(const float* __restrict__ pooled,
                                                                         const float* __restrict__ dead,
@@ -5574,6 +5579,37 @@ void qsa_block_topk(const ::strata::operations::SelectorOp& dispatch_policy, con
         block_topk_reg_kernel<TK_PER_MAX><<<(unsigned) nq, TK_T, 0, (cudaStream_t) stream>>>(scores, steps, max_blocks, cap, ids);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_topk: %s\n", cudaGetErrorString(e)); std::exit(1); }
+}
+
+int64_t qsa_block_pick_batch(int64_t nq, int64_t blocks, const QsaShapes& s, int64_t cap, uint64_t scratch_bytes) {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    if (blocks <= 0 || blocks > 65536 || s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s) ||
+        qsa_selection_width(kTopkMaxCells, s) > R * (pick1100::BEST - 1) || !pick_gfx1100_on())
+        return 0;
+    // the more at a time the better, up to a quarter of a gigabyte of estimates
+    for (int64_t n = std::min<int64_t>((nq + pick1100::QS - 1) / pick1100::QS * pick1100::QS, 4096); n >= pick1100::QS; n -= pick1100::QS) {
+        const pick1100::Layout l = pick1100::layout(blocks, n);
+        if ((uint64_t) l.total <= scratch_bytes && (n <= 1024 || n * l.stride <= (int64_t) 256 << 20)) return n;
+    }
+#endif
+    (void) nq; (void) blocks; (void) s; (void) cap; (void) scratch_bytes;
+    return 0;
+}
+
+void qsa_block_pick(const float* pooled, const float* q_idx, const int32_t* steps, int64_t nq, int64_t batch, int64_t layer_blocks, int64_t blocks,
+                    int64_t cap, int32_t* ids, void* scratch, bool keys_ready, void* stream) {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    strata::dispatch::Stats::get().note("qsa_pf_pick_gfx1100");
+    static std::atomic<bool> said{false};
+    if (!said.exchange(true))
+        std::fprintf(stderr, "qsa select: STRATA_SELECT_PICK=1: a prompt's blocks from FP16 estimates and an error bound (gfx1100; first call: %lld queries, %lld blocks, %lld queries at a time)\n",
+                     (long long) nq, (long long) layer_blocks, (long long) batch);
+    pick_gfx1100(pooled, q_idx, steps, nq, layer_blocks, blocks, cap, ids, (uint8_t*) scratch, pick1100::layout(layer_blocks, batch), keys_ready, (cudaStream_t) stream);
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) { std::fprintf(stderr, "qsa_block_pick: %s\n", cudaGetErrorString(e)); std::exit(1); }
+#else
+    (void) pooled; (void) q_idx; (void) steps; (void) nq; (void) batch; (void) layer_blocks; (void) blocks; (void) cap; (void) ids; (void) scratch; (void) keys_ready; (void) stream;
+#endif
 }
 
 #if !defined(__HIPCC__)

@@ -44,6 +44,7 @@
 #endif
 #include "strata/core/page_cache_drop.hpp"
 #include "strata/core/gfx11_extra.hpp"
+#include "strata/core/hip_levels.hpp"
 #include "strata/core/rdna23_opt.hpp"
 #include "strata/core/gfx12_chunk.hpp"
 #include "strata/core/nv_chunk.hpp"
@@ -4813,6 +4814,11 @@ int main(int argc, char** argv) {
 #endif
         }
     }
+#if !defined(_WIN32)
+    // STRATA_HIP_LEVELS=1 (opt-in): independent programs of a window side by side on one hardware queue (hip_levels.hpp).  The runtime reads its settings when it
+    // starts, so they are set before the first HIP call
+    if (strata::core::hip_levels::wanted(::strata::program::RuntimeConfig::value("STRATA_HIP_LEVELS"))) strata::core::hip_levels::set_runtime_settings();
+#endif
     prime_hw_queues(argc, argv);
 #endif
     Options o;
@@ -5405,6 +5411,20 @@ int main(int argc, char** argv) {
             if (!o.suffix_draft_set) {   // STRATA_SUFFIX_DRAFT: the engine's own default, also what launch_default_env sets on Windows gfx12 (#10781)
                 if (const char* sd = std::getenv("STRATA_SUFFIX_DRAFT")) o.suffix_draft = std::max(0, std::atoi(sd));
             }
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(_WIN32)
+            {   // the recorder's branches, where they run side by side (hip_levels.hpp): the shared expert, and the mixers' work that reads only their input.
+                // A value the user set wins: STRATA_SH_STREAM=0 keeps the shared expert in line
+                using namespace strata::core::hip_levels;
+                const Rule rule = branches_rule(::strata::program::RuntimeConfig::value("STRATA_HIP_LEVELS"));
+                if (rule != Rule::none) {
+                    setenv("STRATA_SH_STREAM", "1", 0);
+                    setenv("STRATA_SIDE_MIXER", "2", 0);
+                    std::fprintf(stderr, "strata: STRATA_HIP_LEVELS=1: independent programs of a window on branches, one hardware queue, %s (STRATA_SH_STREAM=%s STRATA_SIDE_MIXER=%s)\n",
+                                 rule == Rule::built_in ? "the runtime's own rule (ROCm 10.2, not measured)" : "DEBUG_HIP_FORCE_ASYNC_QUEUE", std::getenv("STRATA_SH_STREAM"),
+                                 std::getenv("STRATA_SIDE_MIXER"));
+                }
+            }
+#endif
 #if defined(_WIN32)
             const bool win_host = true;
 #else

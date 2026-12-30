@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <hip/hip_runtime.h>
 #include <hip/hip_version.h>
+#include "../core/hip_levels.hpp"
 // Do not let HIP's legacy macro corrupt libstdc++ attribute names.
 #ifdef __noinline__
 #undef __noinline__
@@ -183,12 +184,15 @@ template <typename Kernel>
 inline hipError_t cudaFuncSetAttribute(Kernel kernel, hipFuncAttribute attribute, int value) {
     return hipFuncSetAttribute(reinterpret_cast<const void*>(kernel), attribute, value);
 }
+// Every graph of a HIP engine is instantiated here, so this is where its branches get the shape that one hardware queue needs (hip_levels.hpp; off = no change)
 inline hipError_t cudaGraphInstantiate(hipGraphExec_t* exec, hipGraph_t graph, unsigned long long flags) {
-    return hipGraphInstantiateWithFlags(exec, graph, flags);
+    const hipError_t e = strata::core::hip_levels::relink(graph);
+    return e != hipSuccess ? e : hipGraphInstantiateWithFlags(exec, graph, flags);
 }
 inline hipError_t cudaGraphInstantiate(hipGraphExec_t* exec, hipGraph_t graph,
                                      hipGraphNode_t* error, char* log, size_t size) {
-    return hipGraphInstantiate(exec, graph, error, log, size);
+    const hipError_t e = strata::core::hip_levels::relink(graph);
+    return e != hipSuccess ? e : hipGraphInstantiate(exec, graph, error, log, size);
 }
 #endif
 #define __trap() __builtin_trap()   // the compiled-out sm_80 paths (never selected on AMD)
