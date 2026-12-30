@@ -368,7 +368,7 @@ here it is adapted to packs with K-quant or IQ4_XS tensors and to `STRATA_Q8_INP
 - `7782399` is its author's set for the main model; `41336831` adds the MTP draft layer's step.
 - The matrix bits also need `STRATA_HIP_FAST_DEC=1`, `STRATA_RDNA_Q6K=1` or `STRATA_RDNA23=1` (not its exact mode). The hyper-connection
   bits (512, 4194304, 33554432, 67108864) need `STRATA_GR_RDNA=1` or `STRATA_HIP_FAST_DEC=1`. The bits that join the shared expert to the
-  routed ones need `STRATA_LFUSE=1`, and do nothing while `STRATA_SH_STREAM=1` or `STRATA_SIDE_MIXER` runs those parts beside each other.
+  routed ones need `STRATA_LFUSE=1` (the default on a discrete RDNA3 card), and do nothing while `STRATA_SH_STREAM=1` or `STRATA_SIDE_MIXER` runs those parts beside each other.
 - A bit whose tensors have other types or shapes is skipped, and the layer keeps its own launches.
 - Some joined launches add the same numbers in another order, so the last bits of an answer can differ from the default's.
 - `STRATA_GUMBEL_FAST=1` (with `STRATA_SPEC_GUMBEL=1`) picks a sampled draft token in one launch, in single precision. It changes only

@@ -77,7 +77,7 @@ constexpr long xtx_fuse_left(long b, const XtxFuseSetup& s) {
     return b;
 }
 static_assert(xtx_fuse_left(7782399, {true, true, true, false, 0}) == 7782399);    // nothing on branches: the author's set as it is
-static_assert(xtx_fuse_left(7782399, {true, true, false, true, 2}) == 4469428);    // both branches on, STRATA_LFUSE unset
+static_assert(xtx_fuse_left(7782399, {true, true, true, true, 2}) == 4469429);     // both branches on, as STRATA_HIP_LEVELS=1 sets them
 static_assert(xtx_fuse_left(7782399, {true, true, true, true, 0}) == 4603645);     // only the shared expert on a branch
 static_assert(xtx_fuse_left(1048576, {true, true, true, false, 0}) == 0);          // a bit alone, without the ones it builds on
 
