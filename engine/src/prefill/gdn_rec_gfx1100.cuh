@@ -1,4 +1,4 @@
-// src/prefill/gdn_rec_gfx1100.cuh - the prompt's GDN recurrence and its output norm in one program for gfx1100 (STRATA_GDN_PP=3, its default there).
+// src/prefill/gdn_rec_gfx1100.cuh - the prompt's GDN recurrence and its output norm in one program for gfx1100 (STRATA_GDN_PP=3, opt-in).
 // The bits of gdn_rec_quad_kernel + gdn_out_norm_loop_kernel<false> (tests/hip/gdn_rec_head.cpp, variant 7).  Included by kernels.cu.
 //
 // One block a value head, twelve waves of 32.  They work on tokens NT = 6 at a time and meet once a group of six:
