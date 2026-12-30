@@ -13,7 +13,7 @@ Strata separates **speed-first defaults** from **strict repeatability**, so user
    - **64 GPU overflow staging slots** per layer (up from 16, preventing missed experts in a window from silently spilling onto the CPU FP32 path, `#9547`).
    - **Verify windows capped at `<= 8` rows** (`--spec <= 8`, `--lookup-max-t <= 8`) so worst-case missed experts stay inside the 64 GPU overflow slots.
    - **All missed experts computed on the GPU** (`--pcie-frac 1` unless explicitly overridden).
-   - **No wall-clock adaptive swaps or residency drift** (`--adapt-swaps 0`, `--adapt-every 0`, `--adapt-async 0`, `STRATA_ADAPT_OVERLAP=0`, `STRATA_ADAPT_FETCH=0`, `STRATA_FS_SLOTS=0`, `STRATA_Q4S_TIER_PCIE=1`) and fixed speculation cost table (`STRATA_SPEC_FIXED=1`).
+   - **No wall-clock adaptive swaps or residency drift** (`--adapt-swaps 0`, `--adapt-every 0`, `--adapt-async 0`, `STRATA_ADAPT_OVERLAP=0`, `STRATA_ADAPT_FETCH=0`, `STRATA_FS_SLOTS=0`, `STRATA_FS_RING=0`, `STRATA_Q4S_TIER_PCIE=1`) and fixed speculation cost table (`STRATA_SPEC_FIXED=1`).
    - **No CPU prefill split** (`STRATA_PREFILL_CPU_SHARE=0`, overriding `auto` from setup) and **no residency-dependent prefill grouping** (`STRATA_PREFILL_GROUP_GATHER=0`).
    - **Per-request verification counter:** every request logs `cpu_experts=<N>` on stderr and in its `DONE` telemetry line so you can verify `0` CPU expert fallbacks occurred.
 

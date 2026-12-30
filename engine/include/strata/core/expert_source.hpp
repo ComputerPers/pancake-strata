@@ -455,6 +455,7 @@ struct GpuPlanSink {
     /// prompt, batch and pipelined window): off.  Verifier::run sets it around its own pool call only.
     int ecap = -1;
     int ecap_first = 1;
+    int32_t* ahead_ids = nullptr;    ///< Verifier::set_router_ahead: the next layer's likely experts, [n_tok][k] in mapped memory (null: none)
 };
 
 /// Verifier::set_pcie_balance: a verify window's costs, fitted to each layer's measured times (ms, least squares with
