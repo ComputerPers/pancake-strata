@@ -608,8 +608,14 @@ public:
     /// input and writes the picks to mapped memory (GpuPlanSink::ahead_ids).  A guess for the pool's copies; the
     /// layer's own routing does not read it.  Single-chat windows in one token group only.  Before `init`, which leaves
     /// it off (router_ahead_on) where the routers are not the ones the native top-k takes.
-    void set_router_ahead(bool on) { router_ahead_ = on; }
+    /// `input` (STRATA_FS_RING_INPUT): 0 = this layer's MoE input, which is this layer's hyper-connection mix of the
+    /// streams; 1 = the next layer's own FFN-side mix of the same streams, at the same place (one hyper-connection read
+    /// more per layer; this layer's MoE output and the next mixer's are still missing from the streams); 2 = the same mix after the next
+    /// layer's first read has added this layer's MoE output (only the next mixer's is missing, but the picks come after
+    /// the pool has finished, and the GPU's extra work is never hidden behind the CPU's).
+    void set_router_ahead(bool on, int input = 0) { router_ahead_ = on; ahead_input_ = input; }
     bool router_ahead_on() const { return h_ahead_ != nullptr; }
+    int router_ahead_input() const { return ahead_input_; }
     /// Called before every window this verifier launches (run, the batch and pipelined launches): the device's
     /// residency table catches up with the host's (the adaptive tier's evictions while its copies are in flight,
     /// STRATA_ADAPT_FETCH's admissions).
@@ -1075,6 +1081,8 @@ private:
     bool router_ahead_ = false;                                 // set_router_ahead
     int32_t* h_ahead_ = nullptr; int32_t* m_ahead_ = nullptr;   // n_layers * T * k: layer l holds the picks for layer l + 1
     float *ahead_logits_ = nullptr, *ahead_w_ = nullptr;        // ... and its scratch
+    int ahead_input_ = 0;                                       // set_router_ahead's `input`
+    float* ahead_x_ = nullptr;                                  // T * n_embd: the next layer's own mix (ahead_input_ > 0)
     float* h_w_ = nullptr;       float* m_w_ = nullptr;         // T * k
     uint32_t* h_seq_ = nullptr;  uint32_t* m_seq_ = nullptr;
     uint32_t* h_flag_ = nullptr; uint32_t* m_flag_ = nullptr;

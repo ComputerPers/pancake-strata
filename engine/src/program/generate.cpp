@@ -19828,7 +19828,7 @@ int main(int argc, char** argv) {
                                   drive.d.src == nullptr ? "no expert source" : gpu_holds_all ? "every expert in VRAM" :
                                   strata::core::kqp_env_on("STRATA_VERIFY_DEVICE_PLAN") || strata::core::kqp_env_on("STRATA_VERIFY_DEVICE_HITS")
                                       ? "STRATA_VERIFY_DEVICE_PLAN/HITS (the device plans resident layers without the host)" : nullptr;
-        if (fs_ring_off == nullptr) ver.set_router_ahead(true);
+        if (fs_ring_off == nullptr) ver.set_router_ahead(true, strata::core::foresight_ring_input());
 #if defined(STRATA_USE_HIP) && defined(_WIN32)
         const bool mtp_prebound_srv = prefill_head_alias_bound || hip_win_mtp_prebound;
 #else
@@ -21842,7 +21842,7 @@ int main(int argc, char** argv) {
             if (fs_ring_asked) {
                 if (fs_ring_off == nullptr && !ver.router_ahead_on()) fs_ring_off = "this build or model: the GPU look-ahead needs BF16 routers of 512 x 10 or 256 x 8";
                 if (fs_ring_off != nullptr) std::fprintf(stderr, "strata serve: foresight ring: off (%s)\n", fs_ring_off);
-                else fs_swap.reset(strata::core::foresight_ring_from_env(g.n_layers, g.n_expert, main_dev));
+                else fs_swap.reset(strata::core::foresight_ring_from_env(g.n_layers, g.n_expert, main_dev, ver.router_ahead_input()));
             } else
                 fs_swap.reset(strata::core::foresight_swap_from_env(
                     g.n_layers, g.n_expert, card, devs, auto_fs_slots, auto_fs_budget, auto_fs_depth, auto_fs_wait));

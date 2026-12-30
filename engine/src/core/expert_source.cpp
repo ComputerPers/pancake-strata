@@ -8566,7 +8566,12 @@ int foresight_ring_slots() {
     return n <= 0 ? 0 : std::clamp(n, 4, 256);
 }
 
-ForesightSwap* foresight_ring_from_env(int64_t layers, int64_t experts, int device) {
+int foresight_ring_input() {
+    const char* v = std::getenv("STRATA_FS_RING_INPUT");
+    return v != nullptr ? std::clamp(std::atoi(v), 0, 2) : 0;
+}
+
+ForesightSwap* foresight_ring_from_env(int64_t layers, int64_t experts, int device, int input) {
     const int n = foresight_ring_slots();
     if (n <= 0) return nullptr;
     auto env_int = [](const char* name, int def, int lo, int hi) {
@@ -8595,6 +8600,9 @@ ForesightSwap* foresight_ring_from_env(int64_t layers, int64_t experts, int devi
                          "a prediction is copied from a used share of %s%% on\n",
                  n, (unsigned long long) (((uint64_t) n * (uint64_t) strata::kernels::cpu::expert_layout().max_blob) >> 20),
                  f->ring_copies, min_s);
+    if (input > 0)
+        std::fprintf(stderr, "strata serve: foresight ring: the next layer's router reads its own hyper-connection mix, %s\n",
+                     input == 1 ? "behind this layer's doorbell" : "once this layer's experts are in the streams");
     if (f->ring_pace > 0) {
         std::fprintf(stderr, "strata serve: foresight ring: copies fill at most %d%% of the time the link is idle before each layer; a copy took %.0f us "
                              "at start\n", f->ring_pace, f->pace.copy_us((uint64_t) strata::kernels::cpu::expert_layout().max_blob));

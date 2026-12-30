@@ -1558,6 +1558,13 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             const WeightRef* w = LayerView(wt, l).get("ffn_gate_inp.weight");
             can = w != nullptr && w->kind == WeightKind::Bf16InF32 && w->data != nullptr;
         }
+        for (int64_t l = 0; can && ahead_input_ > 0 && l < g.n_layers; ++l) {
+            const LayerView lv(wt, l);
+            if (lv.get("hc_ffn_norm.weight") != nullptr && lv.get("hc_ffn_down.weight") != nullptr && lv.get("hc_ffn_up.weight") != nullptr) continue;
+            std::fprintf(stderr, "strata verify: STRATA_FS_RING_INPUT=%d: layer %lld has no hyper-connection read of its own: 0 is used\n",
+                         ahead_input_, (long long) l);
+            ahead_input_ = 0;
+        }
         const size_t bytes = (size_t) g.n_layers * T * K * sizeof(int32_t);
         if (can && !mapped(bytes, (void**) &h_ahead_, (void**) &m_ahead_)) {
             (void) cudaGetLastError();
@@ -1817,6 +1824,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         }
         plan_ = b.take<int32_t>(2 * ((uint64_t) plan_i32_ + 16));
         if (h_ahead_ != nullptr) { ahead_logits_ = b.take<float>(T * (uint64_t) g.n_expert); ahead_w_ = b.take<float>(T * K); }
+        if (h_ahead_ != nullptr && ahead_input_ > 0) ahead_x_ = b.take<float>(T * N);
         // refresh_ar() can switch to misses after a prompt loan, shrink or swap.
         // Reserve their slots before serving, even when every expert starts in VRAM.
         staging_ = b.take<uint8_t>(pf_alias_verify_staging_bytes(staging_blobs_, strata::kernels::cpu::expert_layout().max_blob));
@@ -2788,6 +2796,45 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     }
 #endif
 
+#if !defined(STRATA_GPU_METAL)
+    // set_router_ahead (STRATA_FS_RING): a guess at layer `to`'s experts, written to the mapped picks of layer to - 1.
+    // `to`'s router reads layer to - 1's MoE input (ahead_input_ 0), or `to`'s own FFN-side hyper-connection read of the
+    // streams as they are at this point of the graph (1, 2): no pending write is folded in and nothing is written back, so
+    // R_ is only read.  xn_, lo_ and rs_ are scratch that each read on `cs` fills before it uses them; the shared expert's
+    // stream does not touch them.
+    const bool ahead_rec = h_ahead_ != nullptr && G == 1 && !batch_rec_ && !tree_rec_
+#ifdef STRATA_WITH_LOOP
+                           && !loop_on
+#endif
+        ;
+    auto route_ahead = [&](int64_t to, int n) -> bool {
+        const LayerView nv(wt, to);
+        const WeightRef* w_next = nv.get("ffn_gate_inp.weight");
+        const float* x = mixed_;
+        try {
+            if (ahead_input_ > 0) {
+                const WeightRef *nn = need(nv, "hc_ffn_norm.weight", err), *nd = need(nv, "hc_ffn_down.weight", err),
+                                *nu = need(nv, "hc_ffn_up.weight", err);
+                if (!nn || !nd || !nu) return false;
+                FusedGrArgs fa[kFusedGrWideT];
+                for (int t = 0; t < n; ++t) {
+                    FusedGrArgs& a = fa[t];
+                    a.R = Rt(t); a.R_out = Rt(t); a.apply = false;
+                    a.w_norm = (const float*) nn->data; a.w_down = (const uint16_t*) nd->data; a.w_up = (const uint16_t*) nu->data;
+                    a.q8_down = (const uint8_t*) nd->hc_q8; a.q8_up = (const uint8_t*) nu->hc_q8;
+                    a.s_down = nd->q8_scale; a.s_up = nu->q8_scale;
+                    a.eps = EPS; a.lo = lo_ + t * g.hc_lr; a.rs = rs_ + t * HC;
+                    a.mixed = ahead_x_ + t * N;   // (no w_inject: the read then skips the injection, as the final mixer's does)
+                }
+                (void) gr_read(fa, n, xn_, cs);
+                x = ahead_x_;
+            }
+            bf16_gemv_fp32_mmvf_multi(x, N, (const uint16_t*) w_next->data, ahead_logits_, NE, N, NE, n, cs);
+            native_router_topk(ahead_logits_, m_ahead_ + (to - 1) * MT * K, ahead_w_, (int) NE, (int) K, n, cs);
+        } catch (const std::exception& e) { err = "verify router ahead: " + std::string(e.what()); return false; }
+        return true;
+    };
+#endif
 #ifdef STRATA_WITH_LOOP
     // ---------------------------------------------------------------- pre(sidx, group): up to the ring
     auto pre = [&](size_t sidx, int grp) -> bool {
@@ -3021,6 +3068,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                 (int) (l * kProfPer + (half == 0 ? 27 : 30)));
         };
         const bool q8_attn = gr_read_group(0, pending, inj2_, inj_);   // true: xq_ holds mixed's q8_1 (STRATA_QFUSE)
+#if !defined(STRATA_GPU_METAL)
+        // STRATA_FS_RING_INPUT=2: the streams hold the previous layer's MoE output now, and this layer's mixer has not run
+        if (ahead_rec && ahead_input_ == 2 && l > lb_ && !layer_ar_here && !layer_ar_.resident(ar_on(), l - 1) && !route_ahead(l, n))
+            return false;
+#endif
         // --draft-tap block-input: the tensor this layer's attention reads, after the hyper-connection mix and per-stream norm (gr_read
         // above, into mixed_) and before any attention kernel - the Qwen4/RadixArk tap.  The default style taps the layer's completed output
         // in post() instead (df2_tap_gr); each style writes the layer's own tap slot only, so neither can overwrite the other.
@@ -5104,19 +5156,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         }
         stamp(l, 17, grp);
 #if !defined(STRATA_GPU_METAL)
-        // set_router_ahead (STRATA_FS_RING): the next layer's likely experts, from this layer's MoE input.  Behind the
-        // doorbell, so the pool does not wait for it; the layer's own picks (ids_, w_) are not touched
-        if (h_ahead_ != nullptr && G == 1 && !batch_rec_ && !tree_rec_ && !layer_ar_here && l + 1 < le_
-#ifdef STRATA_WITH_LOOP
-            && !loop_on
-#endif
-        ) {
-            const WeightRef* w_next = LayerView(wt, l + 1).get("ffn_gate_inp.weight");
-            try {
-                bf16_gemv_fp32_mmvf_multi(mixed_, N, (const uint16_t*) w_next->data, ahead_logits_, NE, N, NE, n, cs);
-                native_router_topk(ahead_logits_, m_ahead_ + l * MT * K, ahead_w_, (int) NE, (int) K, n, cs);
-            } catch (const std::exception& e) { err = "verify router ahead: " + std::string(e.what()); return false; }
-        }
+        // set_router_ahead (STRATA_FS_RING): the next layer's likely experts.  Behind the doorbell, so the pool does not
+        // wait for it; the layer's own picks (ids_, w_) are not touched
+        if (ahead_rec && ahead_input_ < 2 && !layer_ar_here && l + 1 < le_ && !route_ahead(l + 1, n)) return false;
 #endif
         bool qdedup = false;   // STRATA_VERIFY_QDEDUP took effect: the experts' q8_1 image of xm is already made
         if (!rsh_coop_done) {

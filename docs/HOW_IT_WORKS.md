@@ -70,7 +70,9 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - Foresight ring (`STRATA_FS_RING`, off by default): copying a layer's predicted experts while the link is idle follows
   Apex ([arXiv 2610.23006](https://arxiv.org/abs/2610.23006)) and Speculating Experts
   ([arXiv 2603.19289](https://arxiv.org/abs/2603.19289)); holding copies back when too few are used follows
-  [radiance](https://codeberg.org/StillDeadcode/radiance) (Apache-2.0). Ideas only, no code was copied.
+  [radiance](https://codeberg.org/StillDeadcode/radiance) (Apache-2.0). `STRATA_FS_RING_INPUT`, which routes the next
+  layer's own hyper-connection mix instead of this layer's input, follows
+  [SGLang PR #59402](https://github.com/sgl-project/sglang/pull/59402) (Apache-2.0). Ideas only, no code was copied.
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
 - Q4_K output projection on the gfx11 F16 expert kernel: the gating follows
   [android-imdad/Carnelian](https://github.com/android-imdad/Carnelian) (commit `3f5d75803`) by Imdad Ismail.

@@ -24,7 +24,8 @@
 // per-layer slots above cost cache slots and copy what just missed; the ring is N slots that all layers share, and it
 // copies predictions only:
 //   - the verify window applies layer l + 1's router to layer l's MoE input on the GPU, behind layer l's doorbell
-//     (Verifier::set_router_ahead), so no CPU thread computes routers beside the expert pool;
+//     (Verifier::set_router_ahead), so no CPU thread computes routers beside the expert pool.  With
+//     STRATA_FS_RING_INPUT=1 the router reads layer l + 1's own hyper-connection read of the streams instead;
 //   - the picks are used when the pool has finished layer l, so the copies run while the CPU and RAM are idle;
 //   - a prediction is copied only when its class was right often enough so far (STRATA_FS_RING_MIN, percent, default
 //     40; per rank or layer: fs_ring::parse_floors), at most STRATA_FS_RING_COPIES (default 2) copies in flight;
@@ -198,7 +199,10 @@ ForesightSwap* foresight_swap_from_env(int64_t layers, int64_t experts, const st
 
 /// STRATA_FS_RING, 0 = off.
 int foresight_ring_slots();
+/// STRATA_FS_RING_INPUT: what the next layer's router reads (Verifier::set_router_ahead), 0 to 2.
+int foresight_ring_input();
 /// Ring mode with the slots STRATA_FS_RING asks for; nullptr (and a line that says why) when they cannot be had.
-ForesightSwap* foresight_ring_from_env(int64_t layers, int64_t experts, int device);
+/// `input`: Verifier::router_ahead_input, for that line.
+ForesightSwap* foresight_ring_from_env(int64_t layers, int64_t experts, int device, int input);
 
 }  // namespace strata::core
