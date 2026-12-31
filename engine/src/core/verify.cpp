@@ -2747,20 +2747,36 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     // makes side i depend on everything captured on `cs` so far, join(i) makes `cs` depend on everything captured on
     // side i: a branch never races with what came before its fork or after its join.  Not in a split or batch window,
     // nor under the stage profiler (whose stamps are on `cs`).
-    // BW-5 (STRATA_L2_PF=1, default off; CUDA only): while the graph waits for the CPU experts' rows, a low-priority side
+    // BW-5 (STRATA_L2_PF=1, default off): while the graph waits for the CPU experts' rows, a low-priority side
     // stream pulls the NEXT layer's dense weights (the GGUF-form projections, the hyper-connection and router weights,
     // the shared expert's) into the L2 cache with prefetch hints.  The hints read and write nothing: the window's values
     // are the same bits.  STRATA_L2_PF_MIB=n keeps only the first n MiB of a layer's weights (in the order the layer
     // reads them), STRATA_L2_PF_BLOCKS the grid size.  One-token and all-resident windows are left alone.
+    // HIP (RDNA, opt-in; the idea is Gufo's MALL read-ahead, MIT): there is no hint instruction, so a small kernel reads the
+    // bytes and drops them, which leaves them in the L2 and the Infinity Cache.  =1: the same places as on CUDA.  =2: also a
+    // layer whose experts are all resident: the read starts after its experts, beside the combine, and the next layer's
+    // shared expert on the same stream joins it; with =2 the cap is 2 MiB unless STRATA_L2_PF_MIB is set.  Both need the side
+    // stream (STRATA_SH_STREAM=1, off by default on HIP).
     static const int l2pf_env = [] { const char* e = std::getenv("STRATA_L2_PF"); return e != nullptr ? std::atoi(e) : 0; }();
     std::vector<strata::kernels::L2PrefetchSet> l2pf;
-#if defined(STRATA_USE_HIP)
-    constexpr bool l2pf_cuda = false;   // the prefetch hint kernel is CUDA only
+    bool l2pf_open = false;   // a read-ahead on sh_cs_ that no recorded ev_join_ covers yet (STRATA_L2_PF=2)
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    const bool l2pf_ar = l2pf_env >= 2;                       // also the all-resident layers
+    const bool l2pf_ok = sh_stream_on() && (l2pf_ar || !ar_on());
+    if (l2pf_env != 0 && !sh_stream_on()) {
+        static const bool said = std::fprintf(stderr, "strata: STRATA_L2_PF=%d does nothing without the side stream (STRATA_SH_STREAM=1)\n", l2pf_env) > 0;
+        (void) said;
+    }
+#elif defined(STRATA_USE_HIP)
+    constexpr bool l2pf_ar = false, l2pf_ok = false;          // gfx906: no kernel
 #else
-    constexpr bool l2pf_cuda = true;
+    constexpr bool l2pf_ar = false;
+    const bool l2pf_ok = !ar_on();
 #endif
-    if (l2pf_cuda && l2pf_env != 0 && G == 1 && !batch_rec_ && !prof_on_ && !ar_on()) {
-        static const long l2pf_mib = [] { const char* e = std::getenv("STRATA_L2_PF_MIB"); return e != nullptr ? std::atol(e) : 0L; }();
+    if (l2pf_ok && l2pf_env != 0 && G == 1 && !batch_rec_ && !prof_on_) {
+        static const long l2pf_mib_env = [] { const char* e = std::getenv("STRATA_L2_PF_MIB"); return e != nullptr ? std::atol(e) : -1L; }();
+        const long l2pf_mib = l2pf_mib_env >= 0 ? l2pf_mib_env : l2pf_ar ? 2 : 0;
+        long l2pf_left_out = 0;
         l2pf.resize((size_t) g.n_layers);
         std::vector<std::vector<std::pair<int, std::pair<const void*, uint64_t>>>> per((size_t) g.n_layers);
         for (const auto& kv : wt.all()) {
@@ -2776,12 +2792,32 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             else if (w.native_data != nullptr) { p = w.native_data; b = w.native_bytes; }
             else if (w.data != nullptr && w.resident) { p = w.data; b = w.bytes; }
             if (p == nullptr || b == 0) continue;
+#if defined(STRATA_USE_HIP)
+            // the bytes the decode kernel reads: a Q8_0 matrix's packed copy (its two planes have the GGUF blocks' size);
+            // a Q6_K matrix with a packed copy is left out
+            const int8_t* qs = nullptr;
+            if (p == w.native_data && w.native_type == 8 && strata::kernels::native_q8_0_packed_lookup(p, &qs, nullptr, nullptr, nullptr)) p = qs;
+            if (p == w.native_data && w.native_type == 14 && strata::kernels::native_q6_k_packed_enabled() && w.ne0 >= 1024 && w.ne1 >= 512) continue;
+            // these are real loads, not hints: only ranges inside one device allocation.  Checking at capture is enough: the
+            // ranges are weights of `wt` and their packed copies, which are freed only as a whole (NativeDense::release, the
+            // arena), and the window's own mat-vecs replay with the same raw pointers.  Whoever frees single weights while
+            // graphs live has to drop the graphs first, with or without the read-ahead.
+            hipDeviceptr_t base = nullptr;
+            size_t size = 0;
+            if (hipMemGetAddressRange(&base, &size, (hipDeviceptr_t) p) != hipSuccess || base == nullptr ||
+                (uintptr_t) p + b > (uintptr_t) base + size) { (void) cudaGetLastError(); ++l2pf_left_out; continue; }
+#endif
             // the order the layer reads them: the attention-side hyper-connection, the mixer / projections, the FFN side
             const int rank = nm.find("hc_attn_") != std::string::npos ? 0
                              : (nm.find("attn_") != std::string::npos || nm.find("ssm_") != std::string::npos || nm.find("indexer") != std::string::npos) ? 1
                              : nm.find("hc_ffn_") != std::string::npos ? 2
                              : nm.find("gate_inp") != std::string::npos ? 3 : 4;
+#if defined(STRATA_USE_HIP)
+            const int late = rank == 1 && nm.find("attn_qkv") == std::string::npos ? 1 : 0;   // a small cap: the first projection first
+            per[(size_t) li].push_back({2 * rank + late, {p, b}});
+#else
             per[(size_t) li].push_back({rank, {p, b}});
+#endif
         }
         uint64_t max_layer = 0;
         for (int64_t li = 0; li < g.n_layers; ++li) {
@@ -2800,8 +2836,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         static bool l2pf_said = false;
         if (!l2pf_said) {
             l2pf_said = true;
-            std::fprintf(stderr, "strata: STRATA_L2_PF=%d: next-layer dense-weight L2 prefetch while the window waits for CPU experts (largest layer %.1f MiB%s)\n",
-                         l2pf_env, (double) max_layer / 1048576.0, l2pf_mib > 0 ? ", capped" : "");
+            std::fprintf(stderr, "strata: STRATA_L2_PF=%d: next-layer dense-weight L2 prefetch while the window waits for CPU experts%s (largest layer %.1f MiB%s)\n",
+                         l2pf_env, l2pf_ar ? " and after the experts of an all-resident layer" : "", (double) max_layer / 1048576.0,
+                         l2pf_mib > 0 ? ", capped" : "");
+            if (l2pf_left_out > 0) std::fprintf(stderr, "strata: STRATA_L2_PF: %ld tensors left out (not inside one device allocation)\n", l2pf_left_out);
         }
     }
     const bool br = df_branch_ && G == 1 && !batch_rec_ && !prof_on_ && !side_mixer;   // STRATA_SIDE_MIXER wins
@@ -5592,6 +5630,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             if (sh_fork) {
                 note_prio_tail(sh_cs_, -1);
                 cudaEventRecord(ev_join_, sh_cs_);
+                l2pf_open = false;   // sh_cs_ is in order: this record covers a read-ahead started before it
             }
         }
         if (strata::kernels::cpu::expert_layout().native) {
@@ -5786,6 +5825,22 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                      true);
             }
             stamp(l, 20, grp);
+            if (l2pf_ar && !l2pf.empty() && sh_cs_ != nullptr && ev_fork_ != nullptr && ev_join_ != nullptr) {
+#ifdef STRATA_WITH_LOOP
+                const int64_t next_l = sidx + 1 < loop_plan.size() ? loop_plan[sidx + 1].layer : -1;   // a looped plan goes back
+#else
+                const int64_t next_l = l + 1 < le_ ? l + 1 : -1;
+#endif
+                if (next_l >= 0 && l2pf[(size_t) next_l].n > 0) {
+                    // HIP, STRATA_L2_PF=2: not joined here (ev_join_ keeps the shared expert's record, so the combine does not wait
+                    // for the read); the next layer's shared expert runs behind it on sh_cs_ and records the join
+                    cudaEventRecord(ev_fork_, cs);
+                    cudaStreamWaitEvent(sh_cs_, ev_fork_, 0);
+                    strata::kernels::l2_prefetch_ranges(l2pf[(size_t) next_l], sh_cs_);
+                    l2pf_open = true;
+                    strata::dispatch::note("next-layer read-ahead after resident experts");
+                }
+            }
         } else if (dev_hits) {
             strata::dispatch::note("experts layer: partial residency, device_hits_plan (--pcie-frac 0: no flagA/flagB spins, no PCIe staging)");
             stamp(l, 19, grp);
@@ -6182,6 +6237,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             if (l + 1 < le_ && !pre(l + 1, grp)) return false;
 #endif
         }
+    if (l2pf_open) {   // no later layer's shared expert joined the last read-ahead: a capture may not end with an open branch
+        cudaEventRecord(ev_join_, sh_cs_);
+        cudaStreamWaitEvent(cs, ev_join_, 0);
+        strata::dispatch::note("next-layer read-ahead joined at the end of the window");
+    }
 #ifdef STRATA_WITH_LOOP
     if (cyc && !cvis->head) {   // a cyclic visit before the last: the materialized residual (and m_prev) on
         float* hout = cyc_out_[(size_t) cyc_visit_];

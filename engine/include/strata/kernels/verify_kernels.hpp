@@ -151,7 +151,8 @@ bool gdn_commit_layers(float* state, int64_t state_stride, int64_t conv_off, con
 void wait_flag_ge(const uint32_t* flag, uint32_t value, void* stream);
 /// BW-5 (STRATA_L2_PF=1): device ranges to pull into the L2 cache.  `l2_prefetch_ranges` issues a prefetch hint for every
 /// byte of them (`cp.async.bulk.prefetch.L2` on sm_90+, `prefetch.global.L2` below); it reads and writes nothing, so every
-/// value the window computes is unchanged.  A no-op on HIP.
+/// value the window computes is unchanged.  HIP has no hint: there the kernel loads one dword of every 64 bytes and drops it, so
+/// every range must be readable device memory.
 struct L2PrefetchSet {
     static constexpr int kMax = 32;
     unsigned long long ptr[kMax];

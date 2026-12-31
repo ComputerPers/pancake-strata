@@ -70,6 +70,9 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
 - `STRATA_MMVF_ROWS_EXACT`, kernels of the window's own size for verify windows of 5, 6 and 16 tokens: the idea is from
   [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/834) (MIT), no code taken.
+- The opt-in read-ahead of the next layer on AMD cards (`STRATA_L2_PF`,
+  [AMD_HIP.md](AMD_HIP.md#opt-in-read-ahead-of-the-next-layer-strata_l2_pf)) follows the MALL read-ahead of
+  [Gufo](https://github.com/gufo-org/gufo) (MIT, Copyright (c) 2026 gufo contributors); the code is Strata's own.
 
 ## License
 

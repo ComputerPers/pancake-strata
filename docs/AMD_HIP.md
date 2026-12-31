@@ -343,6 +343,24 @@ them in the server config's `env`, or in the shell.
 | `STRATA_PLE_AUTO_RAM=0` | all | On where the RAM fits | Keep the n-gram table in RAM when `--ple-io` was not given (RDNA4: 8K prompt +22.5%, see [RDNA4](#rdna4-gfx1201)); `=0` keeps the direct reads |
 | `STRATA_TOPK_OLD=1`, `STRATA_TOPK_STREAM=0` | HIP | Off | Run the original top-k kernel, or the register kernel in the 90K-135K band |
 
+### Opt-in read-ahead of the next layer (`STRATA_L2_PF`)
+
+While the card finishes one layer, a small kernel on a side stream can already read the first weights of the next layer, so
+that they are in the L2 and the Infinity Cache when that layer starts. On NVIDIA cards `STRATA_L2_PF` does this with prefetch
+hints. AMD cards have no such hint, so the kernel loads the bytes and drops them. It changes no value.
+
+| Setting | Effect on RDNA cards |
+| --- | --- |
+| `STRATA_L2_PF=1` | Reads ahead while the window waits for experts that run on the CPU |
+| `STRATA_L2_PF=2` | The same, and also after the experts of a layer whose experts are all in VRAM |
+| `STRATA_L2_PF_MIB=n` | Reads only the first n MiB of the layer (`0`: all of it). Unset: 2 with `STRATA_L2_PF=2`, all of it with `=1` |
+| `STRATA_L2_PF_BLOCKS=n` | Work groups of the kernel, 1 to 64 (40 on AMD) |
+
+It needs the side stream, `STRATA_SH_STREAM=1`, which is off by default on most AMD cards and can itself cost speed: compare
+against a run with `STRATA_SH_STREAM=1` alone as well as against your normal settings. It is off unless you set it, is not
+built for gfx906, and no speed has been measured for it yet. [Gufo](https://github.com/gufo-org/gufo), where the idea comes
+from, reports losses when more than about 2 MiB is read or when the memory is already busy.
+
 ### Opt-in in-place Q8_0 packing (`STRATA_Q8_INPLACE=1`)
 
 On gfx11 the default `STRATA_Q8_PACKED=1` keeps a second, packed copy of the dense Q8_0 matrices for decode. On Qwen4-35B-A3B
