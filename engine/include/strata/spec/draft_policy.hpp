@@ -259,6 +259,14 @@ public:
     /// fixed at the built-in shape.  STRATA_SPEC_FIXED=1 (+ STRATA_SPEC_FIXED_TABLE="T1,T2,...", every bucket) applies it in the constructor.
     void set_fixed_costs(const double* ms, int n, int bucket = 0);
     bool fixed() const { return fixed_; }
+    /// STRATA_DRAFT_UFAC=u1,u2,...,un (opt-in): u_m = the mean number of distinct CPU experts a window of m rows reads, any scale (from
+    /// STRATA_ROUTE_DUMP: the mean of the fourth number of the lines whose second number is m).  A width never measured is then
+    /// priced by the weighted least-squares fit cost(t) = a + b t + c u(t) over the widths measured so far, once at least 3 are and
+    /// the fit is well-conditioned, instead of by the built-in shape.  Measured widths are never touched; u past n goes on with
+    /// the last step.  The constructor reads the variable.  It only prices window sizes: which drafts are verified can change,
+    /// what a verified draft gives does not.
+    void set_ufac(const double* u, int n);
+    bool ufac_on() const { return ufac_n_ > 0; }
     /// Learning a fixed table: every timed round also goes to learner() (raw round time, in its context bucket).  Off by default.
     void set_learning(bool on) { learning_ = on; }
     bool learning() const { return learning_; }
@@ -368,6 +376,10 @@ private:
     uint64_t sizes_hi_ = ~0ull;                               // allowed window sizes (bit t)
     detail::HeapBox<std::array<std::array<double, kMaxT + 1>, kCtxBuckets>> cost_{}, cost_n_{};   // round ms by context bucket and window size
     int bk_ = 0;                                           // the current context bucket
+    std::array<double, kMaxT + 1> ufac_{};   // STRATA_DRAFT_UFAC: u_m, m = 1..ufac_n_ (index 0 unused)
+    int ufac_n_ = 0;
+    double ufac_at(int t) const;
+    bool ufac_fit(int t, double* out) const;   // the fitted cost of width t from the measured widths of bucket bk_
     std::array<double, kMaxT + 1> mtp_tok_{}, mtp_n_{};    // tokens committed by MTP windows of that size
     std::array<double, kBuckets> ok_{}, bad_{};            // lookup drafts accepted / windows cut short, decayed
     std::array<double, kBuckets> cok_{}, cbad_{};          // chained lookup drafts, the same (reached rounds only)

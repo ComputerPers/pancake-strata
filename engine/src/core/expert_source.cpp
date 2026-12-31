@@ -2,6 +2,7 @@
 #include "strata/core/expert_source.hpp"
 #include "strata/core/reference_placement.hpp"
 #include "strata/core/verify_ecap.hpp"
+#include "strata/core/miss_budget.hpp"
 #include "strata/core/expert_nibble.hpp"
 #include "strata/core/tail_skip_default.hpp"
 #include "strata/core/cgroup_mount.hpp"
@@ -6371,6 +6372,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         return;
     }
     uint64_t ecap_bits[(kMaxWindowEntries + 63) / 64] = {};   // pancake STRATA_VERIFY_ECAP: the entries it skipped
+    uint64_t mbudget_bits[(kMaxWindowEntries + 63) / 64] = {};   // STRATA_MISS_BUDGET: the entries it skipped
     if (d.plan != nullptr && n <= kMaxWindowEntries && n <= d.plan->cap) {
         int64_t distinct[kMaxWindowEntries], first_of[kMaxWindowEntries];
         int nd = 0, nmiss = 0;
@@ -6449,6 +6451,32 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                     if (ecap_drop[i]) ecap_bits[i >> 6] |= 1ull << (i & 63);
             }
         }
+        // STRATA_MISS_BUDGET=<b> (opt-in, changes the output; core/miss_budget.hpp): each token's missed experts are skipped from
+        // the lightest routing weight up while the token loses at most b of its weight, the drops above included; an expert goes
+        // only when every token that routes it skips it.  A zero row (kind -2, below), no renormalisation.  Not with a peer or
+        // helper GPU, as the tail skip.
+        if (d.plan->skip_w != nullptr && d.plan->miss_budget > 0.0f && d.peer == nullptr && d.remote_count == 0 && !reference) {
+            int q_of[kMaxWindowEntries];
+            for (int q = 0; q < nd; ++q) q_of[distinct[q]] = q;
+            bool cand[kMaxWindowEntries], lost[kMaxWindowEntries], keep[kMaxWindowEntries], drop[kMaxWindowEntries];
+            for (int64_t i = 0; i < n; ++i) {
+                const int32_t e = ids[i];
+                const size_t le = (size_t) d.layers * (size_t) d.n_expert + (size_t) e;   // (read only when e is in range)
+                lost[i] = skip_d[q_of[first_of[i]]];
+                cand[i] = !lost[i] && e >= 0 && e < d.n_expert && d.host_res[le] < 0 &&
+                          (d.plan->miss_marks == nullptr || d.plan->miss_marks[le] != 0);
+            }
+            if (strata::core::miss_budget_window(d.plan->skip_w, first_of, cand, lost, n_tok, k, d.plan->miss_budget, keep, drop) > 0) {
+                for (int q = 0; q < nd; ++q)
+                    if (drop[distinct[q]]) {
+                        skip_d[q] = true;
+                        --nmiss;
+                        ++d.mbudget_experts;
+                    }
+                for (int64_t i = 0; i < n; ++i)
+                    if (drop[i]) mbudget_bits[i >> 6] |= 1ull << (i & 63);
+            }
+        }
         // STRATA_ROUTE_DUMP=<file> (bench only, off by default): one text line per layer-window, "layer n_tok nd nmiss | e:rows:res ..." in routing
         // order (res 1 = resident in the GPU cache, 0 = a miss the CPU computes unless the PCIe share takes it, 2 = tail-skipped), for replaying placement
         // policies offline on the routing the engine really produced (round 0216 P3.1).
@@ -6465,7 +6493,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             std::fputc(10, route_dump);
         }
         // STRATA_FS_RING: a landed copy is a hit, not a miss, before the PCIe share is cut from the misses
-        // (after STRATA_ROUTE_TAIL_SKIP and STRATA_VERIFY_ECAP: an expert they dropped is not asked for even when its copy landed,
+        // (after STRATA_ROUTE_TAIL_SKIP, STRATA_VERIFY_ECAP and STRATA_MISS_BUDGET: an expert they dropped is not asked for even when its copy landed,
         // so what is dropped does not depend on the ring)
         unsigned long long ring_ptr[kMaxWindowEntries];   // (set and read in ring mode only)
         if (fs_ring_on) {
@@ -6678,6 +6706,11 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             pt("fetch", fetches);
             if (P.fetch) P.fetch(P.ctx, dma_src, P.pcie_mode != 0 ? 0 : fetches, (size_t) bb);   // the copy engine, beside the CPU's work
         }
+        if (d.fs != nullptr && d.fs->affinity > 0 && d.host_res != nullptr && (d.fs->ring == 0 || fs_ring_on)) {   // STRATA_FS_AFFINITY (the GPU has its plan)
+            int32_t ex[kMaxWindowEntries];
+            for (int q = 0; q < nd; ++q) ex[q] = ids[distinct[q]];
+            d.fs->note_layer(d.src, d.layers, ex, nd, d.host_res);
+        }
     } else {
         for (int64_t i = 0; i < n; ++i) {
             const int32_t e = ids[i];
@@ -6818,6 +6851,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             if (kind[i] == -2) {            // STRATA_ROUTE_TAIL_SKIP: a skipped tail expert contributes zero
                 std::memset(row, 0, (size_t) H * sizeof(float));
                 if ((ecap_bits[i >> 6] >> (i & 63)) & 1u) ++d.ecap_entries;   // pancake STRATA_VERIFY_ECAP: draft-only
+                else if ((mbudget_bits[i >> 6] >> (i & 63)) & 1u) ++d.mbudget_entries;   // STRATA_MISS_BUDGET
                 else ++d.tail_skipped;
                 continue;
             }
@@ -8517,6 +8551,23 @@ void ForesightSwap::request_locked(ExpertSource* src, int64_t layer, int32_t exp
     cv_.notify_one();
 }
 
+void ForesightSwap::note_layer(ExpertSource* src, int64_t layer, const int32_t* ex, int n, const int32_t* host_res) {
+    std::lock_guard<std::mutex> smu_lk(smu_);
+    if (layer < 0 || layer >= n_layers) return;
+    aff.note(layer, ex, n);
+    aff_layer_ = -1;
+    if (layer + 1 >= n_layers) return;
+    aff_n_ = aff.next(host_res + (size_t) ((layer + 1) * n_expert), affinity, aff_next_);
+    aff_layer_ = layer + 1;
+    if (ring > 0) return;   // ring_select_locked takes them
+    a_pred += (uint64_t) aff_n_;
+    for (int i = 0; i < aff_n_; ++i) {
+        const uint64_t before = copies;
+        request_locked(src, layer + 1, aff_next_[i], true);
+        a_copies += copies - before;
+    }
+}
+
 bool ForesightSwap::init_ring(int n, int64_t layers, int64_t experts, int device, std::string& err) {
     ring = n;
     n_layers = layers;
@@ -8570,6 +8621,7 @@ void ForesightSwap::layer_done(ExpertSource* src, int64_t layer, int32_t* picks,
             gate.score(layer, list_[i].cls, list_[i].routed);
             ++r_pred;
             if (list_[i].routed) ++r_right;
+            if (list_[i].cls >= fs_ring::kPickClasses) { ++a_pred; if (list_[i].routed) ++a_right; }
         }
     list_layer_ = -1;
     if (picks == nullptr || src == nullptr || host_res == nullptr || layer + 1 >= n_layers ||
@@ -8601,6 +8653,7 @@ bool ForesightSwap::ring_cancel(Slot& sl) {
 void ForesightSwap::ring_select_locked(const Picks& p, const int32_t* res_row) {
     list_layer_ = p.layer;
     list_n_ = fs_ring::rank_picks(p.ids, p.n_tok, p.k, res_row, n_expert, gate, p.layer, list_);
+    if (affinity > 0 && aff_layer_ == p.layer) list_n_ = fs_ring::add_affinity(aff_next_, aff_n_, gate, p.layer, list_, list_n_);
     const uint64_t now = calls.load(std::memory_order_relaxed);
     int in_flight = 0;
     for (int i = 0; i < ring; ++i) {
@@ -8648,6 +8701,7 @@ void ForesightSwap::ring_select_locked(const Picks& p, const int32_t* res_row) {
         sl.last_ref = now;
         where[key] = (int16_t) best;
         ++copies;
+        if (c.cls >= fs_ring::kPickClasses) ++a_copies;
         ++in_flight;
         queued = true;
         std::lock_guard<std::mutex> lk(mu_);
@@ -8672,6 +8726,11 @@ std::string ForesightSwap::report() const {
                       (unsigned long long) busy, (unsigned long long) r_unpinned, (unsigned long long) pending,
                       (unsigned long long) r_cancelled, (unsigned long long) r_nopick, (unsigned long long) dropped);
         std::string r = rb;
+        if (affinity > 0) {
+            std::snprintf(rb, sizeof rb, "; STRATA_FS_AFFINITY: %llu more predictions, %.1f%% of them routed, %llu copies",
+                          (unsigned long long) a_pred, pc(a_right, a_pred), (unsigned long long) a_copies);
+            r += rb;
+        }
         if (verify) r += ", verified " + std::to_string(verify_ok) + " ok / " + std::to_string(verify_bad) + " BAD";
         return r;
     }
@@ -8681,9 +8740,24 @@ std::string ForesightSwap::report() const {
                   (unsigned long long) hits, (unsigned long long) wait_hits, (unsigned long long) copies, (unsigned long long) predicted,
                   (unsigned long long) pending, (unsigned long long) busy, (unsigned long long) over_budget, verify ? "" : "");
     std::string r = buf;
+    if (affinity > 0) r += ", STRATA_FS_AFFINITY: " + std::to_string(a_copies) + " of the look-ahead's copies, " + std::to_string(a_pred) + " predictions";
     if (dropped > 0) r += ", " + std::to_string(dropped) + " dropped by exchanges";
     if (verify) r += ", verified " + std::to_string(verify_ok) + " ok / " + std::to_string(verify_bad) + " BAD";
     return r;
+}
+
+int foresight_affinity() {
+    const char* v = std::getenv("STRATA_FS_AFFINITY");
+    return v != nullptr ? std::clamp(std::atoi(v), 0, fs_ring::kMaxPred) : 0;
+}
+
+static void start_affinity(ForesightSwap& f) {
+    f.affinity = foresight_affinity();
+    if (f.affinity == 0) return;
+    f.aff.reset(f.n_layers, f.n_expert);
+    std::fprintf(stderr, "strata serve: STRATA_FS_AFFINITY=%d: up to %d more predictions a layer, from which experts followed the layer before "
+                         "(a %lld MiB table in RAM)\n",
+                 f.affinity, f.affinity, (long long) (((f.n_layers - 1) * f.n_expert * f.n_expert * 2) >> 20));
 }
 
 int foresight_ring_slots() {
@@ -8713,6 +8787,7 @@ ForesightSwap* foresight_ring_from_env(int64_t layers, int64_t experts, int devi
                          "a prediction is copied from a used share of %.0f%% on\n",
                  n, (unsigned long long) (((uint64_t) n * (uint64_t) strata::kernels::cpu::expert_layout().max_blob) >> 20),
                  f->ring_copies, 100.0 * f->ring_min);
+    start_affinity(*f);
     return f;
 }
 
@@ -8746,6 +8821,7 @@ ForesightSwap* foresight_swap_from_env(int64_t layers, int64_t experts, const st
                          "window, admit after %d miss(es), reuse after %d windows%s\n",
                  f->slots, devices.size(), f->budget, f->admit, f->depth,
                  f->wait_inflight ? " (async l+1 in-flight sync on)" : "");
+    start_affinity(*f);
     return f;
 }
 

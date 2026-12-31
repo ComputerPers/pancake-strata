@@ -458,11 +458,87 @@ void mark_learned_real(CostFile& cf) {
 
 // ---------------------------------------------------------------------------------------------------- DraftPolicy
 
+// STRATA_DRAFT_UFAC=u1,u2,... (set_ufac), read once: a list of 2 or more positive numbers, else empty
+static const std::vector<double>& ufac_env() {
+    static const std::vector<double> u = [] {
+        std::vector<double> v;
+        const char* e = std::getenv("STRATA_DRAFT_UFAC");
+        if (e == nullptr || e[0] == '\0') return v;
+        const char* p = e;
+        for (;;) {
+            char* end = nullptr;
+            const double x = std::strtod(p, &end);
+            if (end == p || !(x > 0.0) || !std::isfinite(x) || (*end != ',' && *end != '\0') || (int) v.size() >= DraftPolicy::kMaxT) { v.clear(); break; }
+            v.push_back(x);
+            if (*end == '\0') break;
+            p = end + 1;
+        }
+        if (v.size() < 2) v.clear();
+        if (v.empty()) std::fprintf(stderr, "strata spec: STRATA_DRAFT_UFAC=%s is not a list of 2..%d positive numbers: off\n", e, DraftPolicy::kMaxT);
+        else std::fprintf(stderr, "strata spec: STRATA_DRAFT_UFAC: a window size not measured yet is priced by a fit over %d expert counts\n", (int) v.size());
+        return v;
+    }();
+    return u;
+}
+
 DraftPolicy::DraftPolicy(int max_t, double margin)
     : max_t_(std::clamp(max_t, 1, kMaxT)), margin_(margin) {
     const FixedEnv& f = fixed_env();
     if (f.on)
         for (int k = 0; k < kCtxBuckets; ++k) set_fixed_costs(f.n > 0 ? f.ms : nullptr, f.n, k);
+    set_ufac(ufac_env().data(), (int) ufac_env().size());
+}
+
+void DraftPolicy::set_ufac(const double* u, int n) {
+    ufac_n_ = 0;
+    if (u == nullptr || n < 2) return;
+    n = std::min(n, kMaxT);
+    for (int m = 1; m <= n; ++m) {
+        if (!(u[m - 1] > 0.0)) return;
+        ufac_[(size_t) m] = u[m - 1];
+    }
+    ufac_n_ = n;
+}
+
+double DraftPolicy::ufac_at(int t) const {
+    if (t <= ufac_n_) return ufac_[(size_t) t];
+    const double step = ufac_[(size_t) ufac_n_] - ufac_[(size_t) ufac_n_ - 1];
+    return ufac_[(size_t) ufac_n_] + step * (double) (t - ufac_n_);
+}
+
+// weighted least squares of cost(u) = a + b u + c ufac(u) over the measured widths of the current bucket (weight = samples, at
+// most 20, as the scaling below); false when fewer than 3 widths are measured or the 3x3 system is ill-conditioned
+bool DraftPolicy::ufac_fit(int t, double* out) const {
+    double s[3][4] = {};
+    int widths = 0;
+    for (int w = 1; w <= kMaxT; ++w) {
+        if (cost_n_[bk_][w] <= 0) continue;
+        ++widths;
+        const double wt = std::min(cost_n_[bk_][w], 20.0);
+        const double x[3] = {1.0, (double) w, ufac_at(w)};
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) s[i][j] += wt * x[i] * x[j];
+            s[i][3] += wt * x[i] * cost_[bk_][w];
+        }
+    }
+    if (widths < 3) return false;
+    for (int col = 0; col < 3; ++col) {   // Gauss-Jordan with partial pivoting
+        int piv = col;
+        for (int r = col + 1; r < 3; ++r)
+            if (std::abs(s[r][col]) > std::abs(s[piv][col])) piv = r;
+        if (std::abs(s[piv][col]) < 1e-9) return false;
+        for (int k = 0; k < 4; ++k) std::swap(s[col][k], s[piv][k]);
+        for (int r = 0; r < 3; ++r) {
+            if (r == col) continue;
+            const double f = s[r][col] / s[col][col];
+            for (int k = col; k < 4; ++k) s[r][k] -= f * s[col][k];
+        }
+    }
+    const double a = s[0][3] / s[0][0], b = s[1][3] / s[1][1], c = s[2][3] / s[2][2];
+    const double v = a + b * (double) t + c * ufac_at(t);
+    if (!(v > 0.0) || !std::isfinite(v)) return false;
+    *out = v;
+    return true;
 }
 
 void DraftPolicy::set_fixed_costs(const double* ms, int n, int bucket) {
@@ -513,6 +589,8 @@ double DraftPolicy::lookup_rate(int match) const {
 double DraftPolicy::cost_ms(int t) const {
     t = std::clamp(t, 1, kMaxT);
     if (cost_n_[bk_][t] > 0) return cost_[bk_][t];
+    if (ufac_n_ > 0)   // STRATA_DRAFT_UFAC
+        if (double fitted = 0.0; ufac_fit(t, &fitted)) return fitted;
     // scale from the measured sizes, weighting each by how often it was seen
     double num = 0.0, den = 0.0;
     for (int u = 1; u <= kMaxT; ++u)

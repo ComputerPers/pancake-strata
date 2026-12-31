@@ -427,6 +427,7 @@ from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
 from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
 from serve import trailing_reminder  # noqa: E402  (STRATA_TRAILING_REMINDER)
 from serve import startup_warm  # noqa: E402
+from serve.domain_classify import DOMAIN_NAME, classify_domain, domain_profiles_on  # noqa: E402  (STRATA_DOMAIN_PROFILES)
 from serve.structured import StructuredOutputError, prepare_format, format_schema, validated_json, extract_json  # noqa: E402
 from serve import constrain  # noqa: E402   (constrained decoding: token masks, optional llguidance)
 from serve import responses as responses_api  # noqa: E402
@@ -2426,6 +2427,9 @@ class StrataEngine:
         if isinstance(ik, list) and ik and all(isinstance(k, str) and k and all(c in "0123456789abcdef" for c in k)
                                                for k in ik):
             keys += " img_keys=" + ",".join(ik)
+        dom = sampling.get("strata_domain")   # STRATA_DOMAIN_PROFILES (domain_classify.py); absent = as before
+        if isinstance(dom, str) and DOMAIN_NAME.match(dom):
+            keys += f" domain={dom}"
         # "strata_prefix" (resolved by Service.resolve_prefix to {"tokens": N}): the first N prompt tokens are a shared
         # prefix - the engine pins the checkpoint there.  Absent or unresolved = as before.
         prefix = sampling.get("strata_prefix")
@@ -9386,6 +9390,8 @@ class Service:
                 n = req["strata_prefix"].get("tokens", 0)
                 n = (n // chunk) * chunk if chunk > 0 else 0
                 req["strata_prefix"] = {"tokens": n} if n > 0 else {}
+        if isinstance(req, dict) and domain_profiles_on() and "strata_domain" not in req:   # STRATA_DOMAIN_PROFILES
+            req["strata_domain"] = classify_domain(messages, tools)
         if self.inkling:                       # the thinking level decides (a forced call skips the thinking)
             word, level = inkling_dialect.effort_of(kwargs)
             if isinstance(req, dict):

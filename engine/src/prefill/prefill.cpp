@@ -91,6 +91,7 @@
 #include "strata/core/layout.hpp"
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/native_qsa.hpp"
+#include "strata/kernels/native_router.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
 #include "strata/kernels/cpu/kq_avx512.hpp"
 #include "strata/kernels/cpu/pool.hpp"
@@ -2000,7 +2001,65 @@ struct PrefillWarmer {
     }
 };
 
+namespace {
+/// STRATA_PREFILL_STANDIN=1 (opt-in, changes the output): the decode's STRATA_ROUTE_RESIDENT rule on every prompt chunk's top-10, before
+/// the picks are counted, grouped and read: a missed expert at rank lo..hi gives way to the best resident one within `margin` logits, so
+/// the prompt reads fewer experts from RAM.  Margin and ranks are the decode's (STRATA_ROUTE_RESIDENT, _RANKS); without them it is off.
+struct PrefillStandin {
+    float margin = 0.0f;
+    int lo = 6, hi = 9;
+    int32_t *host = nullptr, *dev = nullptr;   // the residency table: one layer's row is uploaded before its picks change
+    PrefillStandin() = default;
+    PrefillStandin(const PrefillStandin&) = delete;
+    PrefillStandin& operator=(const PrefillStandin&) = delete;
+    ~PrefillStandin() {
+        if (host != nullptr) cudaFreeHost(host);
+        if (dev != nullptr) cudaFree(dev);
+    }
+    void init(int64_t n_layers, bool residency, bool stream) {
+        const char* w = std::getenv("STRATA_PREFILL_STANDIN");
+        if (dev != nullptr || w == nullptr || std::atoi(w) == 0) return;
+        if (const char* v = std::getenv("STRATA_ROUTE_RESIDENT")) margin = (float) std::atof(v);
+        if (const char* v = std::getenv("STRATA_ROUTE_RESIDENT_RANKS")) std::sscanf(v, "%d-%d", &lo, &hi);
+        lo = std::max(lo, 0);
+        const char* off = NE != 512 || K != 10   ? "it needs a model with 512 experts, 10 a token"
+                          : !(margin > 0.0f)     ? "it needs STRATA_ROUTE_RESIDENT=<margin in logits> above 0; without it nothing changes"
+                          : !residency || !stream ? "no expert is in the GPU cache" : nullptr;
+        const size_t n = (size_t) (n_layers * NE);
+        if (off == nullptr && (cudaMallocHost((void**) &host, n * sizeof(int32_t)) != cudaSuccess ||
+                               cudaMalloc((void**) &dev, n * sizeof(int32_t)) != cudaSuccess)) {
+            (void) cudaGetLastError();
+            off = "its table could not be allocated";
+        }
+        if (off != nullptr) margin = 0.0f;
+        static bool said = false;
+        if (!said && off != nullptr) std::fprintf(stderr, "strata prefill: STRATA_PREFILL_STANDIN: off: %s\n", off);
+        else if (!said) std::fprintf(stderr, "strata prefill: STRATA_PREFILL_STANDIN=1 (lossy: changes the output): a prompt token's missed experts at ranks %d-%d "
+                                             "give way to one in the GPU cache within %g logits (STRATA_ROUTE_RESIDENT)\n", lo, hi, (double) margin);
+        said = true;
+    }
+    /// The picks of T tokens of layer l, in place.  host_res: the live residency table.
+    bool apply(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t l, const int32_t* host_res, cudaStream_t cs, std::string& err) {
+        if (!(margin > 0.0f) || host_res == nullptr || T < 1) return true;
+        const int32_t* row = host_res + (size_t) (l * NE);
+        int64_t res = 0;
+        for (int64_t e = 0; e < NE; ++e) res += row[e] >= 0;
+        if (res == 0 || res == NE) return true;   // nothing to take, or nothing missed
+        std::memcpy(host + (size_t) (l * NE), row, (size_t) NE * sizeof(int32_t));
+        if (cudaMemcpyAsync(dev + (size_t) (l * NE), host + (size_t) (l * NE), (size_t) NE * sizeof(int32_t), cudaMemcpyHostToDevice, cs) != cudaSuccess) {
+            err = std::string("prefill stand-ins: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+        try {
+            strata::kernels::native_route_resident(logits, ids, weights, dev + (size_t) (l * NE), (int) T, margin, lo, hi, nullptr, cs);
+        } catch (const std::exception& e) { err = "prefill stand-ins: " + std::string(e.what()); return false; }
+        return true;
+    }
+};
+}  // namespace
+
 struct Prefill::Impl {
+    PrefillStandin standin;   // STRATA_PREFILL_STANDIN
     operations::SelectorOp selector_op{};
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER
     operations::PrefillSchedule schedule{};
@@ -3220,6 +3279,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
 #endif
     m.wt = &wt; m.g = &g; m.ss = &ss; m.src = src; m.cache = cache; m.host_res = host_res;
     m.T = chunk; m.cs = (cudaStream_t) stream; m.stats = &stats_;
+    m.standin.init(g.n_layers, host_res != nullptr && cache != nullptr, stream != nullptr);   // STRATA_PREFILL_STANDIN
     m.routed_upload=prefill_policy_.routed;
     m.selector_op=selector_op_;
     m.upload_depth=prefill_policy_.depth;
@@ -8404,6 +8464,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         if (loop_on) strata::kernels::loop_lora_add(m.mixed, (int) N, m.logits, (int) m.g->n_expert, pass, l, strata::kernels::LoopTarget::kMoeGate, (int) T, m.cs);
 #endif
                         route(m.logits, m.ids, m.w, T, m.g->n_expert, m.cs);
+                        if (!m.standin.apply(m.logits, m.ids, m.w, T, l, m.host_res, m.cs, err)) return false;   // STRATA_PREFILL_STANDIN
                     }
                     // RESEARCH HOOK (141-research, opt-in, never on by default): STRATA_DBG_FEAT=<file> dumps, per MoE layer and chunk,
                     // the routed ids + weights (and for the layers in STRATA_DBG_FEAT_LAYERS the router-input hidden state, bf16);
@@ -13163,6 +13224,7 @@ bool Prefill::run_suffix_batch(const std::vector<Seg>& segs, std::string& err) {
                 const uint16_t* mh_s = m.mixed_h + sl.off * N;
                 if (!bf16_proj(m.gemm, wr, mbf_s, m.logits, sl.n, v.name("ffn_gate_inp.weight"), err, 0, mbf_lo_s)) return false;
                 route(m.logits, m.ids + sl.off * K, m.w + sl.off * K, sl.n, NE, cs);
+                if (!m.standin.apply(m.logits, m.ids + sl.off * K, m.w + sl.off * K, sl.n, l, m.host_res, cs, err)) return false;   // STRATA_PREFILL_STANDIN
                 bool sg_done = false;
 #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
                 if (pf_sg_dot() && !mbf_lo_s && !m.f16_io && wgi->data && wgi->ne0 == N && wgi->ne1 <= 1)
@@ -14632,6 +14694,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                         pt.mark(kPfRouter, cs);
                         if (!bf16_proj(m.gemm, wr, m.mixed_bf, m.logits, T, v.name("ffn_gate_inp.weight"), err, 0, m.mixed_bf_lo)) return false;
                         route(m.logits, lb.ids + t0 * K, lb.w + t0 * K, T, m.g->n_expert, cs);
+                        if (!m.standin.apply(m.logits, lb.ids + t0 * K, lb.w + t0 * K, T, l, m.host_res, cs, err)) return false;   // STRATA_PREFILL_STANDIN
                         if (!native_proj(m.gemm, wsg, m.mixed_h, m.sgate, T, v.name("ffn_gate_shexp.weight"), err, 0, 0, m.mixed_bf)) return false;
                         if (!native_proj(m.gemm, wsu, m.mixed_h, m.sup, T, v.name("ffn_up_shexp.weight"), err, 0, 0, m.mixed_bf)) return false;
                         bool sh_bf16 = false;

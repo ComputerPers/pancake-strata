@@ -110,6 +110,9 @@
 #include "strata/core/kv_grow_rules.hpp"
 #include "strata/core/slot_gdn_vmm.hpp"
 #include "strata/program/telemetry_format.hpp"
+#include "strata/program/route_prior_guard.hpp"
+#include "strata/program/tier_miss_budget.hpp"
+#include "strata/program/expert_seed.hpp"
 
 namespace strata::core {
 bool conversation_kv_restore_prefix_inplace(const ConversationKv& image, const QsaState& st, const ModelGeometry& g,
@@ -2429,7 +2432,8 @@ void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, int
             std::fwrite(rec, sizeof rec, 1, t->routing);
             std::fwrite(ids + tok * k, sizeof(int32_t), (size_t) k, t->routing);
             static const float one[64] = {};   // k <= 64 in a verify window; zeros read as unit weights
-            std::fwrite(one, sizeof(float), (size_t) k, t->routing);
+            const float* pw = t->d.plan != nullptr ? t->d.plan->skip_w : nullptr;   // STRATA_MISS_BUDGET: the pool has the real weights
+            std::fwrite(pw != nullptr ? pw + tok * k : one, sizeof(float), (size_t) k, t->routing);
         }
     }
 }
@@ -20791,6 +20795,11 @@ int main(int argc, char** argv) {
 #endif
         vh.n_slots = xcache.slots();
         vh.leaves = kvg.slot_borrow;
+        // STRATA_ROUTE_PRIOR's guards (opt-in): before any window graph exists
+        if (!strata::program::RoutePriorGuard::get().init(g.n_expert == 512 && g.n_expert_used == 10,
+                                                          o.batch > 0 || o.pipeline_windows > 0
+                                                              ? " (the windows of --batch / --pipeline-windows are routed exactly)" : ""))
+            return 1;
         // Layer split: `ver` runs layers [0, K1) and hands its residual to the next stage's verifier, and so on; the
         // last runs the head.  The hand-offs are mapped pinned memory, portable: a stage on another GPU reads it.
         // (--split-device 0: the second stage on this GPU, sharing its weights, session and cache - the A/B.)
@@ -23705,6 +23714,7 @@ int main(int argc, char** argv) {
             }
         }
         drive.d.plan = ver.plan_sink();
+        ver.set_standin_source(srcp);   // STRATA_STANDIN_LEARN
         // Foresight swap space (STRATA_FS_SLOTS, or auto-sized compact async layer l+1 DMA ring under STRATA_KQP_SPILL=1)
         std::unique_ptr<strata::core::ForesightSwap> fs_swap;
         {
@@ -23740,6 +23750,8 @@ int main(int argc, char** argv) {
             } else
                 fs_swap.reset(strata::core::foresight_swap_from_env(
                     g.n_layers, g.n_expert, card, devs, auto_fs_slots, auto_fs_budget, auto_fs_depth, auto_fs_wait));
+            if (!fs_swap && strata::core::foresight_affinity() > 0)
+                std::fprintf(stderr, "strata serve: STRATA_FS_AFFINITY: off (it needs the slots of STRATA_FS_RING=<n> or STRATA_FS_SLOTS=<n>)\n");
             drive.d.fs = fs_swap.get();
             if (fs_swap && !fs_ring_asked && drive.d.lookahead != nullptr) lookahead.set_foresight(fs_swap.get());
             src.set_foresight_swap(fs_swap.get());   // #2134: the exchanges hold the experts whose bytes they move
@@ -24520,11 +24532,43 @@ int main(int argc, char** argv) {
         // --pipeline-windows: set while the tier adapts beside windows in flight (see its use in adapt)
         std::function<void()> adapt_fence;
         int64_t adapt_nswaps = 0;   // the blocking tier's swaps chosen, cumulative (the decode timing line's swaps/window)
+        // STRATA_DOMAIN_PROFILES=<dir> (opt-in, placement only; expert_seed.hpp): the tier is seeded at a conversation's start from the profile of its
+        // kind of text (<dir>/<name>.bin, the GEN key domain=<name>); STRATA_SEED_SCALE, STRATA_SEED_HOLD
+        strata::program::ExpertSeeder seeder;
+        if (const char* sdir = ::strata::program::RuntimeConfig::value("STRATA_DOMAIN_PROFILES"); sdir != nullptr && sdir[0] != '\0') {
+            const auto scfg = strata::program::ExpertSeeder::parse(::strata::program::RuntimeConfig::value("STRATA_SEED_SCALE"),
+                                                                   ::strata::program::RuntimeConfig::value("STRATA_SEED_HOLD"));
+            seeder = strata::program::ExpertSeeder(g.n_layers, g.n_expert, scfg);
+            // the seed covers as many pairs as the cache holds
+            const int64_t seed_top = std::count_if(host_res.begin(), host_res.end(), [](int32_t r) { return r >= 0; });
+            std::string list;
+            std::error_code ec;
+            if (!drive.d.usage.empty() && seed_top > 0)
+                for (std::filesystem::directory_iterator it(sdir, ec), end; !ec && it != end; it.increment(ec)) {
+                    if (it->path().extension() != ".bin") continue;
+                    std::vector<std::pair<int32_t, int32_t>> ranked;
+                    int64_t pslots = 0;
+                    std::string perr;
+                    if (!strata::core::read_expert_profile(it->path().string(), g.n_layers, g.n_expert, ranked, pslots, perr)) {
+                        std::fprintf(stderr, "strata serve: STRATA_DOMAIN_PROFILES: a profile is skipped: %s\n", perr.c_str());
+                        continue;
+                    }
+                    seeder.add_domain(it->path().stem().string(), ranked, seed_top);
+                    list += (list.empty() ? "" : ", ") + it->path().stem().string();
+                }
+            const char* off = drive.d.usage.empty() ? "the adaptive tier is off" : seed_top <= 0 ? "no expert is in the GPU cache"
+                              : ec ? "the folder cannot be read" : list.empty() ? "no profile (<name>.bin) in the folder" : nullptr;
+            if (off != nullptr) std::fprintf(stderr, "strata serve: STRATA_DOMAIN_PROFILES: off: %s\n", off);
+            else std::fprintf(stderr, "strata serve: STRATA_DOMAIN_PROFILES: %zu domain profile(s) (%s): a new conversation seeds the adaptive tier, scale %.3g, held %d "
+                                      "rounds, over the top %lld pairs (placement only)\n", seeder.domains(), list.c_str(), (double) scfg.domain_scale, scfg.domain_hold,
+                              (long long) seed_top);
+        }
         // #6560: request thread owns drive.d.usage exclusively (no race with expert_pool_dispatch_multi's += 1.0f
         // under --pipeline-windows 2); snapshot + heat + decay run on the request thread before spawning adapt().
         auto snapshot_usage = [&]() -> std::vector<float> {
             std::vector<float> snap = drive.d.usage;
             for (size_t i = 0; i < heat.size(); ++i) heat[i] += (double) snap[i];
+            if (seeder.on()) { seeder.round_begin(snap); drive.d.usage = snap; }   // STRATA_DOMAIN_PROFILES: a held seed under the counts
             for (float& v : drive.d.usage) v *= o.adapt_decay;
             return snap;
         };
@@ -24538,6 +24582,21 @@ int main(int argc, char** argv) {
         strata::program::KMissTier kmiss = strata::program::KMissTier::from_env();
         if (kmiss.on() && o.adapt_every > 0 && o.adapt_swaps > 0)
             std::fprintf(stderr, "strata serve: STRATA_ADAPT_KMISS=%d,%d\n", kmiss.k(), kmiss.w());
+        // STRATA_TIER_MISS_BUDGET=b + STRATA_TIER_MISS_FILE=<table> (opt-in, placement only; tier_miss_budget.hpp): the experts that carry the least gate
+        // weight, a share b of each layer's, stay out of the GPU cache: never admitted, a resident one the first victim
+        strata::program::TierMissBudget tmiss;
+        if (const double mb = strata::program::TierMissBudget::parse_budget(::strata::program::RuntimeConfig::value("STRATA_TIER_MISS_BUDGET")); mb > 0.0) {
+            const char* mf = ::strata::program::RuntimeConfig::value("STRATA_TIER_MISS_FILE");
+            const char* off = o.adapt_every <= 0 || o.adapt_swaps <= 0 ? "the adaptive tier is off"
+                              : mf == nullptr || mf[0] == '\0'         ? "it needs STRATA_TIER_MISS_FILE, a gate importance table"
+                              : !tmiss.load_file(mf)                    ? "STRATA_TIER_MISS_FILE cannot be read or is not a gate importance table"
+                              : !tmiss.shape_matches(g.n_layers, g.n_expert) ? "STRATA_TIER_MISS_FILE is of another model (layers x experts)" : nullptr;
+            if (off != nullptr) tmiss.clear();
+            else tmiss.build(mb);
+            if (off != nullptr) std::fprintf(stderr, "strata serve: STRATA_TIER_MISS_BUDGET=%g: off: %s\n", mb, off);
+            else std::fprintf(stderr, "strata serve: STRATA_TIER_MISS_BUDGET=%g: %lld of %lld experts stay out of the GPU cache (never admitted, evicted first; placement only)\n",
+                              mb, (long long) tmiss.n_stay_out(), (long long) (g.n_layers * g.n_expert));
+        }
         // STRATA_ADAPT_COST_GUARD=1|2 (off by default; adapt_cost_guard.hpp): the tier's swaps and round period held to their measured cost.  In the loop of one
         // conversation at a time; the batch loop keeps its own budget.
         strata::program::AdaptCostGuard cgd = strata::program::AdaptCostGuard::from_env();
@@ -24547,11 +24606,14 @@ int main(int argc, char** argv) {
                          cgd.cfg().mode == 2 ? "in every mode" : "with the experts resident in RAM only");
         const auto cg_live = [&] { return cgd.on() && adapt_active_slots <= 1 && cgd.active(src.complement_ready()); };
         // the VRAM tier follows the conversation (the same rule as the speculative loop below)
-        auto adapt = [&](const std::vector<float>& usage_snap) -> bool {
+        auto adapt = [&](const std::vector<float>& usage_all) -> bool {
             if (!pending.empty()) return true;   // the previous swaps are still in flight
+            std::vector<float> usage_masked;
+            if (tmiss.on()) { usage_masked = usage_all; tmiss.mask(usage_masked); }   // STRATA_TIER_MISS_BUDGET (the peers and helpers keep the real counts)
+            const std::vector<float>& usage_snap = tmiss.on() ? usage_masked : usage_all;
             sbud.round(o.adapt_every);
             if (kmiss.on()) kmiss.observe(usage_snap, host_res.data());   // the counts grown since the last round's end
-            if (remote_opt && !remote_opt->adapt(usage_snap, host_res, pending, o.adapt_swaps, *srcp)) return false;
+            if (remote_opt && !remote_opt->adapt(usage_all, host_res, pending, o.adapt_swaps, *srcp)) return false;
             const bool zs_on = adapt_zero_stall;
             if (zs_on) {
                 promo_cd.resize((size_t) std::max<int64_t>(0, xcache.full_slots()));
@@ -24919,7 +24981,7 @@ int main(int argc, char** argv) {
                 std::vector<int32_t> r0 = host_res;
                 for (const auto& [i, slot] : pending) r0[(size_t) i] = slot;   // swapped into the primary already
                 std::string perr;
-                if (!peer.adapt(usage_snap.data(), r0.data(),
+                if (!peer.adapt(usage_all.data(), r0.data(),
                                 o.peer_adapt_swaps >= 0 ? o.peer_adapt_swaps : o.adapt_swaps, perr)) {
                     std::fprintf(stderr, "strata serve: %s\n", perr.c_str());
                     return false;
@@ -25240,8 +25302,10 @@ int main(int argc, char** argv) {
                     ++a_rounds;
                     a_t0 = Clock::now();
                     sbud.round(o.adapt_every);
-                    if (kmiss.on()) kmiss.observe(drive.d.usage, host_res.data());   // before the decay
+                    if (seeder.on()) seeder.round_begin(drive.d.usage);   // STRATA_DOMAIN_PROFILES (as snapshot_usage)
                     a_usage = drive.d.usage;
+                    if (tmiss.on()) tmiss.mask(a_usage);   // STRATA_TIER_MISS_BUDGET
+                    if (kmiss.on()) kmiss.observe(a_usage, host_res.data());   // before the decay
                     a_res = host_res;
                     // #477: the routing counted, as adapt() counts it (--expert-profile-save; else `heat` is empty)
                     for (size_t i = 0; i < heat.size(); ++i) heat[i] += (double) drive.d.usage[i];
@@ -32131,6 +32195,7 @@ int main(int argc, char** argv) {
             // the missed experts and the draft-probability floor, for this request only
             double req_pcie_frac = o.pcie_frac, req_spec_min_p = o.spec_min_p;
             std::string req_draft;   // draft=mtp|dflash2 (--draft auto): which drafter this request uses
+            std::string req_domain;  // domain=<name>: the kind of text (STRATA_DOMAIN_PROFILES)
             bool req_min_p_set = false;
             double req_pipe = -1.0;   // --prefill-pipe for this request (setup's calibration of a layer split)
             int req_aux_cpus = -1;   // aux_cpus=0|1: --aux-cpus for this request (-1 = the start-up value)
@@ -32163,6 +32228,7 @@ int main(int argc, char** argv) {
                     else if (key == "loop_cd_thinking") req_loop_cd_thinking = std::atoi(tok.c_str() + eq + 1) != 0;
 #endif
                     else if (key == "ckpt") req_ckpt = std::atoi(tok.c_str() + eq + 1) != 0;
+                    else if (key == "domain") req_domain = tok.substr(eq + 1);
                     else if (key == "prefill") req_prefill_only = std::atoi(tok.c_str() + eq + 1) != 0;
                     else if (key == "pin") req_pin = std::max<long long>(0, std::atoll(tok.c_str() + eq + 1));
                     else if (key == "hold") {
@@ -32473,6 +32539,11 @@ int main(int argc, char** argv) {
                 wait_before[(size_t) r] = remote_experts[(size_t) r].ms_wait();
             }
             cur = ids;
+            if (seeder.on() && req_ckpt) {   // STRATA_DOMAIN_PROFILES: `live` is still the last request's conversation; a one-shot request (ckpt=0) seeds nothing
+                static const std::vector<int32_t> none;
+                if (seeder.begin_request(drive.d.usage, ids, live_ok ? live : none, req_domain))
+                    std::fprintf(stderr, "strata serve: the adaptive tier is seeded from the domain profile %s\n", req_domain.c_str());
+            }
             const Clock::time_point r0 = Clock::now();
             Clock::time_point read_t0 = r0;   // where the prompt pass itself starts (after a park and a restore): the SSD tier's cost rule
             tr("r0");
@@ -38191,6 +38262,7 @@ int main(int argc, char** argv) {
             // last token, which joins the window as the fed-back head `x`.
             size_t pen_gen0 = strata::kernels::penalty_window_from(consumed.size(), pen_prompt);
             if (req_pen_from >= 0 && !pen_prompt) pen_gen0 = std::min<size_t>(pen_gen0, (size_t) req_pen_from);   // a continued request: its reply began earlier
+            strata::program::RoutePriorGuard::Request prior_req(strata::program::RoutePriorGuard::get());   // STRATA_ROUTE_PRIOR_SCOPE / _AUTO
             const char* finish = "length";
             // GEN hold=N:ID: on until ID is emitted; meanwhile the request's cap is min(max_new, N)
             bool hold_on = req_hold_n > 0 && req_hold_id >= 0;
@@ -41057,6 +41129,7 @@ int main(int argc, char** argv) {
                     return gen_ticket.id!=0;
                 };
                 if(!reserve_gen()){std::printf("ERR serial draft reservation\n");return 1;}
+                prior_req.open(consumed, srv_round_tree ? srv_tree16.tok : window.data(), T, merged, from_sfx, chain_n);
                 bool run_ok = false;
                 const bool indexed = linear_on ? gen_plan.kernel == exec::Kernel::slot_rows : batch_direct_slot;
                 auto verify_direct = [&] {
@@ -41107,6 +41180,7 @@ int main(int argc, char** argv) {
                     run_ok = linear_on && indexed ? verify_direct()
                                                   : ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err);
                 }
+                prior_req.close();
                 if (!run_ok || drive.d.failed) {
                     if (!drive.d.failed && strata::core::shared_kv_is_pool_oom_error(err) &&
                         cudaPeekAtLastError() == cudaSuccess) {
@@ -42679,6 +42753,10 @@ int main(int argc, char** argv) {
             if (drive.d.ecap_experts > 0)   // pancake STRATA_VERIFY_ECAP, cumulative
                 std::fprintf(stderr, "strata serve: STRATA_VERIFY_ECAP: %lld draft-only CPU experts skipped (%lld entries) "
                                      "since the start\n", (long long) drive.d.ecap_experts, (long long) drive.d.ecap_entries);
+            if (drive.d.mbudget_experts > 0)   // STRATA_MISS_BUDGET, cumulative
+                std::fprintf(stderr, "strata serve: STRATA_MISS_BUDGET: %lld missed experts skipped (%lld entries) since the start\n",
+                             (long long) drive.d.mbudget_experts, (long long) drive.d.mbudget_entries);
+            if (const std::string sl = ver.standin_report(); !sl.empty()) std::fputs(sl.c_str(), stderr);   // STRATA_STANDIN_LEARN, cumulative
             if (drive.d.tail_experts > 0)   // STRATA_ROUTE_TAIL_SKIP, cumulative
                 std::fprintf(stderr, "strata serve: route tail skip: %lld missed experts skipped (%lld entries) since the "
                                      "start\n", (long long) drive.d.tail_experts, (long long) drive.d.tail_skipped);
@@ -43596,6 +43674,9 @@ int main(int argc, char** argv) {
         vh.slot_off = xcache.slot_offsets();   // E-6: the device plan's pointers
 #endif
         vh.n_slots = xcache.slots();
+        if (!strata::program::RoutePriorGuard::get().init(g.n_expert == 512 && g.n_expert_used == 10,
+                                                          " (`strata generate` writes no gate: every window is routed exactly)"))
+            return 1;
         if (pcie_balance()) ver.set_pcie_balance(&drive.d.pcie_model);
 #if defined(STRATA_HAVE_DFLASH2)
         if (use_df2) ver.set_taps(df2.tap_layers(), o.draft_tap_block);
@@ -43803,6 +43884,7 @@ int main(int argc, char** argv) {
         if (adapt_fetch_dma() && o.pcie_mode == "auto") o.pcie_mode = "dma";
         ver.set_pcie_mode(o.pcie_mode == "dma" ? 0 : o.pcie_mode == "direct" ? 1 : 2);
         drive.d.plan = ver.plan_sink();
+        ver.set_standin_source(srcp);   // STRATA_STANDIN_LEARN
         {
             const int64_t total_pairs_cli = g.n_layers * g.n_expert;
             int64_t live_slots_cli = xcache.slots();
