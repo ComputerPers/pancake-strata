@@ -1,0 +1,65 @@
+# What did not work: tests of 2026-12-29 to 2026-12-31
+
+Purpose: nobody should have to test these again without a new reason. Each row says what was tried, what was measured, why it is closed, and what would reopen it.
+
+Box: Ryzen 9 5950X, RX 7900 XT 20 GB (gfx1100), ROCm 10.2, 60 GB RAM. Engine base: 0.2.45. Qwen4 = Qwen4-35B IQ4_XS in the served configuration; Flash-Next = Qwen3.8-Flash-Next IQ2_XS.
+Qwen4 arms ran off / on / on / off, two starts each; repeats agree to about 1 %. Flash-Next is far noisier: two starts of the same arm can differ by 10 to 30 %. Decode is judged first on the `edit` prompt: where the text of an arm changes, the draft acceptance changes too, and decode speed on the other prompts moves in both directions for that reason alone.
+
+## 1. Measured, no gain or slower
+
+| idea | switch | model | result | why closed | reopen when |
+|---|---|---|---|---|---|
+| DFlash2 drafter instead of MTP | drafter `dflash2` | Qwen4 | decode 15-20 % lower, prompts about 9 % lower than MTP | MTP drafts are cheaper here and accepted often enough. The two were measured in neighbouring campaigns, not in one mirrored run | a better drafter pack for this model |
+| DFlash2 Q4_K kernels | kern `df2` | Qwen4 | chat -0.7 / -0.3 %, agent -1.7 / -1.1 %, 32K prompt 0 % | no effect | - |
+| Split speculative window | `--spec-split` | Qwen4 | decode -24 to -31 % | the extra round trip costs more than it saves | - |
+| In-place Q6_K head | `STRATA_Q6_INPLACE` | Qwen4 | edit -3.6 % | slower than the packed head | - |
+| All fusions at once | `STRATA_XTX_FUSE`, full mask | Qwen4 | edit -2.9 % | some fused kernels are slower; the subset 7782399 gives +4.3 % | per-bit measurement of the rest |
+| Fused router | `STRATA_ROUTER_FUSED` | Qwen4 | edit +1.3 %, others -4.4 to +2.3 %, text differs in 5 of 6 | the only comparable case gains too little for changed text | - |
+| Shared-expert Q8_0 reuse | `STRATA_SH_Q8_REUSE` | Qwen4 | -0.1 to +0.3 %, text identical | correct, no gain. The first screen (+6.2 % chat) was noise | - |
+| Row padding against bank conflicts | `STRATA_ROW_PAD` | Qwen4 | engine edit +1.2 %; microbenchmark: +128 B is 3 to 5 % slower at 1-5 tokens; +3.8 % at 8 tokens, but the 2048 B control gains the same | the stride is not the cause of any gain seen | a card with another channel layout |
+| Small prompt tiles | `STRATA_PF_BK64_SMALL_TILES` | Qwen4 | prompt +0.1 / +0.6 %, edit 0 % | no effect | - |
+| Direct Q path in prompts | `STRATA_PF_DIRECT_Q` | Qwen4 | -0.4 / +0.1 % | no effect | - |
+| Attention look-ahead | `STRATA_ATTN_V3_AHEAD=8` | Qwen4 | prompt -0.1 / +0.6 %, edit +0.2 % | no effect | - |
+| One-pass matrix-vector | `STRATA_MMVQ_ONE_PASS=1,2` | Qwen4 | edit -0.1 / +0.1 % | no effect | - |
+| CPU matrix kernels in AVX2 | E6 | CPU part | 1.13 to 1.15x in the kernel test, 1.5x was the bar | too small to show in a window | a CPU with AVX-512 or AMX |
+| 4-bit KV cache | `--kv k8v4`, `--kv q4_0` | Qwen4 | long prompts -27 to -32 %, edit decode -4.3 / -2.2 % (first of two starts) | slower; only saves VRAM. Already in the do-not-repeat list from an older base, now seen again on 0.2.45 | only when VRAM at very long context is the limit |
+| Larger PCIe staging | `STRATA_PCIE_STAGING=64` | Flash-Next | -13 to -26 % | slower | - |
+| Pool: small calls on half the CPU, grouping | small1, small2, depq2 | Flash-Next | -2.5 to +3.4 % on average | inside the noise | - |
+| Deferred CPU experts | `STRATA_VERIFY_DEFER_CPU` (also with TOP=2) | Flash-Next | +6 / +9 % on average against a base that includes one slow start; nothing on top of ECAP=1 (+22.1 against +22.0 %) | not separated from noise alone, useless beside ECAP | ECAP being rejected for quality |
+
+## 2. Works as designed, but the effect cannot be seen
+
+| idea | switch | finding |
+|---|---|---|
+| Bounce removal in the adaptive tier | `ADAPT_BOUNCE` | the cause was real (join 0.51 to 0.03 ms per window), but that is at most 2 % and drowns in Flash-Next noise |
+| Fused prefill routes | `PREFILL_FUSED_ROUTES` | no visible change on Flash-Next |
+| Higher threshold for huge pages | 0.2.45 rule | no speed gain; huge pages matter for load safety instead (section 5) |
+
+## 3. Void: the switch never ran
+
+These say nothing about the idea. They are closed because the served configuration never reaches the code.
+
+| switch | why it never ran |
+|---|---|
+| `STRATA_GDN_REC_XOR` | `STRATA_GDN_CHUNKED=2` takes the chunk first |
+| `STRATA_WMMA_SMALL_T` | no window in the test reached the kernel |
+| `STRATA_NH_Q4K`, deciding run of 12-31 | every arm logged "40 of 40 layers on the int8 kernels"; all five arms were identical |
+
+Rule taken from this: an arm counts only with a log line or a counter that proves its code ran.
+
+## 4. Looked good at first, not proven
+
+| idea | first number | what is wrong with it | what settles it |
+|---|---|---|---|
+| Expert prefetch, `STRATA_FS_RING=16`, Flash-Next | code +24 %, edit +21 % | the arithmetic explains 1.4-2.9 ms of the 8 ms seen; an arm that only counts also gained 6-10 %; the control used `--pcie-frac 0`, not the served default | four starts per arm against the served default (queued) |
+| ECAP=1, Flash-Next | edit +33 %, list +19 %, code +15 %, explain +11 % against four control starts; its slowest start beats the fastest control in every case | quality INCONCLUSIVE: +0.228 points, 90 % interval -0.014 to +0.512, one event against none | a second gate, with the milder ECAP=2 (queued) |
+| `STRATA_PCIE_SKIP_EMPTY`, `STRATA_MTP_LOOKUP_HOLD` | edit -2.7 % and +1.7 % | the measurement was disturbed, and SKIP_EMPTY changes the text for an unknown reason | a repeat, and the cause of the text change |
+| `STRATA_GDN_CHUNKED=1` | agent decode +6.9 % | the other cases are mixed | a precise repeat |
+
+## 5. Mistakes of method, and what we do now
+
+- **An unfair gate closed Q4_K.** The old test compared 52 positions by KL (0.22, 85 % same first token). Changing only the prompt chunk size, with no new kernel, already gives 0.089 and 88 %. Quality is now judged by token forcing over 9,410 positions with two stock arms. `STRATA_NH_Q4K` stays off because `STRATA_XTX_Q4_PF` covers the same tensors, is faster and passed.
+- **Two starts are too few on Flash-Next.** Claims there need at least three starts per arm against the served configuration.
+- **Controls must be what is served**, not a convenient setting.
+- **A gain larger than the arithmetic allows is a warning**, not a success.
+- **Model loads can take the machine down.** With huge pages on fragmented memory, loading Flash-Next kept memory pressure at 82-87 % for over six minutes and systemd-oomd ended the session. `STRATA_NO_ARENA_THP=1` keeps it under 1 % and loads in under a minute. No compile or test suite runs beside a model load.
