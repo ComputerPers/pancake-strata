@@ -267,6 +267,7 @@ __device__ __forceinline__ void gdn_ab_body(const int bx, const float* __restric
     }
 }
 
+// Same kernel as in AlligatorDan/Strata-7900XTX, commit b0c441354 (MIT); credit is his.
 // Opt-in STRATA_GDN_AB_HIP=1: 4 warps (128 threads) per row, 2*h_v blocks (64 blocks = 256 waves across 96 CUs),
 // exact T=1..8 specializations, zero register spill (vs 32 blocks x 64 threads with acc[16] spill at T=7..8).
 template <int T>

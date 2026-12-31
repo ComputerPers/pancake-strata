@@ -19,7 +19,7 @@ $ErrorActionPreference = 'Stop'
 
 $NodeVersion = if ($env:STRATA_NODE_VERSION) { $env:STRATA_NODE_VERSION } else { '26.15.1' }
 $Target = 'win-x64'
-# SHA-256 of node-v24.12.0-win-x64.zip from nodejs.org's SHASUMS256.txt; keep equal to fetch-node.sh.
+# SHA-256 of node-v26.15.1-win-x64.zip from nodejs.org's SHASUMS256.txt; keep equal to fetch-node.sh.
 $Expected = 'd2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e'
 if (-not $Dest) { $Dest = Join-Path $PSScriptRoot '..\src-tauri\resources\node' }
 $Installed = Join-Path $Dest 'node.exe'

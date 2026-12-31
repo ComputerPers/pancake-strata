@@ -5115,9 +5115,9 @@ void q6_packed_launch(const Q6Packed& w, const Q81Block* x, float* y, cudaStream
                                                                                     w.n_out, grid);
 }
 
-bool q6_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
+static bool q6_packed_run(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
     auto& registry = q6_packed_registry();
-    if (registry.empty() || g_q6_bypass || ncols < q6_packed_min_cols() || (ncols > 1 && !g_multi_exact)) return false;
+    if (registry.empty() || g_q6_bypass || ncols < 1 || (ncols > 1 && !g_multi_exact)) return false;
     const auto found = registry.find(weights);
     if (found == registry.end() || found->second.n_in != n_in || found->second.n_out != n_out) return false;
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
@@ -5145,7 +5145,7 @@ bool q6_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
                 native_q6_k_packed_r97_t32_kernel<<<unsigned(grid), dim3(WARP, WARPS), 0, s>>>(
                     w.ql, w.qh, w.sc, w.d, xc, yc, w.n_in, w.n_out, chunk, grid);
             } else {
-                q6_packed_mmvq(weights, xc, yc, n_in, n_out, chunk, stream);
+                q6_packed_run(weights, xc, yc, n_in, n_out, chunk, stream);
             }
         }
         launch_check();
@@ -5184,6 +5184,11 @@ bool q6_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in,
     }
     launch_check();
     return true;
+}
+
+// STRATA_Q6_PACKED_MIN_COLS is about the whole call: the last piece of a wide window may be narrower and still has to run.
+bool q6_packed_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
+    return ncols >= q6_packed_min_cols() && q6_packed_run(weights, x_q8_1, y, n_in, n_out, ncols, stream);
 }
 
 } // namespace
