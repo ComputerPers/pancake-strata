@@ -28,6 +28,7 @@
 #include "strata/kernels/native_router.hpp"
 #include "strata/kernels/q36_prompt_route.hpp"
 #include "strata/kernels/q36_requant.hpp"
+#include "strata/kernels/xattn.hpp"   // STRATA_XATTN
 #include "strata/prefill/gemm.hpp"
 #include "strata/prefill/moe_fused.hpp"
 #include "strata/prefill/fused_tile_rule.hpp"
@@ -2137,6 +2138,9 @@ struct Engine {
     // STRATA_Q36_ATT_GROUPED=1 (opt-in, default off): the prompt attention's G heads of a KV head as one product
     bool att_grouped = [] { const char* v = std::getenv("STRATA_Q36_ATT_GROUPED"); return v != nullptr && v[0] == '1'; }();
     float* att2 = nullptr;   // the grouped prompt attention's output [kvh][t][g][HD]
+    void* xattn_scratch = nullptr;   // STRATA_XATTN=1 (opt-in, lossy): the block selection's masks and rows (kernels/xattn.hpp)
+    size_t xattn_bytes = 0;
+    bool xattn_acted = false;
     // STRATA_Q36_FA=1 (opt-in, default off; with ATT_GROUPED): the grouped prompt attention fused on the matrix
     // cores (k_attn_fa_wmma) where the device code has it (RDNA3 / RDNA3.5)
     bool att_fa = false;
@@ -2506,6 +2510,18 @@ struct Engine {
         }
         if (att_fa_fast && !att_grouped)
             std::fprintf(stderr, "strata-q36: STRATA_Q36_FA_FAST ignored (it needs STRATA_Q36_ATT_GROUPED=1 and STRATA_Q36_FA=1 acting)\n");
+        if (const auto& xc = strata::kernels::xattn_config(); xc.on) {
+            const bool reach = (int64_t) ctx >= xc.min_len;   // a shorter context never gets there: no scratch
+            if (reach) {
+                xattn_bytes = strata::kernels::xattn_scratch_bytes(tmax, ctx, (int) g.n_head, xc.stride);
+                if (cudaMalloc(&xattn_scratch, xattn_bytes) != cudaSuccess) { (void) cudaGetLastError(); xattn_scratch = nullptr; }
+            }
+            if (xattn_scratch != nullptr)
+                std::fprintf(stderr, "strata-q36: STRATA_XATTN=1: block-sparse prompt attention from %lld positions (LOSSY: tau %.3g, stride %d, %.0f MiB)\n",
+                             (long long) xc.min_len, (double) xc.tau, xc.stride, (double) xattn_bytes / (1 << 20));
+            else
+                std::fprintf(stderr, "strata-q36: STRATA_XATTN=1 ignored (%s)\n", reach ? "its scratch does not fit in VRAM" : "the context is shorter than STRATA_XATTN_MIN");
+        }
         const bool mmq_avail = MMQ::built() && std::getenv("STRATA_Q36_NO_MMQ") == nullptr;
         auto mmq_ok = [&](const Layer& L) {
             return MMQ::supported(L.L.gu_type) && MMQ::supported(L.L.d_type) && MMQ::fits(L.L.gu_type, 2 * g.n_ff) &&
@@ -3354,7 +3370,20 @@ struct Engine {
                 // STRATA_Q36_ATT_GROUPED=1 the G query heads of a KV head as one product - columns
                 // (t, g) of q16 [kvh][t][g][HD], one GEMM per KV head (a batch of HKV) of N = nt * G columns instead of G
                 // narrow ones; each slice only over the cells its rows see.
-                const bool grouped = att_grouped && att2 != nullptr;
+                // STRATA_XATTN=1 (opt-in, lossy): from STRATA_XATTN_MIN positions on, attention over the key blocks that hold most of
+                // each query block's mass; false = the kernels do not take the shape, and the paths below run
+                bool sparse = false;
+                if (xattn_scratch != nullptr && !rows_mode && !verify && P >= strata::kernels::xattn_config().min_len) {
+                    k_to_f16<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(q, q16, (int64_t) T * H * HD);
+                    sparse = strata::kernels::xattn_prefill_attn(reinterpret_cast<const uint16_t*>(q16), reinterpret_cast<const uint16_t*>(k16),
+                                                                 reinterpret_cast<const uint16_t*>(v16), T, p0, H, HKV, HD, strata::kernels::xattn_config(),
+                                                                 xattn_scratch, xattn_bytes, att, st);
+                    if (!xattn_acted) {
+                        xattn_acted = true;
+                        std::fprintf(stderr, "strata-q36: STRATA_XATTN %s (positions %lld to %d)\n", sparse ? "acts" : "does not take this model's shape", (long long) p0, P - 1);
+                    }
+                }
+                const bool grouped = !sparse && att_grouped && att2 != nullptr;
                 if (grouped) {
                     k_q_f16_grouped<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(q, q16, T, H, HKV, HD);
                     if (att_fa && att_fa_fast)   // STRATA_Q36_FA_FAST: the same kernel with the cheaper per-tile work (bit-identical output)
@@ -3385,9 +3414,9 @@ struct Engine {
                     k_att_ungroup_gate<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(att2, gate, att, T, H, HKV, HD);
                 }
 
-                if (!grouped)   // (the grouped path writes q16 in its own layout)
+                if (!grouped && !sparse)   // (the grouped path writes q16 in its own layout)
                     k_to_f16<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(q, q16, (int64_t) T * H * HD);
-                for (int t0 = 0; t0 < T && !grouped; t0 += tq) {
+                for (int t0 = 0; t0 < T && !grouped && !sparse; t0 += tq) {
                     const int nt = std::min(tq, T - t0);
                     for (int kvh = 0; kvh < HKV; ++kvh) {
                         const __half* Kh = k16 + (size_t) kvh * P * HD;

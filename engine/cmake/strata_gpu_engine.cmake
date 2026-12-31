@@ -103,6 +103,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/verify_kernels.cu
                           src/kernels/cuda/tree_verify_kernels.cu
                           src/kernels/cuda/dflash2.cu
+                          src/kernels/cuda/xattn.cu
                           src/kernels/cuda/iq_kernels.cu
                           src/kernels/cuda/rdna_gr.cu
                           src/kernels/cuda/rdna_mmvq.cu
@@ -1309,6 +1310,12 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(sampler_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME sampler_parity COMMAND sampler_parity --selftest)
   set_tests_properties(sampler_parity PROPERTIES ENVIRONMENT "STRATA_OLD_SAMPLER=0;STRATA_SAMPLER_ONE_BLOCK=0")
+  # STRATA_XATTN: the block selection against the host rule, and the attention against FP64 (tau 1.5: dense); 77 = wave64, skipped
+  add_executable(xattn_parity src/kernels/xattn_parity.cpp)
+  target_include_directories(xattn_parity PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(xattn_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  add_test(NAME xattn_parity COMMAND xattn_parity)
+  set_tests_properties(xattn_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   # the GPU verifier of probabilistic draft acceptance against the host reference (STRATA_SPEC_PROB)
   add_executable(spec_verify_parity src/kernels/spec_verify_parity.cpp)
   target_include_directories(spec_verify_parity PRIVATE ${_strata_gpu_include_directories})
