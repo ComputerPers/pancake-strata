@@ -11475,9 +11475,14 @@ class _ChunkedWriter:
 
 
 def make_handler(svc: Service):
+    # STRATA_TCP_NODELAY=1: TCP_NODELAY on every connection, so a streamed answer's small writes are sent at once instead of
+    # waiting for the client's acknowledgement of the one before.  The bytes are the same.
+    tcp_nodelay = getattr(svc, "tcp_nodelay", False) is True
+
     class Handler(BaseHTTPRequestHandler):
         timeout = PEER_STALL_S
         protocol_version = "HTTP/1.0"                       # non-SSE stays HTTP/1.0; _sse() upgrades per-response to HTTP/1.1 chunked (#8121)
+        disable_nagle_algorithm = tcp_nodelay               # STRATA_TCP_NODELAY (off by default: socketserver's own default)
 
         record = None                                       # #332: this request's monitor record, if kept
         watch_done = None                                   # #430 #431: stops this request's disconnect watcher
@@ -15300,6 +15305,9 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     tune_api.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TUNE (off by default)
     conv_router.configure(switches, tune_api.TUNE_ON, say=lambda m: print(m, flush=True))   # STRATA_CONV_ROUTE (off by default)
     gen_line.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_GEN_LINE_CACHE (off by default)
+    svc.tcp_nodelay = (switches.get("STRATA_TCP_NODELAY") or "").strip() == "1"   # off by default
+    if svc.tcp_nodelay:
+        print("[strata] STRATA_TCP_NODELAY=1: on: TCP_NODELAY is set on every HTTP connection", flush=True)
     aux_placement.apply(env=switches)                   # STRATA_SERVER_CPUS (off by default): the server's threads move, its children do not
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned
