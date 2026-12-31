@@ -1,3 +1,3 @@
-# README-PANCAKE.md
+# pancake
 
-Moved: this document is now README.md.
+See [PANCAKE-MAIN.md](PANCAKE-MAIN.md).
