@@ -1630,6 +1630,25 @@
    "gain": null,
    "gain_note": "Not measured.",
    "unprotected": "no case sends merged tool turns"
+  },
+  {
+   "id": "server-trailing-reminder",
+   "what": "a last user message of system-reminder blocks only goes into the system turn before the reply, so the conversation in front of it is reused",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "where": {
+    "terminal/serve/trailing_reminder.py": "STRATA_TRAILING_REMINDER",
+    "terminal/serve/server.py": "trailing_reminder.find(messages)"
+   },
+   "log_proof": "STRATA_TRAILING_REMINDER=1: on: a last user",
+   "gain": null,
+   "gain_note": "Not measured.",
+   "unprotected": "no case sends a transient reminder message"
   }
  ]
 }

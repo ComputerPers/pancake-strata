@@ -425,6 +425,7 @@ from serve import grammar as grammar_api  # noqa: E402  (pancake --grammar on)
 from serve import lifeline  # noqa: E402
 from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
 from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
+from serve import trailing_reminder  # noqa: E402  (STRATA_TRAILING_REMINDER)
 from serve import startup_warm  # noqa: E402
 from serve.structured import StructuredOutputError, prepare_format, format_schema, validated_json, extract_json  # noqa: E402
 from serve import constrain  # noqa: E402   (constrained decoding: token masks, optional llguidance)
@@ -8859,6 +8860,11 @@ class Service:
             return inkling_dialect.finish_prompt(rendered + tail, has_tools=bool(tools), thinking=on)
         effort = kwargs.get("reasoning_effort")
         off = not thinking_enabled(kwargs)
+        reminder = trailing_reminder.find(messages) if self.effort_end else None   # STRATA_TRAILING_REMINDER
+        if reminder is not None:
+            moved = self._render_reminder_in_tail(messages, tools, kwargs, reminder)
+            if moved is not None:
+                return moved
         if not self.effort_end or (not off and effort in (None, "", "xhigh", "high")):
             return self.template.render(messages, tools=tools, **kwargs)
         base = {k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
@@ -8869,6 +8875,27 @@ class Service:
             return full
         tail = "" if off else EFFORT_TURN.format(EFFORT_TEXT.get(effort, EFFORT_TEXT["medium"]))
         return history + tail + full[len(mine):]
+
+    def _render_reminder_in_tail(self, messages, tools, kwargs, reminder: str) -> str | None:
+        """STRATA_TRAILING_REMINDER (serve/trailing_reminder.py): the prompt with the last message's `reminder` in the system turn
+        before the reply, after which the effort sentence goes when there is one.  None: render the request as sent."""
+        effort = kwargs.get("reasoning_effort")
+        off = not thinking_enabled(kwargs)
+        usual = not off and effort in (None, "", "xhigh", "high")
+        shown = messages[:-1]
+        base = {k: v for k, v in kwargs.items() if k not in ("reasoning_effort", "enable_thinking")}
+        try:
+            as_sent = self.template.render(messages, tools=tools, **kwargs)
+            full = self.template.render(shown, tools=tools, add_generation_prompt=True, **kwargs)
+            mine = self.template.render(shown, tools=tools, add_generation_prompt=False, **kwargs)
+            history = mine if usual else self.template.render(shown, tools=tools, add_generation_prompt=False, **base)
+        except ValueError:                             # a template that does not render the conversation without it
+            return None
+        if not full.startswith(mine):
+            return None
+        texts = [reminder] if usual or off else [reminder, EFFORT_TEXT.get(effort, EFFORT_TEXT["medium"])]
+        prompt = history + EFFORT_TURN.format("\n\n".join(texts)) + full[len(mine):]
+        return prompt if trailing_reminder.nothing_lost(messages, as_sent, prompt) else None
 
     CONTINUE_MARK = "\u2060strata-continue-here\u2060"     # never in a request (checked): where the open reply stops
 
@@ -15168,6 +15195,10 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         startup_warm.maybe_warm(engine, tok, lazy=lazy, environ=switches, say=lambda m: print(m, flush=True),
                                 skip="replicas" if groups else "split serving" if split else "")
     tool_steps.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TOOL_STEP_SPLIT (off by default)
+    trailing_reminder.configure(                        # STRATA_TRAILING_REMINDER (off by default)
+        switches, say=lambda m: print(m, flush=True),
+        applies=bool(svc.effort_end and not (svc.hy4 or svc.inkling or getattr(svc, "ling32", False) or getattr(svc, "nemochonk", False)
+                                             or getattr(svc, "family", None) in ("qwen4", "hy4-flash"))))
     aux_placement.apply(env=switches)                   # STRATA_SERVER_CPUS (off by default): the server's threads move, its children do not
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned

@@ -55,3 +55,4 @@ verify-device-hits-7900xt
 server-startup-warm
 server-cpus
 server-tool-step-split
+server-trailing-reminder
