@@ -65,3 +65,9 @@ Rule taken from this: an arm counts only with a log line or a counter that prove
 - **Controls must be what is served**, not a convenient setting.
 - **A gain larger than the arithmetic allows is a warning**, not a success.
 - **Model loads can take the machine down.** With huge pages on fragmented memory, loading Flash-Next kept memory pressure at 82-87 % for over six minutes and systemd-oomd ended the session. `STRATA_NO_ARENA_THP=1` keeps it under 1 % and loads in under a minute. No compile or test suite runs beside a model load.
+
+## Quality checks that misled (T-2480 to T-2482)
+
+- **Text written by one of the arms.** On text from Qwen4 with the switches off, `STRATA_XTX_Q4_PF=fp16` lost 0.5 to 0.7 points and was rejected once. On text from Qwen4 with fp16 on, the stock engine lost 0.62 to 0.65 points. The set measured who wrote it. Rule: only a neutral writer decides; a set written by an arm needs its reversed twin.
+- **A control that changed nothing.** `STRATA_PF_FUSED=0 STRATA_PF_F16=0` was taken as another arithmetic for the experts. For the IQ4_XS / Q4_K pair both settings leave the path as it is. Rule: before a control counts, check in the code or the log that the path changed.
+- **A length rule from a split made after the fact.** The loss seemed to sit in prompts below 2K tokens; the neutral set did not show it. No threshold was built.
