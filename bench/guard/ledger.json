@@ -1638,6 +1638,87 @@
     "code decode_tps",
     "edit decode_tps"
    ]
+  },
+  {
+   "id": "server-startup-warm",
+   "what": "the server sends throw-away prompts through the engine before it takes requests, so the first request after a start does not pay the first-touch costs",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "where": {
+    "terminal/serve/startup_warm.py": "STRATA_STARTUP_WARM",
+    "terminal/serve/server.py": "startup_warm.maybe_warm("
+   },
+   "log_proof": "STRATA_STARTUP_WARM=\\d+: on",
+   "gain": null,
+   "gain_note": "Not measured.",
+   "unprotected": "every start of a guard run begins with a pass that is not counted, so no case sees the first request"
+  },
+  {
+   "id": "server-cpus",
+   "what": "the server process runs on given CPUs, away from the engine's decode threads; the engine and other children keep the CPUs the server had",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "where": {
+    "terminal/serve/aux_placement.py": "STRATA_SERVER_CPUS",
+    "terminal/serve/server.py": "aux_placement.apply(",
+    "terminal/serve/lifeline.py": "aux_placement.give_back("
+   },
+   "log_proof": "STRATA_SERVER_CPUS=[^:]+: on",
+   "gain": null,
+   "gain_note": "Not measured.",
+   "protected_by": [
+    "short decode_tps",
+    "code decode_tps"
+   ]
+  },
+  {
+   "id": "server-tool-step-split",
+   "what": "a tool turn that a client merged into one assistant message is split back into its steps, so the cached start of the conversation is kept",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "where": {
+    "terminal/serve/tool_steps.py": "STRATA_TOOL_STEP_SPLIT",
+    "terminal/serve/frontend.py": "tool_steps.split(",
+    "terminal/serve/server.py": "tool_steps.configure("
+   },
+   "log_proof": "STRATA_TOOL_STEP_SPLIT=1: on",
+   "gain": null,
+   "gain_note": "Not measured.",
+   "unprotected": "no case sends merged tool turns"
+  },
+  {
+   "id": "server-trailing-reminder",
+   "what": "a last user message of system-reminder blocks only goes into the system turn before the reply, so the conversation in front of it is reused",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "where": {
+    "terminal/serve/trailing_reminder.py": "STRATA_TRAILING_REMINDER",
+    "terminal/serve/server.py": "trailing_reminder.find(messages)"
+   },
+   "log_proof": "STRATA_TRAILING_REMINDER=1: on: a last user",
+   "gain": null,
+   "gain_note": "Not measured.",
+   "unprotected": "no case sends a transient reminder message"
   }
  ]
 }
