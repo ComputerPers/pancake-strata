@@ -26,6 +26,7 @@ Qwen4 arms ran off / on / on / off, two starts each; repeats agree to about 1 %.
 | Larger PCIe staging | `STRATA_PCIE_STAGING=64` | Flash-Next | -13 to -26 % | slower | - |
 | Pool: small calls on half the CPU, grouping | small1, small2, depq2 | Flash-Next | -2.5 to +3.4 % on average | inside the noise | - |
 | Deferred CPU experts | `STRATA_VERIFY_DEFER_CPU` (also with TOP=2) | Flash-Next | +6 / +9 % on average against a base that includes one slow start; nothing on top of ECAP=1 (+22.1 against +22.0 %) | not separated from noise alone, useless beside ECAP | ECAP being rejected for quality |
+| Expert prefetch into the VRAM ring | `STRATA_FS_RING=16` | Flash-Next | against the served default, four starts per arm: median edit -0.4 %, code -0.4 %, explain +1.1 %, list -0.3 % | the +21 .. +24 % of the first screen came from its control, which forced `--pcie-frac 0`. 38.9 % of the predicted experts were right and 61.5 % of the ring was used, but only 13.2 % of the misses were served, and the expert cache already hits 94 % | a machine with a slower PCIe link or a much lower hit rate; a predictor that serves far more of the misses |
 
 ## 2. Works as designed, but the effect cannot be seen
 
@@ -51,8 +52,7 @@ Rule taken from this: an arm counts only with a log line or a counter that prove
 
 | idea | first number | what is wrong with it | what settles it |
 |---|---|---|---|
-| Expert prefetch, `STRATA_FS_RING=16`, Flash-Next | code +24 %, edit +21 % | the arithmetic explains 1.4-2.9 ms of the 8 ms seen; an arm that only counts also gained 6-10 %; the control used `--pcie-frac 0`, not the served default | four starts per arm against the served default (queued) |
-| ECAP=1, Flash-Next | edit +33 %, list +19 %, code +15 %, explain +11 % against four control starts; its slowest start beats the fastest control in every case | quality INCONCLUSIVE: +0.228 points, 90 % interval -0.014 to +0.512, one event against none | a second gate, with the milder ECAP=2 (queued) |
+| ECAP on Flash-Next (`STRATA_VERIFY_ECAP`) | ECAP=1, MTP drafter: edit +33 %, list +19 %, code +15 %, explain +11 % against four control starts | quality is settled for ECAP=2 (PASS twice: +0.154 and +0.090 points, no events); ECAP=1 was INCONCLUSIVE once and PASS once (+0.228, +0.154, one event each). The speed was measured with the MTP drafter only; the default drafter here is DFlash2, whose plain runs are already as fast on the edit case (about 98 tokens/s) | speed of ECAP=2 with both drafters (queued) |
 | `STRATA_PCIE_SKIP_EMPTY`, `STRATA_MTP_LOOKUP_HOLD` | edit -2.7 % and +1.7 % | the measurement was disturbed, and SKIP_EMPTY changes the text for an unknown reason | a repeat, and the cause of the text change |
 | `STRATA_GDN_CHUNKED=1` | agent decode +6.9 % | the other cases are mixed | a precise repeat |
 
