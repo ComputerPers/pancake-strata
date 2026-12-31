@@ -27,6 +27,7 @@
 #include "strata/core/peer_experts.hpp"
 #include "strata/kernels/native_router.hpp"
 #include "strata/kernels/q36_prompt_route.hpp"
+#include "strata/kernels/q36_requant.hpp"
 #include "strata/prefill/gemm.hpp"
 #include "strata/prefill/moe_fused.hpp"
 #include "strata/prefill/fused_tile_rule.hpp"
@@ -1575,6 +1576,7 @@ struct Layer {
     // the GGUF's expert tensors (the mapped file stays open): place_experts builds the blobs from them
     const uint8_t *src_g = nullptr, *src_u = nullptr, *src_d = nullptr;
     size_t src_gsz = 0, src_dsz = 0;
+    std::vector<uint8_t> d_conv;   // STRATA_Q36_REQUANT_DOWN=1: the down tensor rewritten at load (src_d points here); empty = the file's own bytes
     uint8_t* hblobs = nullptr;  // hybrid mode: every expert's blob in host memory, `stride` apart
     int n_slots = 0;            // hybrid mode: the experts resident in VRAM
 };
@@ -1814,14 +1816,35 @@ bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
                   "do not take (build with -DSTRATA_Q6K_EXPERTS=ON for Q6_K)";
             return false;
         }
-        y.L = K::native_expert_layout((int) tg->type, (int) td->type, g.n_embd, g.n_ff);
+        // STRATA_Q36_REQUANT_DOWN=1 (off by default, nothing below runs without it): a down tensor of a type with no fast
+        // prompt route (IQ4_XS, Q4_K) is rewritten once to IQ4_NL / Q5_K (q36_requant.hpp) when the native kernels take the new pair
+        static const bool requant_on = K::q36_requant_parse(std::getenv("STRATA_Q36_REQUANT_DOWN"));
+        int d_type = (int) td->type;
+        if (requant_on) {
+            const int nt = K::q36_requant_target(d_type);
+            const int64_t kk = td->shape.empty() ? 0 : (int64_t) td->shape[0];
+            int64_t rows = td->shape.size() > 1 ? 1 : 0;
+            for (size_t di = 1; di < td->shape.size(); ++di) rows *= (int64_t) td->shape[di];
+            if (nt != 0 && kk == g.n_ff && K::native_expert_supported((int) tg->type, nt, g.n_embd, g.n_ff)) {
+                y.d_conv.resize((size_t) rows * K::q36_requant_row_bytes(nt, kk));
+                if (K::q36_requant_rows(d_type, gm.shard(sd).tensor_data(*td), y.d_conv.data(), rows, kk)) {
+                    d_type = nt;
+                    if (l == 0)
+                        std::fprintf(stderr, "strata-q36: STRATA_Q36_REQUANT_DOWN=1: the routed down experts are rewritten at load, type %d -> %d (%s)\n",
+                                     (int) td->type, nt, nt == K::kReqIq4Nl ? "IQ4_XS -> IQ4_NL: the scale is rounded to fp16 (lossy, tiny)" : "Q4_K -> Q5_K: exact");
+                } else {
+                    y.d_conv.clear();
+                }
+            }
+        }
+        y.L = K::native_expert_layout((int) tg->type, d_type, g.n_embd, g.n_ff);
         const size_t gsz = (size_t) g.n_ff * y.L.gu_row, dsz = (size_t) g.n_embd * y.L.d_row;
         // a stride in whole blocks of both parts' types (MMQ steps over the experts by blocks), 16-byte aligned
         const size_t al = lcm_sz(lcm_sz(block_bytes(y.L.gu_type), block_bytes(y.L.d_type)), 16);
         y.stride = (y.L.bytes + al - 1) / al * al;
         y.src_g = gm.shard(sg).tensor_data(*tg);
         y.src_u = gm.shard(su).tensor_data(*tu);
-        y.src_d = gm.shard(sd).tensor_data(*td);
+        y.src_d = y.d_conv.empty() ? gm.shard(sd).tensor_data(*td) : y.d_conv.data();
         y.src_gsz = gsz;
         y.src_dsz = dsz;
     }
@@ -1984,6 +2007,7 @@ struct Engine {
     // our int8 expert kernels (native_expert_i8) for the layers neither the fused kernels nor MMQ take (q36_layer_route, include/strata/kernels/q36_prompt_route.hpp): the layer's
     // rows are quantized once, the groups come from group_entries, the output is the grouped kernels' (eparts by entry); a chunk with few rows per expert takes the grouped kernels
     std::vector<char> i8_on;      // by state index
+    std::vector<char> grp_on;     // STRATA_Q36_PF_GROUPED=1: a layer with no faster prompt route, run on the grouped kernels inside the prompt path (by state index)
     size_t n_i8 = 0;
     int i8_few = 0;               // native_expert_i8_few_rows_limit()
     void* i8x = nullptr;          // the activation image native_expert_i8 reads (native_expert_i8_quantize)
@@ -2359,6 +2383,8 @@ struct Engine {
         if (mmq_free) K::native_expert_i8_set_mmq_free();
         const int i8_raw = K::i8_switch_parse(std::getenv("STRATA_EXPERT_I8"));
         i8_on.assign(n_state, 0);
+        grp_on.assign(n_state, 0);
+        const bool pf_grouped = K::q36_pf_grouped_parse(std::getenv("STRATA_Q36_PF_GROUPED"));
         i8_few = K::native_expert_i8_few_rows_limit();
         use_pf = true;
         bool any_mmq = false;
@@ -2369,13 +2395,16 @@ struct Engine {
             const K::Q36Route r = K::q36_layer_route(fused_on[i] != 0, i8_raw, mmq_free, mmq_takes, !fused_on[i] && K::native_expert_i8_supported(Li.L));
             const bool mq = r == K::Q36Route::Mmq;
             i8_on[i] = r == K::Q36Route::Int8 ? 1 : 0;
-            if (r == K::Q36Route::Grouped) ++n_grouped;
+            if (r == K::Q36Route::Grouped) { ++n_grouped; grp_on[i] = 1; }
             any_mmq = any_mmq || mq;
             n_fused += fused_on[i] ? 1 : 0;
             n_i8 += i8_on[i];
         }
-        use_pf = K::q36_prompt_path_ok((int) n_state, (int) n_grouped);
-        if (!use_pf) {   // a layer has no route faster than the grouped kernels: every prompt chunk on the native grouped kernels, as before
+        use_pf = K::q36_prompt_path_ok((int) n_state, (int) n_grouped, pf_grouped);
+        if (pf_grouped && use_pf && n_grouped > 0)
+            std::fprintf(stderr, "strata-q36: STRATA_Q36_PF_GROUPED=1: %zu of %zu layers have no faster prompt route; their prompt chunks run on the grouped kernels inside the prompt path (the streamed hybrid path stays on)\n", n_grouped, n_state);
+        if (!use_pf) {
+            std::fill(grp_on.begin(), grp_on.end(), 0);   // a layer has no route faster than the grouped kernels: every prompt chunk on the native grouped kernels, as before
             std::fill(fused_on.begin(), fused_on.end(), 0);
             std::fill(i8_on.begin(), i8_on.end(), 0);
             n_fused = 0;
@@ -2428,6 +2457,9 @@ struct Engine {
                          n_fused, n_state);
         else
             std::fprintf(stderr, "strata-q36: prompt experts on %s\n", use_mmq ? "MMQ (int8)" : "the native grouped kernels");
+        if (K::q36_requant_parse(std::getenv("STRATA_Q36_REQUANT_DOWN")))   // a layer on the grouped kernels sends every chunk there
+            std::fprintf(stderr, "strata-q36: prompt route census: %zu of %zu layers have no route faster than the grouped kernels (n_grouped); the prompt path is %s\n",
+                         n_grouped, n_state, K::q36_prompt_path_ok((int) n_state, (int) n_grouped, pf_grouped) ? "on" : "OFF");
         {
             std::string gerr;
             int64_t big = 0;
@@ -3311,7 +3343,8 @@ struct Engine {
                              T, li, peer.device, on_peer, ne, peer.device);
             }
             const bool fz = fused_on[li] != 0;
-            const bool i8l = i8_on[li] != 0;   // our int8 kernels (no sorted-row tables: they collect their own groups)
+            const bool gl = grp_on[li] != 0;   // STRATA_Q36_PF_GROUPED=1: no faster route for this layer: the grouped kernels, inside the prompt path
+            const bool i8l = i8_on[li] != 0 || gl;   // our int8 kernels (no sorted-row tables: they collect their own groups)
             const bool mql = !fz && !i8l;       // MMQ
             int64_t maxr = 0;
             if (mql || lhy(li)) {
@@ -3351,7 +3384,7 @@ struct Engine {
                 // our int8 expert kernels: the layer's rows quantized once, the groups per expert (blobs from wbase: the streamed ring in the hybrid mode), gate/up + SwiGLU + H to int8 and
                 // the down rows into eparts by entry (prow stays null, as the grouped kernels).  A chunk whose experts average few rows takes the grouped kernels (the few-rows route).
                 group_entries(L, nullptr, T, wbase);
-                if (K::q36_i8_chunk_takes(n_ent, ne, i8_few)) {
+                if (!gl && K::q36_i8_chunk_takes(n_ent, ne, i8_few)) {
                     K::native_expert_i8_quantize(h, T, N, i8x, st);
                     K::native_expert_i8(L.L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, std::min<int64_t>(n_ent, g.n_expert), n_ent, i8x, escr, eparts, st);
                 } else {
