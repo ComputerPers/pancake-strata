@@ -33,6 +33,7 @@ import jinja2
 import jinja2.ext
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
+from serve import context_dedup
 from serve import tool_snip
 from serve import tool_steps
 
@@ -1081,6 +1082,7 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
         messages.append(out)
     tool_snip.snip_tool_results(messages)             # STRATA_TOOL_SNIP (off by default)
     _order_chat_tool_results(messages)
+    messages = context_dedup.apply(messages)          # STRATA_CONTEXT_DEDUP (off: the same list), after the results are in order
     tools = [t.get("function", t) if t.get("type") == "function" else t
              for t in _tool_list(req.get("tools"), "function")] or None
     kwargs = {}
@@ -1354,6 +1356,7 @@ def anthropic_to_messages(req: dict, think_unasked: bool = True) -> tuple[list[d
     tool_snip.snip_tool_results(messages)             # STRATA_TOOL_SNIP (off by default)
     # A client may send results in the order its tools finished (Claude Code does for parallel calls)
     _order_chat_tool_results(messages)
+    messages = context_dedup.apply(messages)          # STRATA_CONTEXT_DEDUP (off: the same list), after the results are in order
     tools = [_anthropic_tool(t) for t in declared if t["name"] not in deferred] or None
     kwargs = {}
     # Anthropic: "thinking": {"type": "disabled"} or {"type": "enabled", "budget_tokens": N};
