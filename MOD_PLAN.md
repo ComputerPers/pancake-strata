@@ -59,6 +59,8 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
 **Work plan (updated 12-31 19:00)**
 
+Owner, 12-31 23:1x, over the list below: what was tested on 0.2.47 is ported directly and NOT measured again on 0.2.48 (builds and unit tests stay). So the hipBLASLt runs (T-2517), the INK_DEC_FUSE speed run, the perf_guard baseline run and the speed runs of the branches for other authors are dropped. Queue now: rebuild, cost guard build, never-measured switches, parity for other authors, SUFFIX_V3 text check. Mistral 5 Nano comes last.
+
 1. Machine queue, one engine at a time, in this order:
    1. STRATA_SUFFIX_V3: speed done, long edits +8 to +16.5 % and nothing else slower (T-2502, T-2503); a text check with --deterministic runs after step 9
    2. tests of the small fixes; build and quality run of the 0.2.48 fork
