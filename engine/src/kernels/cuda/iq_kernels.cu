@@ -1106,15 +1106,21 @@ template<> struct Fmt<40> { static constexpr int qk = 64, ipb = 2, step = 4;    
     __device__ static float dot(const void* v, const block_q8_1* y, int kbx, int iqs) { return vec_dot_nvfp4_q8_1(v, y, kbx, iqs); } };
 
 // The lane sums below through DPP (iq_dpp_sums.cuh) instead of ds_bpermute, the same pairs in the same order: gfx11 device code
-// with -DSTRATA_HIP_GFX11_DPP=ON (nothing else changes), gfx11 / gfx12 with STRATA_HIP_WAVE32_KERNELS.  OFF: upstream's shuffles.
+// with -DSTRATA_HIP_GFX11_DPP=ON, gfx11 / gfx12 with STRATA_HIP_WAVE32_KERNELS.  OFF: upstream's shuffles.
+// STRATA_IQ_ROWS_DPP: also the decode-once row sums (ed_*_rows) and s26_swiglu_q8_1_kernel, with STRATA_HIP_GFX11_DPP only.
+// STRATA_HIP_WAVE32_KERNELS alone keeps the shuffles there, as before that option existed.
 #if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || \
     defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__)
 #define STRATA_IQ_GFX11 1
 #else
 #define STRATA_IQ_GFX11 0
 #endif
-#if (STRATA_IQ_W32 && (STRATA_IQ_GFX11 || defined(__gfx1200__) || defined(__gfx1201__))) || \
-    (defined(STRATA_HIP_GFX11_DPP) && STRATA_HIP_GFX11_DPP && STRATA_IQ_GFX11)
+#if defined(STRATA_HIP_GFX11_DPP) && STRATA_HIP_GFX11_DPP && STRATA_IQ_GFX11
+#define STRATA_IQ_ROWS_DPP 1
+#else
+#define STRATA_IQ_ROWS_DPP 0
+#endif
+#if STRATA_IQ_ROWS_DPP || (STRATA_IQ_W32 && (STRATA_IQ_GFX11 || defined(__gfx1200__) || defined(__gfx1201__)))
 #define STRATA_IQ_W32_DPP 1
 #else
 #define STRATA_IQ_W32_DPP 0
@@ -3581,7 +3587,7 @@ __device__ __forceinline__ void ed_gu_rows(const uint8_t* const* wr, const int4*
 #pragma unroll
         for (int c = 0; c < NC; ++c) {
             s[r][c] = __fadd_rn(s[r][c], s16[r][c]);
-#if STRATA_IQ_W32_DPP
+#if STRATA_IQ_ROWS_DPP
             s[r][c] = subwarp_sum<16>(s[r][c]);
 #else
 #pragma unroll
@@ -3735,7 +3741,7 @@ __device__ __forceinline__ void ed_d20_rows(const uint8_t* const* wr, const int2
     for (int r = 0; r < R; ++r)
 #pragma unroll
         for (int c = 0; c < NC; ++c)
-#if STRATA_IQ_W32_DPP
+#if STRATA_IQ_ROWS_DPP
             s[r][c] = subwarp_sum<8>(s[r][c]);
 #else
 #pragma unroll
@@ -3789,7 +3795,7 @@ __device__ __forceinline__ void ed_d42_rows(const uint8_t* const* wr, const int4
 #pragma unroll
         for (int c = 0; c < NC; ++c) {
             s[r][c] = __fadd_rn(s[r][c], s16[r][c]);
-#if STRATA_IQ_W32_DPP
+#if STRATA_IQ_ROWS_DPP
             s[r][c] = subwarp_sum<16>(s[r][c]);
 #else
 #pragma unroll
@@ -3822,7 +3828,7 @@ __device__ __forceinline__ void ed_diq_rows(const uint8_t* const* wr, const int4
     for (int r = 0; r < R; ++r)
 #pragma unroll
         for (int c = 0; c < NC; ++c)
-#if STRATA_IQ_W32_DPP
+#if STRATA_IQ_ROWS_DPP
             s[r][c] = subwarp_sum<16>(s[r][c]);
 #else
 #pragma unroll
@@ -5108,7 +5114,7 @@ __global__ void s26_swiglu_q8_1_kernel(const float* __restrict__ gate, const flo
     const float xi = __fmul_rn(g / (1.0f + __expf(-g)), up[i]);   // nvcc ignores the clang pragma: the product is rounded by hand, as swiglu_q8_1_entries_kernel does (#5100)
 #endif
     h[i] = xi;
-#if STRATA_IQ_W32_DPP
+#if STRATA_IQ_ROWS_DPP
     const float amax = iq_dpp::warp_max(fabsf(xi)), sum = iq_dpp::warp_sum(xi);
 #else
     float amax = fabsf(xi), sum = xi;
