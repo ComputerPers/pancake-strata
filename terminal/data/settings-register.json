@@ -84687,6 +84687,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_Q36_ATTN_WINDOW",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/qwen35/q36_engine.cu",
+     "line": 3009,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/QWEN36.md:131"
+   ],
+   "status": "opt-in",
+   "owner": "qwen35",
+   "note": "Qwen3.6 engine, --kv fp32 or fp16, one conversation: 1 = a decode step or verify window reads each K / V chunk once per KV head and pair of rows (k_attn_window) instead of once per query head and row. Written to be bitwise the same; check with --dump-full-logits on and off. Off by default; not measured yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_Q36_BLAS_F32",
    "backends": [
     "cuda-hip"

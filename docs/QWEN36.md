@@ -128,6 +128,12 @@ the new kernels off. Gate/up for Q4_K experts uses the V2K kernels (`STRATA_EXPE
 
 More numbers are in [History](#history--older-measurements).
 
+`STRATA_Q36_ATTN_WINDOW=1` (off by default) reads the attention cache once per KV head and pair of rows during decoding, instead of once per
+query head and row. Qwen3.6 has 8 query heads per KV head, so a decode step reads an eighth of the cache bytes; the longer the conversation,
+the more it matters. It works with `--kv fp32` and `--kv fp16` for one conversation at a time; slots that decode together keep the old
+reader. The arithmetic keeps its order and the output bits are meant to be the same: compare two `--dump-full-logits` files, switch on and off.
+Not measured yet.
+
 ## Limits
 
 - Eight slots at most (the window holds 8 rows). `--batch-mtp` shares those rows between slots and proposals.
