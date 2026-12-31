@@ -136,3 +136,12 @@ below without exception:
 - **Enforce 100% cleanroom and clean git hygiene.** Zero `ggml`, `llama.cpp`, `MMQ`, copied codebooks, or `MITNC-1.0`
   code (verify with `python tools/check_no_ggml.py --sources` and `python tools/check_no_mmq.py <binary>`). Never edit
   unrelated engines, and never force-push or rewrite PR history after review begins.
+
+## Shared GPU machine
+
+Several agents may work on one machine with one GPU. Follow these rules so measurements stay valid and builds do not wait on each other:
+
+- **Two locks.** Compiles, links and CPU tests take the build lock. GPU runs, benchmarks and anything that starts a model server take the GPU lock. Use `flock "$BUILD_LOCK" <command>` for builds and `flock "$GPU_LOCK" <command>` for GPU work. Never compile while a measurement holds the GPU lock.
+- **Stop only what you started.** A test that stops or starts a model server stops only the process or unit it started, by PID or unit name, and restarts it when it is done. Do not stop other agents' processes.
+- **Quiet machine for numbers.** Record what else was running during a benchmark (other builds, tests, load average). A run on a busy machine is not a result. Discard the first run after each server start and use two runs per setup.
+- **Say what was not run.** A report states which backends and GPUs were built and which were run; a compile is not a test.
