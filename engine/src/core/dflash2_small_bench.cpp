@@ -1,6 +1,8 @@
 // src/core/dflash2_small_bench.cpp - time of each of the drafter's small kernels, back to back (graph-free), on dummy data.
 //
 //     dflash2_small_bench [iters]
+//
+// It also compares, byte for byte, the inputs and outputs that the opt-in variants share with the default path (exit code 1 on a difference).
 #include "strata/kernels/dflash2.hpp"
 
 #include <cuda_runtime.h>
@@ -8,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <vector>
 
@@ -72,11 +75,33 @@ int main(int argc, char** argv) {
     time("norm_rope_qk", [&] { df2_norm_rope_qk(q, k, gamma, gamma, tab, qn, kb, B, 32, 8, 1e-6f, nullptr); });
     time("kv_ring (3 rows)", [&] { df2_kv_ring(k, k, gamma, pos, tab, kr, vr, 2064, 3, 8, 1e-6f, nullptr); });
     time("rope_table (8)", [&] { df2_rope_table(pos, 8, 10000.0f, tab, nullptr); });
+    int bad = 0;
+    auto host = [](const void* p, size_t bytes) {
+        std::vector<uint8_t> h(bytes);
+        cudaDeviceSynchronize();
+        cudaMemcpy(h.data(), p, bytes, cudaMemcpyDeviceToHost);
+        return h;
+    };
+    auto same = [&](const char* what, bool ok) {
+        std::printf("%-28s %s\n", what, ok ? "the same bytes" : "DIFFERENT");
+        bad += ok ? 0 : 1;
+    };
+    {   // STRATA_DF2_SELQ_REUSE: rows 1..7 as the fused kernel quantizes them (all 8 rows of the block) against df2_quant_rows on the rows it stored
+        float* fn = dev(B * N);
+        uint8_t* xq2;
+        cudaMalloc((void**) &xq2, 5 * N * 8 + 4096);
+        float* xd2 = dev(5 * N / 32 * 8);
+        df2_conv_rms_quant(o, dyn, 640, base, h, gamma, fn, B, N, 16, 1e-6f, xq, xd, nullptr);
+        df2_quant_rows(fn + N, N, B - 1, xq2, xd2, nullptr);
+        same("selector rows reused: values", host(xq + N, (size_t) (B - 1) * N) == host(xq2, (size_t) (B - 1) * N));
+        same("selector rows reused: scales", host(xd + N / 32, (size_t) (B - 1) * (N / 32) * 4) == host(xd2, (size_t) (B - 1) * (N / 32) * 4));
+    }
     time("topk (7 x 106299)", [&] { df2_topk(lg, 106299, nullptr, 7, reinterpret_cast<uint32_t*>(scr), tv, tok, nullptr); });
     time("select (7 rows)", [&] { df2_select(hp, tv, tok, cb, cb, 256, 7, tok, outt, outp, nullptr); });
     time("conv (resid)", [&] { df2_conv(o, dyn, 640, base, h, h, B, N, 16, nullptr); });
     time("attention merge+quant only", [&] { df2_attention(q, kr, vr, kr, vr, pos, 2064, 2048, part, xq, xd, nullptr); });
     Df2Mat m{w, y, 640};
     time("gemm 640 x 2560 (tiny)", [&] { df2_gemm(&m, 1, xq, xd, N, 8, nullptr); });
-    return 0;
+    std::printf("dflash2_small_bench: %s\n", bad ? "FAILED, a variant differs" : "ok");
+    return bad ? 1 : 0;
 }
