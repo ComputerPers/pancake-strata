@@ -425,6 +425,7 @@ from serve import grammar as grammar_api  # noqa: E402  (pancake --grammar on)
 from serve import lifeline  # noqa: E402
 from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
 from serve import tune as tune_api  # noqa: E402  (STRATA_TUNE)
+from serve import conv_router  # noqa: E402  (STRATA_CONV_ROUTE)
 from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
 from serve import trailing_reminder  # noqa: E402  (STRATA_TRAILING_REMINDER)
 from serve import startup_warm  # noqa: E402
@@ -8265,6 +8266,32 @@ class Service:
                 ctl.release()
             self.fifo.release()
 
+    def conv_route(self, req: dict) -> None:
+        """STRATA_CONV_ROUTE (off by default): classify this request by its shape and, when "on", change the engine's
+        prompt_cache before it runs.  A change that cannot get its turn within 1 s is skipped: it never fails a request."""
+        router = conv_router.ROUTE
+        if router is None or not isinstance(req, dict):
+            return
+        with router.lock:
+            run = getattr(self.engine, "proc", None)
+            if run is not router.engine_run:             # a new engine process has its start value again
+                router.engine_run = run
+                router.reset()
+            mode, why = router.decide(req.get("messages"), req.get("tools"))
+            if mode is None:
+                return
+            value = router.value(mode)
+            if conv_router.ROUTE_MODE == "shadow":
+                print(f"[strata] STRATA_CONV_ROUTE: would set prompt_cache={value} ({why})", flush=True)
+                return
+            try:
+                applied = self.tune({"prompt_cache": value}, wait_s=1.0)
+            except (ModelBusy, ValueError, EngineDied) as e:
+                router.revert()
+                print(f"[strata] STRATA_CONV_ROUTE: not changed ({type(e).__name__}: {e})", flush=True)
+                return
+            print(f"[strata] STRATA_CONV_ROUTE: prompt_cache={applied.get('prompt_cache', value)} ({why})", flush=True)
+
     def vram(self, reserve_mib: int | None, device: int | None = None) -> dict:
         """#533, POST /v1/vram: keep `reserve_mib` of VRAM free for other programs (None: the reserve the engine
         started with), applied between requests - a request that is running finishes first (up to wait_s).  Only an
@@ -12319,6 +12346,7 @@ def make_handler(svc: Service):
                 if path in ("/completion", "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses"):
                     self.record = svc.begin_request(path, req)
                     rt = getattr(svc, "request_trace", None)
+                    svc.conv_route(req)                      # STRATA_CONV_ROUTE (off by default)
                     try:
                         from serve.caller import identify_caller
                         srv_port = getattr(getattr(self, "server", None), "server_port", 0) or 0
@@ -15264,6 +15292,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         applies=bool(svc.effort_end and not (svc.hy4 or svc.inkling or getattr(svc, "ling32", False) or getattr(svc, "nemochonk", False)
                                              or getattr(svc, "family", None) in ("qwen4", "hy4-flash"))))
     tune_api.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TUNE (off by default)
+    conv_router.configure(switches, tune_api.TUNE_ON, say=lambda m: print(m, flush=True))   # STRATA_CONV_ROUTE (off by default)
     aux_placement.apply(env=switches)                   # STRATA_SERVER_CPUS (off by default): the server's threads move, its children do not
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned
