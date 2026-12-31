@@ -753,20 +753,23 @@ void put_kv_header(Out& o, int format, int64_t cells, int64_t heads, int64_t hea
     for (int64_t v : {int64_t(format), cells, heads, head_dim, page_size, pooled_rows, idx_dim}) o.i64(v);
 }
 
-void put_checkpoint(Out& o, const ConversationCheckpoint& c) {
+// `gdn` (STRATA_SESSION_TWO_PASS): the first state array comes from there
+void put_checkpoint(Out& o, const ConversationCheckpoint& c, const SessionKvSource* gdn = nullptr) {
     o.vec(c.ids);
     o.u64(c.imgs.size());
     for (const auto& k : c.imgs) { o.i64(k.start); o.u64(k.hash); }
-    o.gdn(ckpt_gdn(c)); o.vec(ckpt_ple(c)); o.vec(ckpt_tails(c)); o.vec(ckpt_dead(c)); o.vec(ckpt_block_pos(c));
+    if (gdn) o.source(*gdn, 0); else o.gdn(ckpt_gdn(c));
+    o.vec(ckpt_ple(c)); o.vec(ckpt_tails(c)); o.vec(ckpt_dead(c)); o.vec(ckpt_block_pos(c));
     o.u64(c.used);
 }
 
 // One stage block: geometry, layer range, cvec, the live state, the checkpoint chain, and the K/V.  `sources`
 // supplies this stage's K/V as streamed sources; when null the K/V is taken from s.kv (the captured image).
-void put_stage(Out& o, const SavedConversation& s, const std::vector<SessionKvSource>* sources = nullptr) {
+void put_stage(Out& o, const SavedConversation& s, const std::vector<SessionKvSource>* sources = nullptr,
+               const SessionKvSource* live_gdn = nullptr) {
     for (int64_t g : s.geometry) o.i64(g);
     o.i64(s.layer_lo); o.i64(s.layer_hi); o.u64(s.cvec ? 1 : 0);
-    put_checkpoint(o, s.live);
+    put_checkpoint(o, s.live, live_gdn);
     o.u64(s.checkpoints.size());
     for (const auto& c : s.checkpoints) put_checkpoint(o, c);
 #ifdef STRATA_WITH_LOOP
@@ -797,8 +800,8 @@ void put_stage(Out& o, const SavedConversation& s, const std::vector<SessionKvSo
 // `kv_stages` (optional) supplies the K/V per stage: kv_stages[0] for stage 0, kv_stages[k+1] for stage_images[k].
 // With no stage_images this is byte-for-byte the format-v1 payload.
 void put_payload(Out& o, const SavedConversation& s,
-                 const std::vector<std::vector<SessionKvSource>>* kv_stages = nullptr) {
-    put_stage(o, s, kv_stages ? &(*kv_stages)[0] : nullptr);
+                 const std::vector<std::vector<SessionKvSource>>* kv_stages = nullptr, const SessionKvSource* live_gdn = nullptr) {
+    put_stage(o, s, kv_stages ? &(*kv_stages)[0] : nullptr, live_gdn);
     if (s.stage_images.empty()) return;
     o.u64(s.stage_images.size());
     for (size_t k = 0; k < s.stage_images.size(); ++k)
@@ -809,10 +812,10 @@ uint64_t sat_add(uint64_t a, uint64_t b) { return a > UINT64_MAX - b ? UINT64_MA
 uint64_t sat_mul(uint64_t a, uint64_t b) { return a && b > UINT64_MAX / a ? UINT64_MAX : a * b; }
 
 // STRATA_SESSION_STREAMED: the most RAM that `n` parsed states with their token and image lists take: what the limits let each
-// be, never more than the `bytes` they are read from; and 1 MiB for the small vectors
-uint64_t states_bytes(uint64_t bytes, const SessionReadLimits& l, uint64_t n) {
+// be, never more than the `bytes` they are read from; and 1 MiB for the small vectors.  `gdn`: false when that array is not kept
+uint64_t states_bytes(uint64_t bytes, const SessionReadLimits& l, uint64_t n, bool gdn = true) {
     uint64_t each = sat_add(64, sat_mul(l.max_tokens, sizeof(int32_t) + sizeof(ConversationImageKey)));
-    for (uint64_t b : l.max_state_bytes) each = sat_add(each, b);
+    for (size_t i = gdn ? 0 : 1; i < l.max_state_bytes.size(); ++i) each = sat_add(each, l.max_state_bytes[i]);
     return sat_add(std::min(bytes, sat_mul(n, each)), uint64_t(1) << 20);
 }
 
@@ -866,7 +869,7 @@ struct In {
             if (!p) { kind = f->kind(); return fail("read error: " + f->error()); }
             hash.update(p, c);
             left -= c;
-            if (!to(at, p, c)) { kind = SessionError::io; return fail("its K/V could not be placed"); }
+            if (!to(at, p, c)) { kind = SessionError::io; return fail("its state or K/V could not be placed"); }
             at += c;
         }
         return true;
@@ -878,18 +881,49 @@ struct In {
     }
     bool state_f16 = false;     // the header says that states may be FP16
     uint64_t gained = 0;
-    bool gdn(std::vector<uint8_t>& v, uint64_t limit) {
-        if (!state_f16) return state(v, limit);
-        uint64_t n = 0;
+    // a state's bytes as FP32 and as they are stored
+    bool gdn_size(uint64_t& n, uint64_t& stored, uint64_t limit) {
         if (!u64(n)) return false;
-        const bool halved = (n & kHalved) != 0;
-        n &= ~kHalved;
-        const uint64_t stored = halved ? n / 2 : n;
+        const bool halved = state_f16 && (n & kHalved) != 0;
+        if (halved) n &= ~kHalved;
+        stored = halved ? n / 2 : n;
         if (halved && n % 4) return fail("invalid FP16 state size");
         if (stored > left) return fail("element count exceeds the payload");
         if (n > limit) return fail("element count " + std::to_string(n) + " exceeds this engine's limit " + std::to_string(limit));
+        return true;
+    }
+    // STRATA_SESSION_TWO_PASS: the live state's gdn, which the first pass leaves in the file and the second one hands over as FP32
+    bool live_gdn(uint64_t limit) {
+        uint64_t n = 0, stored = 0;
+        if (!gdn_size(n, stored, limit)) return false;
+        gained += n - stored;
+        if (!sink) {
+            stream->live_gdn = n;
+            return pass(stored, [](uint64_t, const uint8_t*, size_t) { return true; });
+        }
+        if (n != stream->live_gdn) return fail("the file changed between its two passes");
+        if (stored == n) return pass(n, [&](uint64_t at, const uint8_t* p, size_t c) { return (*sink)(SessionStream::kLiveGdn, 0, at, p, c); });
+        std::vector<uint16_t> half((size_t) std::min<uint64_t>(n / 4, uint64_t(1) << 19));
+        std::vector<float> wide(half.size());
+        for (uint64_t at = 0; at < n;) {
+            const size_t c = (size_t) std::min<uint64_t>(half.size(), (n - at) / 4);
+            if (!raw(half.data(), 2 * c)) return false;
+            for (size_t i = 0; i < c; ++i) wide[i] = kernels::f32_from_f16(half[i]);
+            if (!(*sink)(SessionStream::kLiveGdn, 0, at, reinterpret_cast<const uint8_t*>(wide.data()), 4 * c)) {
+                kind = SessionError::io;
+                return fail("its state or K/V could not be placed");
+            }
+            at += 4 * c;
+        }
+        return true;
+    }
+    bool gdn(std::vector<uint8_t>& v, uint64_t limit) {
+        if (!state_f16) return state(v, limit);
+        uint64_t n = 0, stored = 0;
+        if (!gdn_size(n, stored, limit)) return false;
+        const bool halved = stored != n;
         if (sink) {
-            if (halved) gained += n / 2;
+            gained += n - stored;
             return pass(stored, [](uint64_t, const uint8_t*, size_t) { return true; });
         }
         v.resize((size_t) n);
@@ -931,7 +965,7 @@ struct In {
     }
 };
 
-bool get_checkpoint(In& in, ConversationCheckpoint& c) {
+bool get_checkpoint(In& in, ConversationCheckpoint& c, bool live = false) {
     if (!in.vec(c.ids, in.limits.max_tokens)) return false;
     uint64_t n = 0;
     if (!in.count(n, 16, in.limits.max_tokens)) return false;
@@ -939,7 +973,7 @@ bool get_checkpoint(In& in, ConversationCheckpoint& c) {
     for (auto& k : c.imgs) if (!in.i64(k.start) || !in.u64(k.hash)) return false;
     const auto& m = in.state_bytes ? *in.state_bytes : in.limits.max_state_bytes;   // byte arrays: element and byte counts are the same
     c.shared_payload.reset();
-    return in.gdn(c.gdn, m[0]) && in.state(c.ple, m[1]) && in.state(c.tails, m[2]) && in.state(c.dead, m[3]) &&
+    return (live && in.stream && in.stream->live ? in.live_gdn(m[0]) : in.gdn(c.gdn, m[0])) && in.state(c.ple, m[1]) && in.state(c.tails, m[2]) && in.state(c.dead, m[3]) &&
            in.state(c.block_pos, m[4]) && in.u64(c.used);
 }
 
@@ -956,7 +990,7 @@ bool get_stage(In& in, SavedConversation& s, const std::pair<int64_t, int64_t>* 
         return in.fail("saved with another layer range than this runtime's");
     if (cvec > 1) return in.fail("invalid cvec flag");
     s.cvec = cvec == 1;
-    if (!get_checkpoint(in, s.live)) return false;
+    if (!get_checkpoint(in, s.live, true)) return false;
     uint64_t n = 0;
     // a checkpoint carrying the conversation's ids and at least one image is at least 72 bytes (the same bound the
     // checkpoint count guard below uses); a K/V layer at least 7 + 5 = 96.  An empty checkpoint is 64, but a saved
@@ -1350,10 +1384,14 @@ bool write_impl(const std::string& path, const SavedConversation& image,
         for (const auto& si : image.stage_images)
             if (!si.kv.empty()) { error = "session file: K/V given both in the image and as sources"; return false; }
     }
+    if (opt.live_gdn && (!image.live.gdn.empty() || !image.stage_images.empty())) {
+        error = "session file: the live state given both in the image and as a source, or for a layer split";
+        return false;
+    }
     const uint32_t version = image.stage_images.empty() ? kVersion : kVersionStages;
     Out sizing;
     sizing.state_f16 = opt.state_f16;
-    put_payload(sizing, image, kv_stages);
+    put_payload(sizing, image, kv_stages, opt.live_gdn);
     if (sizing.overflow || sizing.n > UINT64_MAX - kHeader - kTrailer ||
         sizing.n + kHeader + kTrailer > (uint64_t) std::numeric_limits<size_t>::max()) {
         error = "session file: the state is too large for this build";
@@ -1403,7 +1441,7 @@ bool write_impl(const std::string& path, const SavedConversation& image,
     out.f = &f;
     out.hash = &hash;
     out.state_f16 = state_f16;
-    if (ok) put_payload(out, image, kv_stages);
+    if (ok) put_payload(out, image, kv_stages, opt.live_gdn);
     ok = ok && out.ok && out.n == payload;
     if (ok) {
         const uint64_t ph = hash.digest();
@@ -1412,7 +1450,7 @@ bool write_impl(const std::string& path, const SavedConversation& image,
     ok = f.finish(opt.durable) && ok;
     std::string why;
     if (!ok) {
-        why = out.read_failed ? "K/V source read" + (out.read_error.empty() ? std::string() : ": " + out.read_error)
+        why = out.read_failed ? std::string(opt.live_gdn ? "state or K/V source read" : "K/V source read") + (out.read_error.empty() ? std::string() : ": " + out.read_error)
                               : f.error();
         st.error = out.read_failed ? SessionError::io : f.kind();
     } else {
@@ -1509,6 +1547,23 @@ bool session_streamed_env() {
     return on;
 }
 
+bool session_two_pass_env() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_SESSION_TWO_PASS");
+        const bool b = v != nullptr && std::strcmp(v, "1") == 0;
+        if (b)
+#if defined(STRATA_GPU_METAL)
+            std::fprintf(stderr, "strata serve: STRATA_SESSION_TWO_PASS=1: a session file is read twice, once to check it and once to place "
+                                 "its K/V block by block (on this engine as STRATA_SESSION_STREAMED=1; a save is unchanged)\n");
+#else
+            std::fprintf(stderr, "strata serve: STRATA_SESSION_TWO_PASS=1: session files are written straight from the running state and the "
+                                 "checkpoints, and read twice, once to check and once to place state and K/V block by block; no copy in RAM\n");
+#endif
+        return b;
+    }();
+    return on;
+}
+
 bool session_keep_root_env() {
     static const bool on = [] {
         const char* v = std::getenv("STRATA_SESSION_KEEP_ROOT");
@@ -1539,13 +1594,13 @@ std::vector<const ConversationCheckpoint*> session_checkpoints_kept(const std::v
 
 uint64_t session_save_peak_bytes(const std::vector<const ConversationCheckpoint*>& kept, const SessionSaveLive& live) {
     uint64_t n = session_save_peak_bytes(static_cast<const ConversationCheckpoint*>(nullptr), live);
-    for (const ConversationCheckpoint* c : kept) n = sat_add(n, sat_mul(2, c->bytes()));
+    for (const ConversationCheckpoint* c : kept) n = sat_add(n, live.lent ? 0 : sat_mul(2, c->bytes()));
     return n;
 }
 
 uint64_t session_save_peak_bytes(const ConversationCheckpoint* deepest, const SessionSaveLive& live) {
     uint64_t n = sat_add(kBlock, uint64_t(1) << 20);                          // write buffer, small vectors
-    if (deepest) n = sat_add(n, sat_mul(2, deepest->bytes()));                // the list and the image's copy
+    if (deepest && !live.lent) n = sat_add(n, sat_mul(2, deepest->bytes()));  // the list and the image's copy
     n = sat_add(n, live.state_bytes);                                         // the live running state
     n = sat_add(n, sat_mul(live.tokens, sizeof(int32_t)));                    // its token list
     n = sat_add(n, sat_mul(live.images, sizeof(ConversationImageKey)));       // its images
@@ -1553,19 +1608,59 @@ uint64_t session_save_peak_bytes(const ConversationCheckpoint* deepest, const Se
     return n;
 }
 
-bool session_save_checkpoints(const std::vector<ConversationCheckpoint>& chain, const SessionSaveLive& live,
-                              const std::function<bool(uint64_t need_bytes, std::string& why)>& admit,
-                              std::vector<ConversationCheckpoint>& out, std::string& why) {
-    out.clear();
-    std::vector<const ConversationCheckpoint*> kept = session_checkpoints_kept(chain, session_keep_root_env());
+namespace {
+bool admit_kept(std::vector<const ConversationCheckpoint*>& kept, const SessionSaveLive& live,
+                const std::function<bool(uint64_t need_bytes, std::string& why)>& admit, std::string& why) {
     if (admit && !admit(session_save_peak_bytes(kept, live), why)) {
         if (kept.size() < 2) return false;
         kept.erase(kept.begin());   // no room for the root too: the save without it, as with the switch off
         why.clear();
         if (!admit(session_save_peak_bytes(kept, live), why)) return false;
     }
+    return true;
+}
+} // namespace
+
+bool session_save_checkpoints(const std::vector<ConversationCheckpoint>& chain, const SessionSaveLive& live,
+                              const std::function<bool(uint64_t need_bytes, std::string& why)>& admit,
+                              std::vector<ConversationCheckpoint>& out, std::string& why) {
+    out.clear();
+    std::vector<const ConversationCheckpoint*> kept = session_checkpoints_kept(chain, session_keep_root_env());
+    if (!admit_kept(kept, live, admit, why)) return false;
     for (const ConversationCheckpoint* c : kept) out.push_back(*c);
     return true;
+}
+
+bool session_lend_checkpoints(std::vector<ConversationCheckpoint>& chain, const SessionSaveLive& live,
+                              const std::function<bool(uint64_t need_bytes, std::string& why)>& admit,
+                              SessionCheckpointLoan& loan, std::vector<ConversationCheckpoint>& out, std::string& why) {
+    out.clear();
+    std::vector<const ConversationCheckpoint*> kept = session_checkpoints_kept(chain, session_keep_root_env());
+    if (!admit_kept(kept, live, admit, why)) return false;
+    for (const ConversationCheckpoint* c : kept) out.push_back(loan.lend(chain[(size_t) (c - chain.data())]));
+    return true;
+}
+
+ConversationCheckpoint SessionCheckpointLoan::lend(ConversationCheckpoint& c) {
+    ConversationCheckpoint o;
+    o.ids = c.ids;
+    o.imgs = c.imgs;
+    o.used = c.used;
+    o.pinned = c.pinned;
+    o.plan = c.plan;
+    o.dev_tag = c.dev_tag;
+    if (c.shared_payload) { o.shared_payload = c.shared_payload; return o; }
+    auto p = std::make_shared<CheckpointSharedPayload>();
+    out_.emplace_back(&c, p);   // (what can throw is over: from here on the arrays only move)
+    p->gdn.swap(c.gdn); p->ple.swap(c.ple); p->tails.swap(c.tails); p->dead.swap(c.dead); p->block_pos.swap(c.block_pos);
+    o.shared_payload = std::move(p);
+    return o;
+}
+
+SessionCheckpointLoan::~SessionCheckpointLoan() {
+    for (auto& [c, p] : out_) {
+        p->gdn.swap(c->gdn); p->ple.swap(c->ple); p->tails.swap(c->tails); p->dead.swap(c->dead); p->block_pos.swap(c->block_pos);
+    }
 }
 
 int64_t session_phase_limit_s(uint64_t bytes) {
@@ -1645,7 +1740,7 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
     if (limits.admit && !sink) {
         std::string why;
         // (streamed: the read block and the live state; the checkpoints are asked for when their number is known)
-        const uint64_t need = stream ? sat_add(kBlock, states_bytes(sat_add(size, r1), limits, 1)) : sat_add(session_read_peak_bytes(size), r1);
+        const uint64_t need = stream ? sat_add(kBlock, states_bytes(sat_add(size, r1), limits, 1, !stream->live)) : sat_add(session_read_peak_bytes(size), r1);
         if (!limits.admit(need, why)) {
             st.error = SessionError::memory;
             error = "session file: " + why;

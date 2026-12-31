@@ -1074,6 +1074,9 @@ curl -X POST "http://127.0.0.1:8080/slots/0?action=restore" -H "Content-Type: ap
   a second time to place the K/V block by block, so a file larger than the free RAM can be restored at the price of a second read.
   Not with `--layer-split` nor with paged K/V, which are read as before. A file found changed in the second read ends the engine, as a
   failed transfer does.
+- `STRATA_SESSION_TWO_PASS=1` (off by default) also leaves the largest part of the running state in the file until it is placed, and saves
+  without copying it or the checkpoints into RAM first: the save asks for little more RAM than its 16 MiB write block. The file is the same.
+  Not with `--layer-split`; on a Mac it does what `STRATA_SESSION_STREAMED=1` does.
 - With `--layer-split` a session file holds one image per stage: stage 0's own state, then the count of later stages and
   each later stage's state, checkpoints and K/V (format v3).  The draft layer's K/V is written once, with the stage that
   owns the draft head (the last stage when the drafter is loaded there, stage 0 otherwise).  Restore needs the identical

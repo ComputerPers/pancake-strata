@@ -21875,6 +21875,7 @@ int main(int argc, char** argv) {
         ckpt_pool.configure(ckpt_pool_env() || slot_ckpt_move_env() || ckpt_default_on, ckpt_pool_cap_env());
         (void) strata::core::session_state_f16_env();   // STRATA_SNAP_STATE_F16_DISK: its start line
         (void) strata::core::session_streamed_env();    // STRATA_SESSION_STREAMED: the same
+        (void) strata::core::session_two_pass_env();    // STRATA_SESSION_TWO_PASS: the same
         if (strata::core::session_keep_root_env())
             std::fprintf(stderr, "strata serve: STRATA_SESSION_KEEP_ROOT=1: session files keep the root checkpoint "
                                  "beside the deepest\n");
@@ -31818,6 +31819,7 @@ int main(int argc, char** argv) {
                 const size_t n_st = stages.size();
                 const strata::core::QsaState* draft0 = (use_mtp && (n_st == 0 || mtp_first)) ? &mtp.kv_state() : nullptr;
                 auto draft_of = [&](size_t k) -> const strata::core::QsaState* { return draft_stage_kv(k, n_st, mtp_first, use_mtp, mtp.kv_state()); };
+                const bool two_pass = strata::core::session_two_pass_env() && n_st == 0 && strata::core::session_state_streams();
                 if (save) {
                     if (!live_ok || live.empty()) { refuse("no complete session to save"); continue; }
                     size_t bytes = 0, kept = 0;
@@ -31845,13 +31847,14 @@ int main(int argc, char** argv) {
                                 const uint64_t q = (uint64_t) std::max<int64_t>(s.qsa_alloc, 0);
                                 const uint64_t per = (uint64_t) z.tail + z.dead + z.block_pos;
                                 if (q != 0 && per > (UINT64_MAX - z.gdn - z.ple) / q) { known = false; return; }
-                                const uint64_t carve = z.gdn + z.ple + q * per;
+                                const uint64_t carve = (two_pass ? 0 : z.gdn) + z.ple + q * per;
                                 if (carve > UINT64_MAX - state) known = false; else state += carve;
                                 kv_layers += q;
                             };
                             add_carve(ss);
                             for (const auto& st : stages) add_carve(st->ss);
                             sl.state_bytes = known ? state : UINT64_MAX;
+                            sl.lent = two_pass;
                             sl.tokens = live.size();
                             sl.images = live_imgs.size();
                             sl.kv_layers = kv_layers + (use_mtp ? 1 : 0);   // the draft ring, written once, only when there is one
@@ -31882,8 +31885,11 @@ int main(int argc, char** argv) {
                             return false;
                         };
                         std::vector<ConvCheckpoint> disk_checks;
+                        strata::core::SessionCheckpointLoan loan;   // STRATA_SESSION_TWO_PASS: `checks` gets its arrays back when this try block ends
+                        strata::core::SessionKvSource live_gdn;
                         std::string why;
-                        if (!strata::core::session_save_checkpoints(checks, sl, admit, disk_checks, why)) {
+                        if (two_pass ? !strata::core::session_lend_checkpoints(checks, sl, admit, loan, disk_checks, why)
+                                     : !strata::core::session_save_checkpoints(checks, sl, admit, disk_checks, why)) {
                             refuse(why, strata::core::SessionError::memory);
                             continue;
                         }
@@ -31913,7 +31919,7 @@ int main(int argc, char** argv) {
                         std::vector<strata::core::SessionKvSource> sources0;
                         // the live running state comes off the device in one synchronous copy
                         blocking("capture", sl.state_bytes == UINT64_MAX ? 0 : sl.state_bytes);
-                        if (!strata::core::conversation_snapshot_sources(meta, sources0, view0, ss, g, draft0, err)) {
+                        if (!strata::core::conversation_snapshot_sources(meta, sources0, view0, ss, g, draft0, err, two_pass ? &live_gdn : nullptr)) {
                             refuse(err, strata::core::SessionError::io);
                             continue;
                         }
@@ -31941,6 +31947,7 @@ int main(int argc, char** argv) {
                         wo.min_free_bytes = (uint64_t) o.session_min_free_mib << 20;
                         wo.progress = moving;
                         wo.phase = blocking;
+                        if (two_pass) wo.live_gdn = &live_gdn;
                         strata::core::SessionStatus st;
                         if (!strata::core::session_file_write(path, meta, kv_stages, id, bytes, err, wo, &st)) {
                             refuse(err, st.error, st.published);
@@ -31961,8 +31968,9 @@ int main(int argc, char** argv) {
                     strata::core::SavedConversation image;
                     strata::core::SessionStream stream;   // STRATA_SESSION_STREAMED: the K/V stays in the file until it is placed
                     strata::core::SessionReadLimits limits;
-                    const bool streamed = strata::core::session_streamed_env() && n_st == 0 && !any_shared_kv() &&
-                                          strata::core::session_stream_fits(ss, draft0);
+                    const bool streamed = (strata::core::session_streamed_env() || strata::core::session_two_pass_env()) && n_st == 0 &&
+                                          !any_shared_kv() && strata::core::session_stream_fits(ss, draft0);
+                    stream.live = streamed && two_pass;
                     size_t bytes = 0;
                     try {
                         // bounds this session can ever restore (geometry, layer range, tokens, checkpoints, every

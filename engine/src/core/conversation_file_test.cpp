@@ -194,7 +194,7 @@ SavedConversation two_stage() {
 
 int main() {
     set_env("STRATA_SNAP_STATE_F16_DISK", nullptr);   // (its block sets the option of a write)
-    set_env("STRATA_SESSION_STREAMED", nullptr);
+    for (const char* v : {"STRATA_SESSION_STREAMED", "STRATA_SESSION_TWO_PASS"}) set_env(v, nullptr);
     const fs::path dir = fs::temp_directory_path() / ("strata-session-test-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(dir);
@@ -338,6 +338,93 @@ int main() {
               back.live.gdn == halves.live.gdn && session_file_place_streamed(p.string(), id, s, counting, error), "streamed: with FP16 states");
         for (const auto& f : {p, two}) fs::remove(f);
         written = (size_t) fs::file_size(good);
+    }
+    // STRATA_SESSION_TWO_PASS (off by default): a save writes the same file from lent checkpoints and a live state it reads from where it
+    // is, and gives the chain its checkpoints back; a streamed read leaves the live state in the file too and hands it over as FP32
+    {
+        check(!session_two_pass_env(), "two-pass: off by default");
+        const fs::path p = dir / "two.bin", q = dir / "two-ref.bin";
+        SavedConversation ref = original;
+        ref.checkpoints = {original.checkpoints[1]};   // what a save keeps: the deepest
+        size_t n = 0;
+        check(session_file_write(q.string(), ref, id, n, error), "two-pass: the ordinary file");
+        SessionKvSource gdn;
+        gdn.sizes[0] = ref.live.gdn.size();
+        gdn.read = [&](size_t part, size_t at, void* d, size_t c) { std::memcpy(d, original.live.gdn.data() + at, c); return part == 0; };
+        std::vector<ConversationCheckpoint> chain = original.checkpoints;
+        const uint8_t* where = chain[1].gdn.data();
+        SessionSaveLive live;
+        live.tokens = 1000; live.lent = true;
+        uint64_t asked = 0;
+        auto agree = [&](uint64_t need, std::string&) { asked = need; return true; };
+        SavedConversation meta = ref;
+        meta.live.gdn.clear();
+        SessionWriteOptions wo;
+        wo.live_gdn = &gdn;
+        std::string why;
+        {
+            SessionCheckpointLoan loan;
+            std::vector<ConversationCheckpoint> out;
+            check(!session_lend_checkpoints(chain, live, [](uint64_t, std::string& w) { w = "low RAM"; return false; }, loan, out, why) &&
+                  why == "low RAM" && out.empty() && chain[1].gdn.data() == where, "two-pass: a refused save lends nothing");
+            check(session_lend_checkpoints(chain, live, agree, loan, out, why) && out.size() == 1 && ckpt_gdn(out[0]).data() == where &&
+                  chain[1].gdn.empty(), "two-pass: the checkpoint is lent, not copied");
+            check(asked == session_save_peak_bytes(static_cast<const ConversationCheckpoint*>(nullptr), live), "two-pass: no checkpoint is asked for");
+            meta.checkpoints = out;
+            check(session_file_write(p.string(), meta, id, n, error, wo) && slurp(p) == slurp(q), "two-pass: byte for byte the ordinary file");
+        }
+        check(chain.size() == 2 && chain[1].gdn.data() == where && same_checkpoint(chain[1], original.checkpoints[1]) &&
+              same_checkpoint(chain[0], original.checkpoints[0]), "two-pass: the chain has its checkpoints back");
+        meta.checkpoints = ref.checkpoints;
+        gdn.error = [] { return std::string("the card is gone"); };
+        gdn.read = [](size_t, size_t, void*, size_t) { return false; };
+        const std::vector<char> before = slurp(p);
+        check(!session_file_write(p.string(), meta, id, n, error, wo) && error.find("the card is gone") != std::string::npos && slurp(p) == before && no_temp(dir),
+              "two-pass: a state that cannot be read keeps the old file");
+        meta.live.gdn = {1};
+        check(!session_file_write(p.string(), meta, id, n, error, wo) && error.find("both") != std::string::npos, "two-pass: the live state twice refused");
+        meta = two_stage();
+        meta.live.gdn.clear();
+        check(!session_file_write(p.string(), meta, id, n, error, wo) && error.find("layer split") != std::string::npos, "two-pass: not for a layer split");
+
+        SessionWriteOptions f16;
+        f16.state_f16 = true;
+        SavedConversation big = ref;
+        std::vector<float> values((3u << 20) / 4 + 1);   // over one slice of the widening reader
+        for (size_t i = 0; i < values.size(); ++i) values[i] = float(int(i % 4001) - 2000) * 0.25f;
+        big.live.gdn.resize(4 * values.size());
+        std::memcpy(big.live.gdn.data(), values.data(), big.live.gdn.size());
+        for (const bool halves : {false, true}) {
+            size_t written_now = 0;
+            check(session_file_write(p.string(), big, id, written_now, error, halves ? f16 : SessionWriteOptions{}), "two-pass: written");
+            SavedConversation back;
+            SessionStream s;
+            s.live = true;
+            SessionReadLimits l;
+            l.max_tokens = 1000;
+            l.max_state_bytes = {big.live.gdn.size(), 5000, 5000, 5000, 5000};
+            uint64_t first = 0;
+            l.admit = [&](uint64_t need, std::string&) { if (!first) first = need; return true; };
+            check(session_file_read_streamed(p.string(), id, back, s, n, error, l) && n == written_now, "two-pass: the first pass");
+            check(back.live.gdn.empty() && s.live_gdn == big.live.gdn.size() && back.live.ple == big.live.ple && back.live.dead == big.live.dead,
+                  "two-pass: the live gdn stays in the file, the small arrays do not");
+            check(back.checkpoints.size() == 1 && back.checkpoints[0].gdn == big.checkpoints[0].gdn, "two-pass: the checkpoints are read");
+            check(first < (16u << 20) + (2u << 20), "two-pass: the live gdn is not asked for");
+            std::vector<uint8_t> got;
+            size_t kv = 0;
+            const SessionStreamSink sink = [&](size_t layer, size_t part, uint64_t at, const uint8_t* b, size_t c) {
+                if (layer != SessionStream::kLiveGdn) { kv += c; return true; }
+                check(part == 0 && at == got.size() && kv == 0, "two-pass: the live gdn in order, before the K/V");
+                got.insert(got.end(), b, b + c);
+                return true;
+            };
+            check(session_file_place_streamed(p.string(), id, s, sink, error, l) && got == big.live.gdn && kv > 0, "two-pass: the live gdn as FP32");
+            ++s.live_gdn;
+            got.clear();
+            check(!session_file_place_streamed(p.string(), id, s, sink, error, l) && got.empty() && error.find("between its two passes") != std::string::npos,
+                  "two-pass: a live state of another size is refused before the sink sees it");
+        }
+        for (const auto& f : {p, q}) fs::remove(f);
     }
     // STRATA_SNAP_STATE_F16_DISK (off by default, lossy): a state that fits is stored as FP16 and read back widened, one that does
     // not stays as it is, everything else is exact, and the reader refuses a file whose states are not what the header says

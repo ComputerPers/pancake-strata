@@ -171,6 +171,12 @@ bool conversation_snapshot_sources(SavedConversation& meta, std::vector<SessionK
 bool conversation_snapshot_sources(SavedConversation& meta, std::vector<SessionKvSource>& sources,
                                    const ConversationView& view, const SessionState& session,
                                    const ModelGeometry& g, const QsaState* draft, std::string& error);
+// The same; `live_gdn` (STRATA_SESSION_TWO_PASS, may be null) gets the source of the running state's gdn, which is not copied
+// then: meta.live.gdn stays empty (SessionWriteOptions::live_gdn).
+bool conversation_snapshot_sources(SavedConversation& meta, std::vector<SessionKvSource>& sources,
+                                   const ConversationView& view, const SessionState& session,
+                                   const ModelGeometry& g, const QsaState* draft, std::string& error,
+                                   SessionKvSource* live_gdn);
 bool conversation_snapshot_validate(const SavedConversation& image, const SessionState& session,
                                     const ModelGeometry& g, const QsaState& draft, std::string& error);
 /// #2409: true when a restore (or a copy) on CUDA device `device` from the calling thread creates no copy stream: this
@@ -237,6 +243,8 @@ ConversationRestore conversation_snapshot_restore(const SavedConversation& image
 // without a write; the second one reads the file again and places its K/V, then the running state.  Same failure contract:
 // invalid when nothing was written (the session is as it was).  One whole session with K/V of its own only (session_stream_fits).
 bool session_stream_fits(const SessionState& session, const QsaState* draft);
+// STRATA_SESSION_TWO_PASS: the running state's gdn can go between its buffer and a file (not on Metal, which keeps it elsewhere)
+bool session_state_streams();
 bool conversation_snapshot_validate(const SavedConversation& image, const SessionStream& file, const SessionState& session,
                                     const ModelGeometry& g, const QsaState* draft, std::string& error);
 ConversationRestore conversation_snapshot_restore(const SavedConversation& image, SessionStream& file, const std::string& path,

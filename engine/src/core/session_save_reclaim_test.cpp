@@ -80,6 +80,15 @@ int main() {
         check(!r.bytes && !r.parked && !r.checkpoints && cache.bytes() == bytes, "no eviction without known pressure");
         check(chain.size() == 2 && same(chain[0], before[0]) && same(chain[1], before[1]), "unchanged order/content");
     }
+    // STRATA_SESSION_TWO_PASS: lent checkpoints are not copied, so RAM that is short for two copies of them evicts nothing.
+    for (const bool lent : {false, true}) {
+        std::vector<ConversationCheckpoint> chain{checkpoint(100), checkpoint(300)};
+        ConversationCache cache(1u << 20, 10); park(cache, 10);
+        auto sl = live; sl.lent = lent;
+        const auto room = session_save_peak_bytes(session_deepest_checkpoint(chain), live) - 1;
+        const auto r = session_save_reclaim(chain, cache, sl, floor, [&]() -> std::optional<uint64_t> { return room + floor; });
+        check((r.bytes == 0) == lent && (chain.size() == 2) == lent, "a lent checkpoint needs no room");
+    }
     // Admit after any individual step; never clear the whole cache when one release suffices.
     for (int sufficient_after = 1; sufficient_after <= 4; ++sufficient_after) {
         std::vector<ConversationCheckpoint> chain{checkpoint(100), checkpoint(300), checkpoint(300)};
