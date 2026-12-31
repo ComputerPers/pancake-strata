@@ -714,6 +714,10 @@ macro(strata_cpu_native_experts)
   # against ggml-cpu's dot, on random blocks; --bench: ms per expert on one thread, the weights streamed from DRAM
   add_executable(iq_avx2_parity src/kernels/cpu/iq_avx2_parity.cpp)
   target_link_libraries(iq_avx2_parity PRIVATE strata_kernels_cpu)
+  # the packed GEMM rows of IQ4_XS / IQ2_XS experts (STRATA_IQ256_GEMM) bit for bit against the rows they stand in for at 1..64 tokens;
+  # --bench: ms per expert at 1/4/8/32 tokens against today's calls
+  add_executable(iq_avx2_gemm_parity src/kernels/cpu/iq_avx2_gemm_parity.cpp)
+  target_link_libraries(iq_avx2_gemm_parity PRIVATE strata_kernels_cpu)
   # the 512-bit i-quant rows against ggml-cpu's dot: the exact rows bit for bit at 1-4 tokens, the engine's multi-token rows to float
   # rounding, with the grid lookups as scalar loads and as gathers (SKIP without AVX-512)
   add_executable(iq512_gather_parity src/kernels/cpu/iq512_gather_parity.cpp)
@@ -735,9 +739,12 @@ macro(strata_cpu_native_experts)
   # differently from the AVX2 path our rows copy step for step: the tests skip only their bit-equality leg there
   if(STRATA_ISA_FLOOR)
     target_compile_definitions(iq_avx2_parity PRIVATE STRATA_TEST_GGML_WITHOUT_AVX2=1)
+    target_compile_definitions(iq_avx2_gemm_parity PRIVATE STRATA_TEST_GGML_WITHOUT_AVX2=1)
   endif()
   if(STRATA_BUILD_TESTS)
     add_test(NAME iq_avx2_parity COMMAND iq_avx2_parity)
+    add_test(NAME iq_avx2_gemm_parity COMMAND iq_avx2_gemm_parity)
+    add_test(NAME iq_avx2_gemm_parity_on COMMAND ${CMAKE_COMMAND} -E env STRATA_IQ256_GEMM=1 $<TARGET_FILE:iq_avx2_gemm_parity>)
     add_test(NAME iq_avx2_parity_iq3s_mt1 COMMAND ${CMAKE_COMMAND} -E env STRATA_IQ3S_MT1=1 $<TARGET_FILE:iq_avx2_parity>)
   endif()
   # the older CPUs' AVX1 expert rows (iq_avx1.cpp) against ggml-cpu's dots and against their own one-token

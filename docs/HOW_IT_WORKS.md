@@ -106,6 +106,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [carrotciallo/strata-gfx1100](https://github.com/carrotciallo/strata-gfx1100) (commit `2e4feca98`, MIT).
 - The opt-in `STRATA_WARM_JOIN=1`, which joins the engine's library warm-up thread before `main()` returns (a hang at exit), follows
   [android-imdad/Carnelian](https://github.com/android-imdad/Carnelian) (commit `5bdd64306`, MIT).
+- The packed CPU rows of `STRATA_IQ256_GEMM` (`engine/src/kernels/cpu/iq_avx2_gemm.inl`) follow the idea of the repacked matrix products in
+  [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) (MIT); the code and the layout are Strata's own.
 
 ## License
 

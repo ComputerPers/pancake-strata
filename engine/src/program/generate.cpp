@@ -153,6 +153,7 @@ bool conversation_session_zero_prefix(SessionState& s, const ModelGeometry& g, i
 #include "strata/platform/home_cpus.hpp"
 #include "strata/platform/aux_cpus.hpp"
 #include "strata/kernels/cpu/expert_layout.hpp"
+#include "strata/kernels/cpu/iq_avx2.hpp"
 #include "strata/kernels/cpu/hadamard.hpp"
 #include "strata/kernels/ngram.hpp"
 #include "strata/kernels/iq_kernels.hpp"
@@ -8008,6 +8009,23 @@ int main(int argc, char** argv) {
                             ? "AVX1 (older-CPU build)"
                             : "ggml-cpu (older-CPU build)")
                      : ::strata::program::RuntimeConfig::value("STRATA_NO_IQ256") == nullptr ? "AVX-2" : "ggml-cpu (STRATA_NO_IQ256 set)");
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
+    if (const char* gm_env = ::strata::program::RuntimeConfig::value("STRATA_IQ256_GEMM"); gm_env != nullptr && std::atoi(gm_env) > 0) {
+        int gu_layers = 0, down_layers = 0;
+        for (const auto& f : strata::kernels::cpu::expert_layout().fmt) {
+            gu_layers += strata::kernels::cpu::iq256_gemm_supported(f.gu_type) && f.tail_off == 0;
+            down_layers += f.d_type == 23 && f.tail_off == 0;   // IQ4_XS
+        }
+        const char* off = gu_layers + down_layers == 0 ? "no expert of this model has IQ4_XS or IQ2_XS rows it could take"
+                        : !strata::kernels::cpu::cpu_avx2_ok() ? "the CPU has no AVX2"
+                        : strata::kernels::cpu::cpu_vnni_ok() ? "an AVX-512 VNNI CPU keeps its own rows"
+                        : ::strata::program::RuntimeConfig::value("STRATA_NO_IQ256") != nullptr ? "STRATA_NO_IQ256 is set" : nullptr;
+        if (off != nullptr) std::fprintf(stderr, "strata generate: STRATA_IQ256_GEMM: off (%s)\n", off);
+        else std::fprintf(stderr, "strata generate: STRATA_IQ256_GEMM=%d: the CPU's IQ4_XS / IQ2_XS rows as a packed AVX2 GEMM from %d tokens on "
+                                  "(gate/up of %d layers, down of %d; same bits)\n",
+                          std::atoi(gm_env), std::atoi(gm_env), gu_layers, down_layers);
+    }
 #endif
     // the compiled shape; a native model's file replaces it below with its own metadata (read_geometry), which a
     // pruned variant (GSQ-RCO Coder, fewer than 512 experts) differs from

@@ -32,6 +32,17 @@ void iq256x_gu_rows(int ggml_type, const uint8_t* blob, size_t gu_row, size_t up
 void iq256x_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
                  float* const* out, int r0, int r1);
 
+/// IQ4_XS (23) and IQ2_XS (17) rows as a packed GEMM (iq_avx2_gemm.inl): the rows are decoded once into a small panel in the
+/// thread's cache and applied to the tokens in tiles of 8, for any `nt` >= 1.  The same bits as the rows they stand in for:
+/// ggml_order false = iq256_gu_rows / iq256_rows, true = ggml-cpu's one-token dot.  The caller checks AVX2 support.
+bool iq256_gemm_supported(int ggml_type) noexcept;
+/// From how many tokens the engine takes them (STRATA_IQ256_GEMM): 0 = never, the default.
+int iq256_gemm_min() noexcept;
+void iq256_gemm_gu_rows(int ggml_type, bool ggml_order, const uint8_t* blob, size_t gu_row, size_t up_off, int n,
+                        const void* const* act, int nt, float* const* ff, int r0, int r1);
+void iq256_gemm_rows(int ggml_type, bool ggml_order, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
+                     float* const* out, int r0, int r1);
+
 /// The kernels' variants, a mask.  Every variant computes the same bits; they differ in speed from core to core.
 /// kIq256Gather: IQ3_XXS, IQ3_S and IQ2_S read their grid entries with one gather (STRATA_IQ256_GATHER).
 /// kIq256Vnni: AVX-VNNI's vpdpwssd / vpdpbusd, every format and iq4nl256_down_rows (cpu_avxvnni_ok).
