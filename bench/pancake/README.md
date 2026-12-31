@@ -43,6 +43,10 @@ Options of the earlier fork that were missing here. All off by default. The figu
 | Inkling 2: 8-bit dense attention weights in decode | `STRATA_INK_Q8_TRUNK=1` | plain decode +8.6 / +6.5 / +4.9 % at 4K / 32K / 64K | lossy, quality not checked | upstream's Strix Halo kernels; idea: pengin0503 87e51ded2 |
 | a long branch past a shared prefix is parked | `STRATA_PIN_PARK_TOKENS=N` | none | exact | pancake |
 | saved sessions keep the system prompt's checkpoint | `STRATA_SESSION_KEEP_ROOT=1` | none | exact | pancake |
+| the server warms the engine before it takes requests | `STRATA_STARTUP_WARM=1` or `2` | none | exact | pancake |
+| the server's threads stay off the decode cores (Linux) | `STRATA_SERVER_CPUS=auto` | none | exact | pancake |
+| tool calls a client merged are split back into steps | `STRATA_TOOL_STEP_SPLIT=1` | none | other prompt form | idea: DevDock-AI/Speedy |
+| a last message of reminders goes into the system turn | `STRATA_TRAILING_REMINDER=1` | none | other prompt form | pancake |
 
 The list that ports are checked against is [bench/guard/ledger.json](../guard/ledger.json). A new feature adds its entry there in the same pull
 request; see [bench/guard/README.md](../guard/README.md).

@@ -7,6 +7,8 @@ before the reply (the turn the engine keeps a checkpoint in front of, --tail-rol
 
 The text stays in the prompt, at the same place; only its turn's role changes from user to system.  The request is rendered as
 sent when the template cannot do this, or when any message text would appear less often than before (Service.render_prompt).
+
+The text gains the weight of a system message, so the switch is for servers whose clients are all trusted.
 """
 from __future__ import annotations
 
