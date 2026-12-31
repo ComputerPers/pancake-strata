@@ -13,6 +13,34 @@ import threading
 from urllib.parse import unquote
 
 
+TOPLEVEL_SCHEMA = False                # STRATA_RF_TOPLEVEL_SCHEMA=1 (off by default), set once at start-up by configure()
+
+
+def configure(env, say=print) -> bool:
+    global TOPLEVEL_SCHEMA
+    value = (env.get("STRATA_RF_TOPLEVEL_SCHEMA") or "").strip()
+    TOPLEVEL_SCHEMA = value == "1"
+    if TOPLEVEL_SCHEMA:
+        say(f"[strata] STRATA_RF_TOPLEVEL_SCHEMA={value}: on: a response_format with its schema at the top level is held to that schema")
+    return TOPLEVEL_SCHEMA
+
+
+def with_toplevel_schema(req: dict) -> dict:
+    """The request, with a response_format that carries its schema at the top level ({"type": "json_object" or "json_schema",
+    "schema": {...}}, the shape llama.cpp's server takes) read as {"type": "json_schema", "json_schema": {"name": "response",
+    "schema": {...}}}.  Off, or any other shape: the same object."""
+    fmt = req.get("response_format") if TOPLEVEL_SCHEMA else None
+    if not isinstance(fmt, dict) or fmt.get("type") not in ("json_object", "json_schema"):
+        return req
+    schema = fmt.get("schema")
+    if not isinstance(schema, dict) or isinstance(fmt.get("json_schema"), dict):
+        return req
+    spec = {"name": "response", "schema": schema}
+    if isinstance(fmt.get("strict"), bool):
+        spec["strict"] = fmt["strict"]
+    return {**req, "response_format": {"type": "json_schema", "json_schema": spec}}
+
+
 class StructuredOutputError(RuntimeError):
     pass
 

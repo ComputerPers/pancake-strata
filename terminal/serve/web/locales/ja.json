@@ -229,6 +229,7 @@
   "model.unloadingTitle": "モデルを解放しています",
   "model.unsupported": "解放は利用できません",
   "model.waiting": "サーバーを待っています",
+  "prefill.notice": "ここに入力した文字は、「送信」を押す前にサーバーへ送られ、先に読み込まれます。",
   "pending.afterTool": "ツールの終了を待ってから送信します:「{text}」",
   "pending.cutting": "回答を止めてから送信します:「{text}」",
   "pending.one": "すでに待機中のメッセージがあります",
