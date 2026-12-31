@@ -33,7 +33,7 @@ To use them: `winners` in [bench/pancake/profile-qwen4-gfx1100.json](bench/panca
 
 | model | state |
 |---|---|
-| Agnes 3.1 Flash | loads and answers correctly in a first test; speed and quality not measured yet |
+| Agnes 3.1 Flash | runs on a separate branch; code 138 tok/s with its own MTP layer, 77 without (RX 7900 XT, upstream 0.2.48 plus the geometry); quality not measured yet |
 | Mistral 5 Nano (NemoChonk) | upstream already runs it on AMD; baseline on the RX 7900 XT is next |
 
 ## The earlier fork
