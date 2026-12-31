@@ -26,8 +26,9 @@ To use them: `winners` in [bench/pancake/profile-qwen4-gfx1100.json](bench/panca
 - [bench/pancake/README.md](bench/pancake/README.md): every feature, its switch, its source and what was measured
 - [bench/guard/README.md](bench/guard/README.md): the performance guard. Every port runs `python tools/perf_guard.py check`, then
   `python tools/perf_guard.py run --model NAME --exe ENGINE`, and is merged on exit code 0 only
-- Branch `docs-research-2026-12-27`: the current plan (MOD_PLAN.md), all measurements (TEST_LEDGER.md) and what did not work
-  (pancake-docs/research/negative-results-2026-12-31.md)
+- [MOD_PLAN.md](MOD_PLAN.md): the plan; [TEST_LEDGER.md](TEST_LEDGER.md): all measurements;
+  [negative results](pancake-docs/research/negative-results-2026-12-31.md): what did not work;
+  [audit of the old branches](pancake-docs/research/old-branches-audit-2027-01-01.md): where each option of the earlier fork went
 
 ## In work
 
@@ -38,5 +39,5 @@ To use them: `winners` in [bench/pancake/profile-qwen4-gfx1100.json](bench/panca
 
 ## The earlier fork
 
-Its engine kernels, tools and configs are kept at tag `main-before-port-2026-12-24`. The copies of MOD_PLAN.md and TEST_LEDGER.md in this tree
-describe that fork: their switches and numbers apply to the tag.
+Its engine kernels, tools and configs are kept at tag `main-before-port-2026-12-24`. Entries of MOD_PLAN.md and TEST_LEDGER.md from before
+that date describe that fork: their switches and numbers apply to the tag.

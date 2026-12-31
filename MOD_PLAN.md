@@ -12,7 +12,7 @@ pancake-docs/research/old-branches-audit-2027-01-01.md (T-2520).
 
 - Carried over, all off by default, waiting for their builds: `STRATA_Q36_PF_GROUPED`, `STRATA_Q36_REQUANT_DOWN`, `STRATA_Q36_FUSED_W11`, `STRATA_Q36_EXPERTS_USED`, `STRATA_Q36_SPEC_SAMPLE` (branch `port-q36-prompt-routes`) and `STRATA_ADAPT_COST_GUARD` (branch `port-cost-guard`).
 - Fault fixed on the same branch: `STRATA_Q36_MTP_SAMPLED=1` made a sampled answer greedy after its first token. Upstream has it too; its fix is the branch `up/q36-mtp-sampled-fix`.
-- Next small ports, never tested before: PIN_PARK_TOKENS, SESSION_KEEP_ROOT, STARTUP_WARM, SERVER_CPUS, CKPT_STRIDE. Then INK_Q8_TRUNK (needs a KL check) and DRAFT_DUAL (the owner kept it, T-1961).
+- Next small ports, never tested before: STARTUP_WARM, SERVER_CPUS. PIN_PARK_TOKENS, SESSION_KEEP_ROOT and INK_Q8_TRUNK (needs a KL check) are written on `port-ink-q8-trunk`, not compiled yet. CKPT_STRIDE and DRAFT_DUAL need no port: main has `--prompt-cache-every N` and `--draft auto --draft-rule df2|mtp|learn`.
 - Final tuning of the levels for the RX 7900 XT must try: Qwen4 `--lookup-max-t 16 --lookup-sizes 10,12,16`; Inkling INK_GFX11_FAST and INK_GQA_SHARED; Ornith REQUANT_DOWN with flash attention; Qwen3.6 FUSED_W11, and EXPERTS_USED if its quality passes.
 - The 120 old branches stay until these ports are merged. Never delete the tags `archive/port/rdna3-decode-2026-12-01` and `archive/integration/leads-v2-2026-12-01`.
 

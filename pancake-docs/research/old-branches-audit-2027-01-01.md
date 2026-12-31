@@ -17,7 +17,7 @@ main under another name, 26 are obsolete, 15 had a gain and were missing (the co
 | `STRATA_ADAPT_COST_GUARD` | Flash-Next IQ3_S decode +7 to +34 % without the arena, noisy (T-2058) | Carried over, branch `port-cost-guard` |
 | `STRATA_LOOKUP_DT_DEFAULT` (`--lookup-max-t 16 --lookup-sizes 10,12,16`) | Qwen4 edit +14.5 to +33.9 %, short -1.5 % (T-2443) | The flags are in main. They go into the final tuning of the three levels, not into a hidden default |
 | `STRATA_INK_LOOKUP` | Inkling edit +17 % with a 16 % control spread (T-2335) | Port exists (`old/re-untested-kernels`), confirm run queued |
-| `STRATA_INK_Q8_TRUNK` | Inkling plain decode +4.9 to +8.6 %, n=3, lossy, KL never run | Open. Branch `restore-perf`, 75345b21b |
+| `STRATA_INK_Q8_TRUNK` | Inkling plain decode +4.9 to +8.6 %, n=3, lossy, KL never run | Ported 2027-01-01 (branch `port-ink-q8-trunk`), quality check open |
 | Route prior guards | Flash-Next +4.5 / +3.3 %, lossy (T-911) | Not carried: tail skip, already in main, gave more in the same run |
 | `STRATA_HIPBLASLT_AUTOTUNE` | Prompt 2548 against 2181 tok/s without a table, 2575 with our table (T-2100) | Not carried: main ships a table for this card |
 | `STRATA_MTP_PROXY`, `STRATA_Q5K_HEAD` | NVIDIA only, RTX 3060 | Not carried: this box cannot check them |
@@ -38,7 +38,7 @@ older line had the correct rule. It is carried over as `STRATA_Q36_SPEC_SAMPLE`,
 | `STRATA_SESSION_KEEP_ROOT` | A new chat with the same system prompt reuses its state, exact | small |
 | `STRATA_STARTUP_WARM` | The first prompt and edit after a start are 15 to 20 % slow (T-1755) | small |
 | `STRATA_SERVER_CPUS` | Less server noise during decode | small |
-| `STRATA_CKPT_STRIDE` | An edit in the middle of a long prompt re-reads less, exact | small |
+| `STRATA_CKPT_STRIDE` | Not needed: main has it as `--prompt-cache-every N` | small |
 | `STRATA_TOOL_STEP_SPLIT`, `STRATA_TRAILING_REMINDER` | The cached prefix survives with some agent clients | small to medium |
 | `STRATA_PREFILL_TYPING` | Shorter wait for the first token | medium |
 | `STRATA_Q36_ATTN_WINDOW` | Qwen3.6 decode at long context, lossy; port exists | small |
@@ -223,7 +223,7 @@ NOT_AN_OPTION test flag, macro or text. FOREIGN someone else's work. The notes a
 | `STRATA_CAPTURE_BEAT` | NEVER_TESTED | Correctness only: progress beat after a window-graph capture, so a first request does not look like a stall to the watchdog. Main Verifier::capture ends without a beat (verify.cpp:7175-7184). Never seen to fire here (T-654 host te |
 | `STRATA_CKPT_EVICT_FLOPS` | NEGATIVE | replay -10.2 % +-25: no difference (T-928). Log: (box log) cache eviction |
 | `STRATA_CKPT_MOVE_PARK` | NEGATIVE | -18.5 / -0.8 % (T-617). Log: (box log) checkpoint parking |
-| `STRATA_CKPT_STRIDE` | NEVER_TESTED | Checkpoints at R+N, R+2N from the resume point, so a mid-prefix edit re-reads less. T-925 screen INCONCLUSIVE (wrong measure); its own test never run. Hook exists (pp_next_check, generate.cpp:23248). e03e5552f6 +69 lines plus prog |
+| `STRATA_CKPT_STRIDE` | IN_MAIN_OTHER | `--prompt-cache-every N` (prompt_checkpoint_grid.hpp) puts checkpoints at R+N, R+2N from the resume point; no limit of 3 a request. |
 | `STRATA_CKPT_STRIDE_MAX` | NOT_AN_OPTION | Checkpoints per request under CKPT_STRIDE. CKPT_STRIDE |
 | `STRATA_CLASS_POLICY` | NEVER_TESTED | Stops parking conversation families that never return (exact). Only runs were inert (T-1701, T-1729: threshold never reached; (box log) T-1916 queued, not run. old-untested: DROP. Gain: fewer useless parks under cache pressure, ab |
 | `STRATA_CLASS_PROFILE_MAX` | NOT_AN_OPTION | Sub-parameter of STRATA_CLASS_POLICY. Parent is NOT in any part list although main does not read it; parent never really tested (T-1729 inert, T-1916 not run). STRATA_CLASS_POLICY |
@@ -300,13 +300,13 @@ NOT_AN_OPTION test flag, macro or text. FOREIGN someone else's work. The notes a
 | `STRATA_DQ_Q8_PADLD` | NEGATIVE | T-2370: -0.04 to +0.10 % in all four cases; DROP Q8_0 dequant |
 | `STRATA_DQ_Q8_VEC` | NEGATIVE | T-2370: -0.08 to +0.23 %; DROP Q8_0 dequant |
 | `STRATA_DRAFT_CLIP` | NEGATIVE | confirm +0.4 / -1.8 %. Log: (box log) rafting |
-| `STRATA_DRAFT_DUAL` | NEGATIVE | T-1961 / T-1963 / T-1990: no gain over the DFlash2 stack. BUT the owner decided to KEEP it, default off (T-1961, MOD_PLAN.md:1785). It is not in main. dual drafter (DFlash2 + MTP) |
+| `STRATA_DRAFT_DUAL` | IN_MAIN_OTHER | Corrected 2027-01-01: main has it as engine arguments, `--draft auto` with `--draft-rule df2\|mtp\|learn` (generate.cpp); only the launcher switch was missing. No gain over DFlash2 (T-1961, T-1963, T-1990); kept by the owner, default off. |
 | `STRATA_DRAFT_EARLY` | NEGATIVE | confirm -0.2 / -1.8 % (launched early on 34 of 68 to 197 of 198 windows, so it acted). Log: (box log) rafting |
 | `STRATA_DRAFT_ENTROPY` | NEGATIVE | -13.7 / -21.0 %. Log: (box log) rafting |
 | `STRATA_DRAFT_GUESS_NO1` | NEGATIVE | T-2416: changes nothing alone; T-2449 flat at n=6. Not upstream. draft policy |
 | `STRATA_DRAFT_PROBE_FULL` | IN_MAIN_OTHER | Upstream does it unconditionally: spec/draft_policy.cpp:665-671 (need_probe in the winning-lookup return). Gain T-2416 edit +9.4 % is already in main. draft policy |
 | `STRATA_DRAFT_ROUTE_MTP_MIN` | NOT_AN_OPTION | Prompt-size threshold of the dual drafter route. Parent STRATA_DRAFT_DUAL is not in main and not in any part list; T-1990 no gain, but the owner decided to KEEP it (T-1961). STRATA_DRAFT_DUAL |
-| `STRATA_DRAFT_RULE` | NOT_AN_OPTION | Route or size rule. DRAFT_DUAL |
+| `STRATA_DRAFT_RULE` | IN_MAIN_OTHER | The engine argument `--draft-rule` in main. |
 | `STRATA_DRAFT_SCALE` | NEGATIVE | -0.3 / -6.0 % (T-617). Log: (box log) rafting |
 | `STRATA_DRAFT_SUFFIX_SKIP` | NEGATIVE | -15.6 / -19.6 %. Log: (box log) rafting |
 | `STRATA_DRAFT_UFAC` | NEVER_TESTED | Cost fit for draft widths not measured yet (drafts only). Spec 156 is a skeleton, not run (T-763). old-untested: DROP, covered by SPEC_COST which is 0 in the served setup. draft_policy.cpp is in main. 1c4df6877 +123: small port. d |

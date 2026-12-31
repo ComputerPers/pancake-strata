@@ -69,7 +69,6 @@ cmake --build build-q4lite-gfx1100 --target strata
   "STRATA_SELECT_LONG_AT": "16384",
   "STRATA_FUSE_CONVAB": "0",
   "STRATA_SPEC_COST": "1",
-  "STRATA_SPEC_MIN_P": "0.0",
   "STRATA_SPEC_COUPLED": "1",
   "STRATA_SPEC_GUMBEL": "1",
   "STRATA_MTP_HIP_PRIO": "1",
