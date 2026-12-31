@@ -320,6 +320,7 @@ inline void spec_trace_emit(int64_t pos, int T, int acc, bool from_sfx, int sfx_
 #include "strata/spec/linear_draft_plan.hpp"
 #include "strata/spec/draft_ledger.hpp"
 #include "strata/spec/suffix_drafter.hpp"
+#include "strata/spec/copy_prompt_probe.hpp"
 #include "strata/spec/bw_deep_spec.hpp"
 #include "strata/spec/speculative_controller.hpp"
 #include "strata/spec/draft_copy.hpp"
@@ -38104,6 +38105,11 @@ int main(int argc, char** argv) {
             strata::spec::PromptLookupSource lookup_src(sfx);
             static const bool chain_fixed = ::strata::program::RuntimeConfig::value("STRATA_LOOKUP_CHAIN_FIXED") != nullptr;   // no policy gate
             int64_t draft_offered = 0, draft_accepted = 0;
+            // STRATA_COPY_PROMPT_COUNT=N (opt-in): counts how often the next N tokens of a long copy would have held as one prompt chunk
+            // (spec/copy_prompt_probe.hpp).  Only a count: the request decodes as without it.
+            static const int copy_count_n = strata::spec::CopyPromptProbe::parse(::strata::program::RuntimeConfig::value("STRATA_COPY_PROMPT_COUNT"));
+            strata::spec::CopyPromptProbe copy_probe(sfx_on && !sfx.sam_mode() ? copy_count_n : 0);
+            std::vector<int32_t> copy_probe_tok((size_t) copy_probe.size(), 0);
             linear::Totals linear_gen;
             // what the session holds once this request is done: the prompt read so far, then every committed token
             std::vector<int32_t> consumed;
@@ -41310,6 +41316,15 @@ int main(int argc, char** argv) {
                     if (o.lookup_chain > 0) extra_sources_append(&outv[(size_t) i], 1);
                     eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) outv[(size_t) i]) != o.eos_ids.end();
                 }
+                if (copy_probe.on()) {
+                    const double now_ms = std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
+                    copy_probe.commit(outv.data() + (merged ? a : 0), (int) (produced_n - gen_before), from_sfx && sfx_pad == 0 && a == T - 1, now_ms);
+                    if (!eos && copy_probe.ready()) {   // (propose_after leaves the drafter's cursor and its counts as they are)
+                        int match = 0;
+                        const int k = sfx.propose_after(nullptr, 0, copy_probe.size(), copy_probe_tok.data(), &match);
+                        copy_probe.start(copy_probe_tok.data(), k, match, now_ms);
+                    }
+                }
 #if defined(STRATA_HAVE_DFLASH2)
 #if defined(STRATA_Q4_LITE)
                 if (srv_gpu_sam_on && emit_n_gpu > 0 && srv_gpu_sam.d_ring != nullptr) {
@@ -42730,6 +42745,12 @@ int main(int argc, char** argv) {
             if (sfx_windows > 0)
                 std::fprintf(stderr, "strata serve: suffix drafts: %lld windows, %lld of %lld drafts accepted\n",
                              (long long) sfx_windows, (long long) sfx_ok, (long long) sfx_drafts);
+            if (copy_probe.on()) {
+                copy_probe.finish();
+                std::fprintf(stderr, "strata serve: copy chunks of %d tokens (count only): %lld held whole in %.1f ms of decode, %lld broke after %lld tokens "
+                                     "in all in %.1f ms, %lld cut by the reply's end\n", copy_probe.size(), (long long) copy_probe.full, copy_probe.full_ms,
+                             (long long) copy_probe.broken, (long long) copy_probe.broken_tokens, copy_probe.broken_ms, (long long) copy_probe.cut);
+            }
             if (o.lookup_chain > 0)
                 std::fprintf(stderr, "strata serve: lookup chain: %lld of %lld windows, %lld of %lld chained drafts accepted\n",
                              (long long) chain_windows, (long long) dec_windows, (long long) chain_ok, (long long) chain_drafts);

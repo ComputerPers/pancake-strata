@@ -7531,6 +7531,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_COPY_PROMPT_COUNT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 38110,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md"
+   ],
+   "first_commit": "",
+   "first_date": "",
+   "since": null,
+   "last_commit": "",
+   "last_date": "",
+   "status": "research",
+   "owner": "spec",
+   "note": "=N (64 to 512): counts how often the next N tokens of a long copy would have held if they had been read as one prompt chunk, and the decode time of those stretches; one line per request. Only a count, nothing else changes. CUDA / HIP engine, serve loop, needs the prompt lookup. Unset or 0: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_CPUEXP_ACT",
    "backends": [
     "cuda-hip"
@@ -13867,7 +13902,7 @@
    "reads": [
     {
      "file": "engine/src/program/generate.cpp",
-     "line": 25939,
+     "line": 25940,
      "backend": "cuda-hip",
      "fn": "value"
     }

@@ -14,6 +14,7 @@
 #include "strata/spec/pack_bpe_codec.hpp"
 #include "strata/spec/draft_copy.hpp"
 #include "strata/spec/draft_policy.hpp"
+#include "strata/spec/copy_prompt_probe.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -1695,6 +1696,60 @@ void draft_file_tests() {
         check(from_file > 1000, "randomized draft file test exercised proposals");
     }
 }
+// STRATA_COPY_PROMPT_COUNT: trials of a long copy, counted beside the decode
+void copy_prompt_probe_tests() {
+    using strata::spec::CopyPromptProbe;
+    check(CopyPromptProbe::parse(nullptr) == 0 && CopyPromptProbe::parse("") == 0 && CopyPromptProbe::parse("0") == 0 &&
+          CopyPromptProbe::parse("-5") == 0 && CopyPromptProbe::parse("128x") == 0, "copy count: off unless a number above 0 is given");
+    check(CopyPromptProbe::parse("1") == 64 && CopyPromptProbe::parse("128") == 128 && CopyPromptProbe::parse("9999") == 512, "copy count: 64 to 512 tokens");
+    std::vector<int32_t> text(400);
+    for (size_t i = 0; i < text.size(); ++i) text[i] = 1000 + (int32_t) i;
+    const auto feed = [&](CopyPromptProbe& p, size_t from, size_t n, bool whole, double t) { p.commit(text.data() + from, (int) n, whole, t); };
+    {
+        CopyPromptProbe p(0);
+        feed(p, 0, 100, true, 1.0);
+        check(!p.on() && !p.ready(), "copy count: off, never ready");
+    }
+    {   // a chunk that holds, one that breaks, one cut by the end
+        CopyPromptProbe p(64);
+        feed(p, 0, 63, true, 1.0);
+        check(!p.ready(), "copy count: 63 copied tokens are too few");
+        feed(p, 63, 1, true, 2.0);
+        check(p.ready(), "copy count: 64 are enough");
+        check(!p.start(text.data() + 64, 63, 32, 2.0) && !p.start(text.data() + 64, 64, 23, 2.0), "copy count: needs all tokens and a long match");
+        check(p.start(text.data() + 64, 64, 24, 2.0) && !p.ready(), "copy count: one trial at a time");
+        feed(p, 64, 60, true, 10.0);
+        check(p.full == 0, "copy count: 60 of 64 are no result yet");
+        feed(p, 124, 16, true, 12.0);       // runs past the chunk's end
+        check(p.full == 1 && p.broken == 0 && p.full_ms == 10.0 && p.ready(), "copy count: a chunk that held");
+        std::vector<int32_t> bad(text.begin() + 140, text.begin() + 204);
+        bad[20] = 7;
+        check(p.start(bad.data(), 64, 40, 12.0), "copy count: the next trial");
+        feed(p, 140, 16, true, 14.0);
+        feed(p, 156, 16, false, 15.0);
+        check(p.broken == 1 && p.broken_tokens == 20 && p.broken_ms == 3.0, "copy count: broke after 20 tokens");
+        check(!p.ready(), "copy count: a miss starts the streak again");
+        feed(p, 172, 64, true, 16.0);
+        check(p.start(text.data() + 236, 64, 40, 16.0), "copy count: a third trial");
+        p.finish();
+        check(p.cut == 1 && p.full == 1 && p.broken == 1 && !p.ready(), "copy count: the reply's end is no result");
+    }
+    {   // with the drafter: the probe's question leaves the next proposal as it was
+        SuffixDrafter a(3, 64, 4096), b(3, 64, 4096);
+        for (SuffixDrafter* d : {&a, &b}) {
+            d->append(text.data(), text.size());
+            d->set_prompt_len(text.size());
+            d->append(text.data(), 80);
+        }
+        int32_t big[128] = {}, x[15] = {}, y[15] = {};
+        int match = 0;
+        const int k = a.propose_after(nullptr, 0, 128, big, &match);
+        check(k == 128 && match == 64 && big[0] == text[80] && big[127] == text[207], "copy count: 128 tokens of a long copy");
+        const int ka = a.propose(15, x), kb = b.propose(15, y);
+        check(ka == kb && std::equal(x, x + 15, y) && a.last_match() == b.last_match() && a.last_source() == b.last_source(),
+              "copy count: the next proposal is the same");
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1775,5 +1830,6 @@ int main(int argc, char** argv) {
     }
     unit_tests();
     draft_file_tests();
+    copy_prompt_probe_tests();
     return g_fail ? 1 : 0;
 }

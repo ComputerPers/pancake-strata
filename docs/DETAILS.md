@@ -1795,6 +1795,8 @@ decode, but their greedy output was not yet shown identical to 0.1.75.1, so they
   of each file, and prompt lookup can copy from that text too. The model does not read it, and it is not part of the prompt. At most
   32,768 tokens are sent, the files touched last first. An edit the server cannot follow leaves its file as it was, which can only
   cost speed. Changes made outside these calls (a shell command, an editor) are seen at the next read. Its speed is not measured yet.
+  `STRATA_COPY_PROMPT_COUNT=N` (64 to 512, a research count, off by default) prints per request how often the next N tokens of a long
+  copy would have held if they had been read as one prompt chunk. It changes nothing else.
 - **Prompts** are processed in chunks of up to 8,192 tokens (`--prefill auto`; 32,768 opt-in) with the experts streamed to the GPU
   over PCIe. The streamed ring is sized in bytes for the pack, and `--prefill auto` picks the largest chunk that keeps that ring
   full. `STRATA_RING_BYTES=0` restores the earlier ring, loan and chunk choice.
