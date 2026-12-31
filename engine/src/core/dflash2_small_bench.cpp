@@ -7,6 +7,7 @@
 
 #include <cuda_runtime.h>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -97,6 +98,33 @@ int main(int argc, char** argv) {
         same("selector rows reused: scales", host(xd + N / 32, (size_t) (B - 1) * (N / 32) * 4) == host(xd2, (size_t) (B - 1) * (N / 32) * 4));
     }
     time("topk (7 x 106299)", [&] { df2_topk(lg, 106299, nullptr, 7, reinterpret_cast<uint32_t*>(scr), tv, tok, nullptr); });
+    {   // STRATA_DF2_TOPK_REG: the register kernels against the shared-memory ones: plain, with an index map and ties, and a short vocabulary with -inf rows
+        constexpr int V = 106299, R = 7;
+        std::vector<float> lh((size_t) R * V);
+        std::vector<int32_t> map((size_t) V);
+        for (size_t i = 0; i < lh.size(); ++i) { uint32_t x = (uint32_t) i * 2654435761u; x ^= x >> 15; x *= 2246822519u; x ^= x >> 13; lh[i] = (float) (x & 0xffffff) / 1048576.0f - 8.0f; }
+        for (int i = 0; i < V; ++i) map[(size_t) i] = 3 * i + 1;
+        float *cl = dev((size_t) R * V), *tv1 = dev(R * 16), *tv2 = dev(R * 16);
+        int32_t *dmap = reinterpret_cast<int32_t*>(dev((size_t) V)), *tk1 = reinterpret_cast<int32_t*>(dev(R * 16)), *tk2 = reinterpret_cast<int32_t*>(dev(R * 16));
+        cudaMemcpy(dmap, map.data(), map.size() * 4, cudaMemcpyHostToDevice);
+        const char* names[3] = {"topk in registers", "  index map, ties", "  1000 tokens, -inf"};
+        for (int mode = 0; mode < 3; ++mode) {
+            const int n = mode == 2 ? 1000 : V;
+            if (mode == 1) for (size_t i = 0; i < lh.size(); i += 7) lh[i] = 9.5f;
+            if (mode == 2) for (size_t i = 0; i < lh.size(); ++i) if (i % 1000 >= 9) lh[i] = -INFINITY;
+            cudaMemcpy(cl, lh.data(), lh.size() * 4, cudaMemcpyHostToDevice);
+            df2_topk_variant(0);
+            df2_topk(cl, n, mode == 1 ? dmap : nullptr, R, reinterpret_cast<uint32_t*>(scr), tv1, tk1, nullptr);
+            df2_topk_variant(1);
+            df2_topk(cl, n, mode == 1 ? dmap : nullptr, R, reinterpret_cast<uint32_t*>(scr), tv2, tk2, nullptr);
+            same(names[mode], host(tv1, R * 16 * 4) == host(tv2, R * 16 * 4) && host(tk1, R * 16 * 4) == host(tk2, R * 16 * 4));
+        }
+        for (int v = 0; v < 2; ++v) {
+            df2_topk_variant(v);
+            time(v ? "topk, registers" : "topk, shared memory", [&] { df2_topk(lg, V, nullptr, R, reinterpret_cast<uint32_t*>(scr), tv1, tk1, nullptr); });
+        }
+        df2_topk_variant(-1);
+    }
     time("select (7 rows)", [&] { df2_select(hp, tv, tok, cb, cb, 256, 7, tok, outt, outp, nullptr); });
     time("conv (resid)", [&] { df2_conv(o, dyn, 640, base, h, h, B, N, 16, nullptr); });
     time("attention merge+quant only", [&] { df2_attention(q, kr, vr, kr, vr, pos, 2064, 2048, part, xq, xd, nullptr); });

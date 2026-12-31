@@ -3217,6 +3217,118 @@ __global__ void topk_merge_kernel(const float* cval_, const int32_t* cidx_, cons
     }
 }
 
+// STRATA_DF2_TOPK_REG=1 (default off): the same two top-k kernels with their candidates in registers instead of a 16 KB / 4 KB
+// shared array.  A round scans the thread's own registers (candidate tid + j * 256), and after the block's reduction the thread that owns
+// the winner clears its register.  The order (value descending, ties to the lower index) is the one above, so the bits are the same
+// (dflash2_small_bench compares them).  The idea is bsorensen110's (13989903e8, MIT); the code is our own.
+constexpr int TK_PER_THR = TK_CHUNK_MAX / 256;
+__global__ void topk_part_reg_kernel(const float* logits_, int n, int ld, float* cval_, int32_t* cidx_) {
+    const float* DF2_PDL_RESTRICT logits = logits_;
+    float* DF2_PDL_RESTRICT cval = cval_;
+    int32_t* DF2_PDL_RESTRICT cidx = cidx_;
+    __shared__ float wv[8];
+    __shared__ int wi[8];
+    __shared__ int win;
+    const int row = blockIdx.x, blk = blockIdx.y, tid = threadIdx.x;
+    const int cs = (n + kDf2TopBlocks - 1) / kDf2TopBlocks;
+    const int c0 = blk * cs, c1 = min(c0 + cs, n);
+    pdl_wait();
+    float rv[TK_PER_THR];
+#pragma unroll
+    for (int j = 0; j < TK_PER_THR; ++j) {
+        const int i = tid + j * 256;
+        rv[j] = (i < cs && c0 + i < c1) ? logits[(size_t) row * ld + c0 + i] : -INFINITY;
+    }
+    for (int k = 0; k < kDf2TopK; ++k) {
+        float bv = -INFINITY;
+        int bi = 0x7fffffff;
+#pragma unroll
+        for (int j = 0; j < TK_PER_THR; ++j) {
+            const int i = tid + j * 256;
+            if (i < cs && better(rv[j], i, bv, bi)) { bv = rv[j]; bi = i; }
+        }
+        df2_topk_step<16>(bv, bi);
+        df2_topk_step<8>(bv, bi);
+        df2_topk_step<4>(bv, bi);
+        df2_topk_step<2>(bv, bi);
+        df2_topk_step<1>(bv, bi);
+        if ((tid & 31) == 0) { wv[tid >> 5] = bv; wi[tid >> 5] = bi; }
+        __syncthreads();
+        if (k == kDf2TopK - 1) pdl_trigger();
+        if (tid == 0) {
+            float v = wv[0];
+            int ix = wi[0];
+            for (int w = 1; w < 8; ++w)
+                if (better(wv[w], wi[w], v, ix)) { v = wv[w]; ix = wi[w]; }
+            const size_t o = ((size_t) row * kDf2TopBlocks + blk) * kDf2TopK + k;
+            cval[o] = v;
+            cidx[o] = v == -INFINITY ? -1 : c0 + ix;
+            win = (v != -INFINITY) ? ix : -1;
+        }
+        __syncthreads();
+        const int wx = win;
+        if (wx >= 0 && (wx & 255) == tid) {
+#pragma unroll
+            for (int j = 0; j < TK_PER_THR; ++j)
+                if (j == (wx >> 8)) rv[j] = -INFINITY;
+        }
+    }
+}
+
+__global__ void topk_merge_reg_kernel(const float* cval_, const int32_t* cidx_, const int32_t* idx_map,
+                                      float* val_, int32_t* tok_) {
+    const float* DF2_PDL_RESTRICT cval = cval_;
+    const int32_t* DF2_PDL_RESTRICT cidx = cidx_;
+    float* DF2_PDL_RESTRICT val = val_;
+    int32_t* DF2_PDL_RESTRICT tok = tok_;
+    constexpr int NC = kDf2TopBlocks * kDf2TopK;
+    constexpr int TM_PER_THR = NC / 256;
+    static_assert(NC % 256 == 0, "topk_merge_reg_kernel: every thread holds the same number of candidates");
+    __shared__ float wv[8];
+    __shared__ int wi[8], wp[8];
+    __shared__ int win_p;
+    const int row = blockIdx.x, tid = threadIdx.x;
+    pdl_wait();
+    float rv[TM_PER_THR];
+    int ri[TM_PER_THR];
+#pragma unroll
+    for (int j = 0; j < TM_PER_THR; ++j) {
+        rv[j] = cval[(size_t) row * NC + tid + j * 256];
+        ri[j] = cidx[(size_t) row * NC + tid + j * 256];
+    }
+    for (int k = 0; k < kDf2TopK; ++k) {
+        float bv = -INFINITY;
+        int bi = 0x7fffffff, bp = -1;
+#pragma unroll
+        for (int j = 0; j < TM_PER_THR; ++j)
+            if (ri[j] >= 0 && better(rv[j], ri[j], bv, bi)) { bv = rv[j]; bi = ri[j]; bp = tid + j * 256; }
+        df2_topk_step3<16>(bv, bi, bp);
+        df2_topk_step3<8>(bv, bi, bp);
+        df2_topk_step3<4>(bv, bi, bp);
+        df2_topk_step3<2>(bv, bi, bp);
+        df2_topk_step3<1>(bv, bi, bp);
+        if ((tid & 31) == 0) { wv[tid >> 5] = bv; wi[tid >> 5] = bi; wp[tid >> 5] = bp; }
+        __syncthreads();
+        if (k == kDf2TopK - 1) pdl_trigger();
+        if (tid == 0) {
+            float v = wv[0];
+            int ix = wi[0], p = wp[0];
+            for (int w = 1; w < 8; ++w)
+                if (better(wv[w], wi[w], v, ix)) { v = wv[w]; ix = wi[w]; p = wp[w]; }
+            win_p = p;
+            val[row * kDf2TopK + k] = v;
+            tok[row * kDf2TopK + k] = p >= 0 ? (idx_map ? idx_map[ix] : ix) : 0;
+        }
+        __syncthreads();
+        const int p = win_p;
+        if (p >= 0 && (p & 255) == tid) {
+#pragma unroll
+            for (int j = 0; j < TM_PER_THR; ++j)
+                if (j == (p >> 8)) ri[j] = -1;
+        }
+    }
+}
+
 // one value / eight values of a ggml Q4_0 row of 256 (8 blocks of 18 bytes: fp16 d, then 16 bytes with value i in the low nibble of byte i and value i + 16 in the high one)
 __device__ __forceinline__ float q4row_at(const uint8_t* row, int i) {
     const uint8_t* blk = row + (size_t) (i >> 5) * 18;
@@ -4327,12 +4439,31 @@ void df2_q8_tile(const void* blocks, void* qs, void* dpl, int n_in, int64_t coun
     check("q8_tile");
 }
 
+static int g_topk_variant = -1;   // tests only (df2_topk_variant)
+void df2_topk_variant(int v) { g_topk_variant = v; }
+static bool df2_topk_reg_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("STRATA_DF2_TOPK_REG");
+        const bool v = e != nullptr && e[0] == '1' && e[1] == '\0';
+        if (v) std::fprintf(stderr, "strata dflash2: STRATA_DF2_TOPK_REG=1: the draft's top-16 keeps its candidates in registers (the same bits)\n");
+        return v;
+    }();
+    return g_topk_variant >= 0 ? g_topk_variant == 1 : on;
+}
+static void df2_topk_reg(const float* logits, int n, int ld, const int32_t* idx_map, int rows, float* cval, int32_t* cidx, float* val, int32_t* tok, void* stream) {
+    launch_pdl(topk_part_reg_kernel, dim3(rows, kDf2TopBlocks), dim3(256), 0, (cudaStream_t) stream, logits, n, ld, cval, cidx);
+    check("topk_part_reg");
+    launch_pdl(topk_merge_reg_kernel, dim3(rows), dim3(256), 0, (cudaStream_t) stream, cval, cidx, idx_map, val, tok);
+    check("topk_merge_reg");
+}
+
 #if defined(STRATA_Q4_LITE)
 void df2_topk(const float* logits, int n, const int32_t* idx_map, int rows, uint32_t* scratch, float* val, int32_t* tok, void* stream, int ld) {
     if ((n + kDf2TopBlocks - 1) / kDf2TopBlocks > TK_CHUNK_MAX) throw std::invalid_argument("df2_topk: too many logits per row");
     const int stride = ld > 0 ? ld : n;
     float* cval = reinterpret_cast<float*>(scratch);
     int32_t* cidx = reinterpret_cast<int32_t*>(scratch + (size_t) rows * kDf2TopBlocks * kDf2TopK);
+    if (df2_topk_reg_on()) { df2_topk_reg(logits, n, stride, idx_map, rows, cval, cidx, val, tok, stream); return; }
     launch_pdl(topk_part_kernel, dim3(rows, kDf2TopBlocks), dim3(256), 0, (cudaStream_t) stream, logits, n, stride, cval, cidx);
     check("topk_part");
     launch_pdl(topk_merge_kernel, dim3(rows), dim3(256), 0, (cudaStream_t) stream, cval, cidx, idx_map, val, tok);
@@ -4343,6 +4474,7 @@ void df2_topk(const float* logits, int n, const int32_t* idx_map, int rows, uint
     if ((n + kDf2TopBlocks - 1) / kDf2TopBlocks > TK_CHUNK_MAX) throw std::invalid_argument("df2_topk: too many logits per row");
     float* cval = reinterpret_cast<float*>(scratch);
     int32_t* cidx = reinterpret_cast<int32_t*>(scratch + (size_t) rows * kDf2TopBlocks * kDf2TopK);
+    if (df2_topk_reg_on()) { df2_topk_reg(logits, n, n, idx_map, rows, cval, cidx, val, tok, stream); return; }
     launch_pdl(topk_part_kernel, dim3(rows, kDf2TopBlocks), dim3(256), 0, (cudaStream_t) stream, logits, n, cval, cidx);
     check("topk_part");
     launch_pdl(topk_merge_kernel, dim3(rows), dim3(256), 0, (cudaStream_t) stream, cval, cidx, idx_map, val, tok);
