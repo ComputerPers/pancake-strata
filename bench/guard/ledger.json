@@ -1587,6 +1587,29 @@
    "gain": null,
    "gain_note": "Not measured.",
    "unprotected": "every start of a guard run begins with a pass that is not counted, so no case sees the first request"
+  },
+  {
+   "id": "server-cpus",
+   "what": "the server process runs on given CPUs, away from the engine's decode threads; the engine and other children keep the CPUs the server had",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "where": {
+    "terminal/serve/aux_placement.py": "STRATA_SERVER_CPUS",
+    "terminal/serve/server.py": "aux_placement.apply(",
+    "terminal/serve/lifeline.py": "aux_placement.give_back("
+   },
+   "log_proof": "STRATA_SERVER_CPUS=[^:]+: on",
+   "gain": null,
+   "gain_note": "Not measured.",
+   "protected_by": [
+    "short decode_tps",
+    "code decode_tps"
+   ]
   }
  ]
 }

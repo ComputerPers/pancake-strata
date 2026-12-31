@@ -53,3 +53,4 @@ select-pick
 scores-thread-f16
 verify-device-hits-7900xt
 server-startup-warm
+server-cpus

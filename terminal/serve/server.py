@@ -423,6 +423,7 @@ from serve import launch_identity  # noqa: E402
 from serve import logit_bias as bias_api  # noqa: E402
 from serve import grammar as grammar_api  # noqa: E402  (pancake --grammar on)
 from serve import lifeline  # noqa: E402
+from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
 from serve import startup_warm  # noqa: E402
 from serve.structured import StructuredOutputError, prepare_format, format_schema, validated_json, extract_json  # noqa: E402
 from serve import constrain  # noqa: E402   (constrained decoding: token masks, optional llguidance)
@@ -4942,7 +4943,7 @@ class Vision:
         getaff = getattr(os, "sched_getaffinity", None)
         if callable(getaff):
             try:
-                aff = len(getaff(0))
+                aff = len(aux_placement.engine_cpus() or getaff(0))   # STRATA_SERVER_CPUS: the reader gets these back
                 if aff > 0:
                     count = min(count, aff)
             except OSError:
@@ -15160,6 +15161,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if a.engine == "strata":                            # STRATA_STARTUP_WARM (off by default): throw-away prompts before ready
         startup_warm.maybe_warm(engine, tok, lazy=lazy, environ=switches, say=lambda m: print(m, flush=True),
                                 skip="replicas" if groups else "split serving" if split else "")
+    aux_placement.apply(env=switches)                   # STRATA_SERVER_CPUS (off by default): the server's threads move, its children do not
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned
     svc.start_idle_unload()
