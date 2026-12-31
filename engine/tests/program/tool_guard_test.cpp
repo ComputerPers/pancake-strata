@@ -1,0 +1,111 @@
+// tests/program/tool_guard_test.cpp - program/tool_guard.hpp: what a tool call may hold, over a byte vocabulary (no GPU, no pack).
+#include "strata/program/tool_guard.hpp"
+
+#include <cstdio>
+
+using strata::program::ToolGuard;
+
+static int failed = 0;
+static void check(bool ok, const std::string& what) {
+    if (!ok) { ++failed; std::fprintf(stderr, "FAILED: %s\n", what.c_str()); }
+}
+
+static constexpr int32_t kCall = 256, kCallEnd = 257, kEos = 259, kEmpty = 260;
+static std::vector<std::string> vocab() {
+    std::vector<std::string> v(256);
+    for (int c = 0; c < 256; ++c) v[(size_t) c] = (char) c;
+    v.insert(v.end(), {"<tool_call>", "</tool_call>", "</think>", "<|im_end|>", ""});
+    return v;
+}
+static const std::vector<std::string> kPieces = vocab();
+
+static ToolGuard guard(const char* spec = "256:-1!get_weather,city:r,unit,days:r;long_name_and_more,x:r;long_name;open*") {
+    ToolGuard g;
+    std::string err;
+    check(g.begin(spec, {kEos}, kPieces, err), "a spec is read");
+    return g;
+}
+static std::vector<int32_t> tokens(const std::string& s) {
+    std::vector<int32_t> out;
+    for (size_t i = 0; i < s.size();) {
+        int32_t id = (unsigned char) s[i];
+        for (int32_t t = kCall; t <= kEos; ++t)
+            if (s.compare(i, kPieces[(size_t) t].size(), kPieces[(size_t) t]) == 0) id = t;
+        out.push_back(id);
+        i += kPieces[(size_t) id].size();
+    }
+    return out;
+}
+/// The text up to the first refused token; the whole text when none is.
+static std::string kept(ToolGuard& g, const std::string& s) {
+    const std::vector<int32_t> t = tokens(s);
+    const int miss = g.scan(t.data(), (int) t.size());
+    std::string out;
+    for (int i = 0; i < (miss < 0 ? (int) t.size() : miss); ++i) out += kPieces[(size_t) t[(size_t) i]];
+    return out;
+}
+static void passes(const std::string& s) {
+    ToolGuard g = guard();
+    check(kept(g, s) == s, "passes: " + s);
+}
+static void stops(const std::string& s, const std::string& at) {
+    ToolGuard g = guard();
+    check(kept(g, s + at + "~") == s, "stops: " + s + at);
+}
+/// The single bytes the mask leaves after `s`, in order; `special`: a tag token it must allow.
+static std::string next(const std::string& s, int32_t special = -1) {
+    ToolGuard g = guard();
+    check(kept(g, s) == s, "the text before a mask is kept");
+    std::vector<uint32_t> w;
+    check(g.mask(w), "a mask has a token");
+    const auto on = [&](int32_t t) { return ((w[(size_t) t / 32] >> (t % 32)) & 1u) != 0; };
+    check(!on(kEmpty), "a token without text is never allowed");
+    if (special >= 0) check(on(special), "the tag's own token is allowed");
+    std::string out;
+    for (int32_t c = ' ' + 1; c < 256; ++c) if (on(c)) out += (char) c;
+    return out;
+}
+
+int main() {
+    const std::string head = "<tool_call>\n<function=get_weather>\n";
+    const std::string city = "<parameter=city>\nCluj\n</parameter>\n", days = "<parameter=days>\n3\n</parameter>\n";
+    const std::string end = "</function>\n</tool_call>";
+    // whole calls, two in a turn, any order, no newlines, indented tags; text around a call is free, the tag in it too
+    passes("A `<tool_call>` holds <function=nothing>.\n\n" + head + city + days + end + "\n" + head + days + city + end + "<|im_end|>");
+    passes("<tool_call><function=get_weather><parameter=city>Cluj</parameter><parameter=days>3</parameter></function></tool_call>");
+    passes("<tool_call>\n  <function=get_weather>\n    <parameter=days>  12 </parameter>\n    " + city + "  </function>\n</tool_call>");
+    // names: only the tools', whole, and a long one that begins like another
+    stops("<tool_call>\n<function=get_", "x");
+    stops("<tool_call>\n<", "p");
+    passes("<tool_call>\n<function=long_name>\n" + end);
+    passes("<tool_call>\n<function=long_name_and_more>\n<parameter=x>\n</parameter>\n" + end);
+    check(next("<tool_call>\n<function=long_name") == ">_", "both long names go on");
+    // parameters: declared, once, and none required left out; those of `open` are free
+    check(next(head) == "<" && next(head + "<") == "p", "a call without `city` and `days` cannot close");
+    stops(head + city + "<", "/");
+    stops(head + city + "<parameter=", "c");
+    passes("<tool_call>\n<function=open>\n<any> <tool_call> {}\n" + end + "\n" + head + city + days + end);
+    // a value is free, its closing tag included when the call does not go on behind it
+    passes(head + "<parameter=city>\n<b> </parameter> is a tag, </parameters> none, </</parameter>\n" + days + end);
+    passes(head + days + "<parameter=city>\nif (a < b) </parameter></parameter>\n" + end);
+    // the end of the reply: refused in a call's tags, free inside a value
+    stops(head + city, "<|im_end|>");
+    passes(head + "<parameter=city>\nClu<|im_end|>");
+    check(next(head + city + days + "</function>\n", kCallEnd) == "<", "only </tool_call> is left");
+    {   // nothing is held in the thinking
+        ToolGuard g = guard("256:258!f");
+        const std::string s = "<tool_call>\nanything</think>\n\n<tool_call>\n<function=f>";
+        check(kept(g, s + "x") == s && g.calls == 1, "the guard starts behind the thinking");
+    }
+    {   // a refused token leaves the walk where it was, and the call goes on from the one drawn instead
+        ToolGuard g = guard();
+        check(kept(g, head + city + end) == head + city + "<", "`days` is missing");
+        check(g.take('p') && g.redraws == 1, "the token drawn again is taken");
+        check(kept(g, days.substr(2) + end) == days.substr(2) + end, "the call ends");
+    }
+    std::string err;
+    for (const char* bad : {"", "256", "x:-1!f", "256:-1", "256:-1!", "256:-1!f,a:z"})
+        check(!ToolGuard().begin(bad, {kEos}, kPieces, err), "a bad spec is refused");
+    std::printf("tool_guard_test: %d failed\n", failed);
+    return failed == 0 ? 0 : 1;
+}

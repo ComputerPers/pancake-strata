@@ -424,6 +424,7 @@ from serve import logit_bias as bias_api  # noqa: E402
 from serve import lifeline  # noqa: E402
 from serve.structured import StructuredOutputError, prepare_format, format_schema, validated_json, extract_json  # noqa: E402
 from serve import constrain  # noqa: E402   (constrained decoding: token masks, optional llguidance)
+from serve import tool_guard  # noqa: E402   (STRATA_TOOL_GUARD=1: tool calls held to the request's tools)
 from serve import responses as responses_api  # noqa: E402
 from serve.responses import ResponsesError, error_body as responses_error_body  # noqa: E402
 from serve import muse_vision
@@ -4329,6 +4330,7 @@ class StrataEngine:
         c = (sampling or {}).get(constrain.KEY) if self.supports_mask and not embeddings else None
         if c is not None:
             head += " mask=1"                               # the engine asks MQ before every window
+        head += tool_guard.engine_key(sampling)
         if prefill_only:                                 # split serving (serve/split.py): read the prompt, make no token
             if embeddings or int(max_new) != 0:
                 raise ValueError("prefill_only is a text prompt and max_new 0")
@@ -9942,6 +9944,8 @@ class Service:
                     for ev in opening:
                         yield "event", ev
                     sampling = self._with_constraint(sampling, tools, thinking, force=forced)   # serve/constrain.py (or unchanged)
+                    guard = tool_guard.for_request(self, sampling, tools if parse_tools and not raw else None, declared, forced,
+                                                   deferred or self.undeclared_tool_calls == "call")
                     pass_n = 0      # (the passes of this request sent so far)
                     draft_downgraded = False
                     hy4_clamp_retried = False
@@ -9973,6 +9977,8 @@ class Service:
                             pass_sampling = {**(pass_sampling or {}), "logit_bias": merged_bias}
                         if draft_downgraded:
                             pass_sampling = {**(pass_sampling or {}), "spec": 0}
+                        if guard is not None:
+                            pass_sampling = {**(pass_sampling or {}), tool_guard.KEY: guard.pass_key(parser)}
                         pass_n += 1
                         pass_max = 1 if was_banned_step else (max_new - n)
                         if emb and self.inkling:

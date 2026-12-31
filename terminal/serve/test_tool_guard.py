@@ -1,0 +1,80 @@
+"""serve/test_tool_guard.py - STRATA_TOOL_GUARD=1 without a GPU: the engine's request line, and which requests carry it."""
+import json
+import os
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+from serve import tool_guard as G
+from serve.frontend import ChatTemplate
+from serve.server import ByteTokenizer, MockEngine, Service, serve
+
+TEMPLATE = ChatTemplate(Path(__file__).resolve().parents[1] / "serve/chat_template.jinja")
+TEXT = {"type": "string"}
+WEATHER = {"name": "get_weather", "description": "d", "parameters": {
+    "type": "object", "required": ["city"], "properties": {"city": TEXT, "unit": TEXT}}}
+WEATHER_TEXT = "get_weather,city:r,unit"
+
+
+class TagTokenizer(ByteTokenizer):
+    SPECIALS = ByteTokenizer.SPECIALS + ["<tool_call>", "</think>"]
+    CALL, THINK_END = 256 + len(ByteTokenizer.SPECIALS), 257 + len(ByteTokenizer.SPECIALS)
+
+
+class Schemas(unittest.TestCase):
+    def test_parameters(self):
+        p = {"properties": {"p": TEXT}}
+        for params, want in ((p, "f,p"), ({**p, "additionalProperties": False, "required": ["p", "q"]}, "f,p:r"), ({"properties": {}}, "f"),
+                             ({**p, "additionalProperties": True}, "f*"), ({**p, "additionalProperties": {}}, "f*"), ({**p, "anyOf": []}, "f*"),
+                             ({"$ref": "#/x"}, "f*"), ({}, "f*"), (None, "f*"), ({"properties": {"a b": TEXT}}, "f*")):
+            with self.subTest(params=params):
+                self.assertEqual(G.functions([{"name": "f", "parameters": params}]), want)
+
+    def test_names(self):
+        self.assertEqual(G.functions([WEATHER, {"type": "function", "function": WEATHER}], ["get_weather", "old"]),
+                         WEATHER_TEXT + ";old*")
+        for name in ("a>b", "a;b", "a b", "", None):
+            self.assertIsNone(G.functions([WEATHER, {"name": name}]))
+        self.assertEqual(G.engine_key({G.KEY: "a client's own value\nGEN 1"}), "")
+
+
+class Engine(MockEngine):
+    info = {"tool_guard": "1"}
+
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None):
+        self.key = G.engine_key(sampling)
+        yield from super().generate(ids, max_new, sampling, cancel, embeddings)
+
+
+class Requests(unittest.TestCase):
+    def setUp(self):
+        tok = TagTokenizer()
+        self.engine = Engine(tok, "ok", max_context=16384)
+        self.svc = Service(self.engine, tok, TEMPLATE)
+        self.httpd = serve(self.svc, port=0)
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+
+    def key(self, switch="1", **kw):
+        body = {"messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none",
+                "tools": [{"type": "function", "function": WEATHER}], **kw}
+        req = urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}/v1/chat/completions",
+                                     data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        with mock.patch.dict(os.environ, {"STRATA_TOOL_GUARD": switch}), urllib.request.urlopen(req, timeout=30) as r:
+            r.read()
+        return self.engine.key
+
+    def test_which_requests(self):
+        call, named = TagTokenizer.CALL, {"type": "function", "function": {"name": "get_weather"}}
+        self.assertEqual(self.key(), f" tool_guard={call}:-1!{WEATHER_TEXT}")
+        self.assertEqual(self.key(reasoning_effort="high"), f" tool_guard={call}:{TagTokenizer.THINK_END}!{WEATHER_TEXT}")
+        for kw in ({"tool_choice": "auto"}, {"tool_choice": {"type": "auto"}}):
+            self.assertIn("get_weather", self.key(**kw))
+        for kw in ({"switch": "0"}, {"tools": []}, {"tool_choice": "none"}, {"tool_choice": named}, {"tool_choice": "required"}):
+            with self.subTest(kw=kw):
+                self.assertEqual(self.key(**kw), "")
+        self.svc.undeclared_tool_calls = "call"
+        self.assertEqual(self.key(), "")
+        self.svc.undeclared_tool_calls, self.engine.info = "text", {}     # an older engine, or one with --batch
+        self.assertEqual(self.key(), "")
