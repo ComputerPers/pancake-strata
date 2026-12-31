@@ -426,6 +426,7 @@ from serve import lifeline  # noqa: E402
 from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
 from serve import tune as tune_api  # noqa: E402  (STRATA_TUNE)
 from serve import conv_router  # noqa: E402  (STRATA_CONV_ROUTE)
+from serve import gen_line  # noqa: E402  (STRATA_GEN_LINE_CACHE)
 from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
 from serve import trailing_reminder  # noqa: E402  (STRATA_TRAILING_REMINDER)
 from serve import startup_warm  # noqa: E402
@@ -4386,7 +4387,12 @@ class StrataEngine:
             if embeddings or int(max_new) != 0:
                 raise ValueError("prefill_only is a text prompt and max_new 0")
             head = "GEN 0 prefill=1"
-        line = f"{head} {','.join(str(int(t)) for t in ids)}\n"   # (a bad id stays the request's own ValueError)
+        if gen_line.ON:                                  # STRATA_GEN_LINE_CACHE: the same text, an earlier prompt's join reused
+            if getattr(self, "gen_lines", None) is None:
+                self.gen_lines = gen_line.GenLineCache()
+            line = f"{head} {self.gen_lines.join(ids)}\n"
+        else:
+            line = f"{head} {','.join(str(int(t)) for t in ids)}\n"   # (a bad id stays the request's own ValueError)
         try:
             with (getattr(self, "wlock", None) or contextlib.nullcontext()):
                 self.proc.stdin.write(line)
@@ -15293,6 +15299,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                                              or getattr(svc, "family", None) in ("qwen4", "hy4-flash"))))
     tune_api.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TUNE (off by default)
     conv_router.configure(switches, tune_api.TUNE_ON, say=lambda m: print(m, flush=True))   # STRATA_CONV_ROUTE (off by default)
+    gen_line.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_GEN_LINE_CACHE (off by default)
     aux_placement.apply(env=switches)                   # STRATA_SERVER_CPUS (off by default): the server's threads move, its children do not
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned
