@@ -147,6 +147,16 @@ void iq256_rows_v(int, int, const uint8_t*, size_t, int, const void* const*, int
 void iq256_gu_rows(int, const uint8_t*, size_t, size_t, int, const void* const*, int, float* const*, int, int) {
     unsupported("the AVX-2 i-quant kernel");
 }
+int iq3s_mr_mode() noexcept { return 0; }   // (STRATA_CPU_IQ3S_MULTIROW: an AVX2 kernel)
+bool iq3s_mr_supported(int) noexcept { return false; }
+void iq3s_mr_gu_rows(bool, int, const uint8_t*, size_t, size_t, int, const void* const*, int, float* const*, int, int) {
+    unsupported("the AVX-2 decode-once IQ3 kernel");
+}
+Iq3sMrCounters iq3s_mr_counters() noexcept { return {}; }
+int iq3s_mr_line(char* buf, size_t cap, const Iq3sMrCounters&) noexcept {
+    if (cap > 0) buf[0] = '\0';
+    return 0;
+}
 void iq256_rows(int, const uint8_t*, size_t, int, const void* const*, int, float* const*, int, int) {
     unsupported("the AVX-2 i-quant kernel");
 }

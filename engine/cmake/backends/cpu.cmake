@@ -698,6 +698,12 @@ macro(strata_cpu_native_experts)
     target_link_libraries(iq_rows_hash_opts PRIVATE strata_kernels_cpu)
     target_include_directories(iq_rows_hash_opts PRIVATE third_party/ggml)
     target_compile_definitions(iq_rows_hash_opts PRIVATE STRATA_CPU_UNROLL_HINTS=1 STRATA_CPU_GRID_GPR=1)
+    # STRATA_CPU_IQ3S_MULTIROW: the decode-once IQ3_S / IQ3_XXS gate/up rows bit for bit against iq256_gu_rows and the exact one-token rows;
+    # --dispatch: a hash of native_gu_rows; --bench: us per block-row and per token-row
+    add_executable(iq3s_mr_parity src/kernels/cpu/iq3s_mr_parity.cpp)
+    target_link_libraries(iq3s_mr_parity PRIVATE strata_kernels_cpu)
+    add_test(NAME iq3s_mr_parity COMMAND iq3s_mr_parity)
+    set_tests_properties(iq3s_mr_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
     add_test(NAME iq_rows_hash COMMAND iq_rows_hash --write ${CMAKE_CURRENT_BINARY_DIR}/iq_rows_hash.txt)
     add_test(NAME iq_rows_hash_opts COMMAND iq_rows_hash_opts --check ${CMAKE_CURRENT_BINARY_DIR}/iq_rows_hash.txt)
     set_tests_properties(iq_rows_hash PROPERTIES SKIP_RETURN_CODE 77 FIXTURES_SETUP iq_rows_hash_file)

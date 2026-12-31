@@ -194,6 +194,7 @@ bool conversation_session_zero_prefix(SessionState& s, const ModelGeometry& g, i
 #endif
 #include "strata/core/native_dense.hpp"
 #include "strata/program/adapt_cost_guard.hpp"
+#include "strata/kernels/cpu/iq_avx2.hpp"   // STRATA_CPU_IQ3S_MULTIROW: the start line and the per-request counters
 #include "strata/program/adapt_decay.hpp"
 #include "strata/program/kmiss_tier.hpp"   // STRATA_ADAPT_KMISS (LEADS.md Z14, MOD_PLAN item 14)
 #include "strata/program/prompt_tail.hpp"   // STRATA_PROMPT_TAIL (LEADS.md Part Q2)
@@ -24546,6 +24547,9 @@ int main(int argc, char** argv) {
                                  "(up to x%d) - %s\n", cgd.cfg().mode, 100.0 * cgd.cfg().share, cgd.cfg().lo, cgd.cfg().mult_max,
                          cgd.cfg().mode == 2 ? "in every mode" : "with the experts resident in RAM only");
         const auto cg_live = [&] { return cgd.on() && adapt_active_slots <= 1 && cgd.active(src.complement_ready()); };
+#ifdef STRATA_NATIVE_EXPERTS
+        const int iq3s_mr = strata::kernels::cpu::iq3s_mr_mode();   // STRATA_CPU_IQ3S_MULTIROW (off by default; iq_avx2.hpp): its start line, then one line per request
+#endif
         // the VRAM tier follows the conversation (the same rule as the speculative loop below)
         auto adapt = [&](const std::vector<float>& usage_snap) -> bool {
             if (!pending.empty()) return true;   // the previous swaps are still in flight
@@ -38211,6 +38215,9 @@ int main(int argc, char** argv) {
             double dt_run = 0, dt_commit = 0, dt_draft = 0;
             double dt_adapt_wait = 0, dt_adapt_join = 0;   // the tier's wait before a window / join after the draft (ms, summed)
             if (cgd.on()) cgd.request_begin();
+#ifdef STRATA_NATIVE_EXPERTS
+            const strata::kernels::cpu::Iq3sMrCounters iq3s_mr_from = iq3s_mr > 0 ? strata::kernels::cpu::iq3s_mr_counters() : strata::kernels::cpu::Iq3sMrCounters{};
+#endif
             const int64_t dt_sw0 = ajob ? a_swapped : adapt_nswaps;
             int64_t dec_windows = 0, dec_T = 0;
             // STRATA_MASK_STATS=1 (plan 3-4): this request's mask windows - MQ exchanges, the average rows asked
@@ -41880,6 +41887,12 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata serve: STRATA_ADAPT_COST_GUARD: %s\n",
                              strata::program::AdaptCostGuard::line(std::min(o.adapt_swaps, cgd.cap()), o.adapt_every * cgd.mult(), cgd.request_cost_pw(),
                                                                    cgd.request_share()).c_str());
+#ifdef STRATA_NATIVE_EXPERTS
+            if (iq3s_mr > 0) {   // STRATA_CPU_IQ3S_MULTIROW: nothing when no IQ3 expert ran on the CPU
+                char mr_buf[512];
+                if (strata::kernels::cpu::iq3s_mr_line(mr_buf, sizeof mr_buf, iq3s_mr_from) > 0) std::fprintf(stderr, "strata serve: %s\n", mr_buf);
+            }
+#endif
             if (dec_timing && dec_windows > 0) {
                 const DecSnap d1 = dec_snap();
                 const double w = (double) dec_windows, L = (double) g.n_layers;
