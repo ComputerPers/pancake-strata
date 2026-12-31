@@ -5,7 +5,7 @@ cut from upstream; `pkg/pancake-0240` holds all of them.
 
 | feature | branch | switch | what it does | source |
 |---|---|---|---|---|
-| GDN alpha/beta 4-warp kernel | `feat/gdn-ab-hip` | `STRATA_GDN_AB_HIP=1` | faster verify for T<=8 on gfx1100 (HIP) | pancake |
+| GDN alpha/beta 4-warp kernel | `feat/gdn-ab-hip` | `STRATA_GDN_AB_HIP=1` | faster verify for T<=8 on gfx1100 (HIP) | AlligatorDan/Strata-7900XTX b0c441354 (MIT) |
 | packed Q6_K head threshold | `feat/q6-packed-min-cols` | `STRATA_Q6_PACKED_MIN_COLS=N` | below N columns read the GGUF layout | pancake |
 | grammar for tool calls / JSON | `feat/grammar-clean` | `--grammar on` | holds a call or JSON reply to its schema; written for Strata, no third-party code | pancake; request format and server side after basalt d64768699, 02e1006fe, 011e13d72 |
 | swap budget hill climb | `feat/adapt-swaps-auto` | `STRATA_ADAPT_SWAPS_AUTO=1` | swaps per round chosen online | idea: Pie (UC Berkeley) |
@@ -31,6 +31,26 @@ and commits are in [HOW_IT_WORKS.md](../../docs/HOW_IT_WORKS.md).
 
 The list that ports are checked against is [bench/guard/ledger.json](../guard/ledger.json). A new feature adds its entry there in the same pull
 request; see [bench/guard/README.md](../guard/README.md).
+
+## Settings measured on the v0.2.48 base (2026-12-31)
+
+`winners` in [profile-qwen4-gfx1100.json](profile-qwen4-gfx1100.json), on top of its base settings: `STRATA_XTX_Q4_PF=fp16`, `STRATA_PA_PAIRS=1`,
+`STRATA_XTX_FUSE=7782399`, `STRATA_MTP_LOOKUP_SKIP=8`, `STRATA_MTP_LOOKUP_SKIP_FULL=24`, `STRATA_SCORES_THREAD_F16=1`. `STRATA_VERIFY_DEVICE_HITS`
+is on by default for Qwen4 on gfx1100.
+
+Qwen4-35B-A3B UD-IQ4_XS on an RX 7900 XT (20 GB), ROCm 10.2, Ryzen 9 5950X, two starts each, tok/s:
+
+| case | fork on 0.2.47, same settings | fork on 0.2.48 |
+|---|---|---|
+| prompt, 8K tokens | 5,530 / 5,550 | 5,884 / 5,834 |
+| prompt, 28K tokens | 5,927 / 5,911 | 6,154 / 6,208 |
+| prompt, 2.9K tokens (edit) | 5,078 / 5,133 | 5,006 / 5,014 |
+| decode, edit | 392.5 / 387.3 | 386.3 / 385.1 |
+| decode, code | 189.3 / 193.3 | 198.0 / 191.1 |
+| decode after 28K tokens | 141.2 / 144.2 | 148.4 / 149.6 |
+
+Quality, `force_check.py` on 48 prompts written by another model (11,920 rows), all of these settings against none of them, two runs each:
+-0.008 and -0.210 points of mismatches, PASS twice, 0 non-finite. The prompt switches and the joined launches change output bits.
 
 ## Compare against stock
 
