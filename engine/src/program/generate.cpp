@@ -111,6 +111,7 @@
 #include "strata/core/slot_gdn_vmm.hpp"
 #include "strata/program/telemetry_format.hpp"
 #include "strata/program/route_prior_guard.hpp"
+#include "strata/program/tier_miss_budget.hpp"
 
 namespace strata::core {
 bool conversation_kv_restore_prefix_inplace(const ConversationKv& image, const QsaState& st, const ModelGeometry& g,
@@ -24544,6 +24545,21 @@ int main(int argc, char** argv) {
         strata::program::KMissTier kmiss = strata::program::KMissTier::from_env();
         if (kmiss.on() && o.adapt_every > 0 && o.adapt_swaps > 0)
             std::fprintf(stderr, "strata serve: STRATA_ADAPT_KMISS=%d,%d\n", kmiss.k(), kmiss.w());
+        // STRATA_TIER_MISS_BUDGET=b + STRATA_TIER_MISS_FILE=<table> (opt-in, placement only; tier_miss_budget.hpp): the experts that carry the least gate
+        // weight, a share b of each layer's, stay out of the GPU cache: never admitted, a resident one the first victim
+        strata::program::TierMissBudget tmiss;
+        if (const double mb = strata::program::TierMissBudget::parse_budget(::strata::program::RuntimeConfig::value("STRATA_TIER_MISS_BUDGET")); mb > 0.0) {
+            const char* mf = ::strata::program::RuntimeConfig::value("STRATA_TIER_MISS_FILE");
+            const char* off = o.adapt_every <= 0 || o.adapt_swaps <= 0 ? "the adaptive tier is off"
+                              : mf == nullptr || mf[0] == '\0'         ? "it needs STRATA_TIER_MISS_FILE, a gate importance table"
+                              : !tmiss.load_file(mf)                    ? "STRATA_TIER_MISS_FILE cannot be read or is not a gate importance table"
+                              : !tmiss.shape_matches(g.n_layers, g.n_expert) ? "STRATA_TIER_MISS_FILE is of another model (layers x experts)" : nullptr;
+            if (off != nullptr) tmiss.clear();
+            else tmiss.build(mb);
+            if (off != nullptr) std::fprintf(stderr, "strata serve: STRATA_TIER_MISS_BUDGET=%g: off: %s\n", mb, off);
+            else std::fprintf(stderr, "strata serve: STRATA_TIER_MISS_BUDGET=%g: %lld of %lld experts stay out of the GPU cache (never admitted, evicted first; placement only)\n",
+                              mb, (long long) tmiss.n_stay_out(), (long long) (g.n_layers * g.n_expert));
+        }
         // STRATA_ADAPT_COST_GUARD=1|2 (off by default; adapt_cost_guard.hpp): the tier's swaps and round period held to their measured cost.  In the loop of one
         // conversation at a time; the batch loop keeps its own budget.
         strata::program::AdaptCostGuard cgd = strata::program::AdaptCostGuard::from_env();
@@ -24553,11 +24569,14 @@ int main(int argc, char** argv) {
                          cgd.cfg().mode == 2 ? "in every mode" : "with the experts resident in RAM only");
         const auto cg_live = [&] { return cgd.on() && adapt_active_slots <= 1 && cgd.active(src.complement_ready()); };
         // the VRAM tier follows the conversation (the same rule as the speculative loop below)
-        auto adapt = [&](const std::vector<float>& usage_snap) -> bool {
+        auto adapt = [&](const std::vector<float>& usage_all) -> bool {
             if (!pending.empty()) return true;   // the previous swaps are still in flight
+            std::vector<float> usage_masked;
+            if (tmiss.on()) { usage_masked = usage_all; tmiss.mask(usage_masked); }   // STRATA_TIER_MISS_BUDGET (the peers and helpers keep the real counts)
+            const std::vector<float>& usage_snap = tmiss.on() ? usage_masked : usage_all;
             sbud.round(o.adapt_every);
             if (kmiss.on()) kmiss.observe(usage_snap, host_res.data());   // the counts grown since the last round's end
-            if (remote_opt && !remote_opt->adapt(usage_snap, host_res, pending, o.adapt_swaps, *srcp)) return false;
+            if (remote_opt && !remote_opt->adapt(usage_all, host_res, pending, o.adapt_swaps, *srcp)) return false;
             const bool zs_on = adapt_zero_stall;
             if (zs_on) {
                 promo_cd.resize((size_t) std::max<int64_t>(0, xcache.full_slots()));
@@ -24925,7 +24944,7 @@ int main(int argc, char** argv) {
                 std::vector<int32_t> r0 = host_res;
                 for (const auto& [i, slot] : pending) r0[(size_t) i] = slot;   // swapped into the primary already
                 std::string perr;
-                if (!peer.adapt(usage_snap.data(), r0.data(),
+                if (!peer.adapt(usage_all.data(), r0.data(),
                                 o.peer_adapt_swaps >= 0 ? o.peer_adapt_swaps : o.adapt_swaps, perr)) {
                     std::fprintf(stderr, "strata serve: %s\n", perr.c_str());
                     return false;
@@ -25246,8 +25265,9 @@ int main(int argc, char** argv) {
                     ++a_rounds;
                     a_t0 = Clock::now();
                     sbud.round(o.adapt_every);
-                    if (kmiss.on()) kmiss.observe(drive.d.usage, host_res.data());   // before the decay
                     a_usage = drive.d.usage;
+                    if (tmiss.on()) tmiss.mask(a_usage);   // STRATA_TIER_MISS_BUDGET
+                    if (kmiss.on()) kmiss.observe(a_usage, host_res.data());   // before the decay
                     a_res = host_res;
                     // #477: the routing counted, as adapt() counts it (--expert-profile-save; else `heat` is empty)
                     for (size_t i = 0; i < heat.size(); ++i) heat[i] += (double) drive.d.usage[i];
