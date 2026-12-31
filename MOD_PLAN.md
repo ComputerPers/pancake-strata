@@ -62,7 +62,7 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 1. Machine queue, one engine at a time, in this order:
    1. STRATA_SUFFIX_V3: speed done, long edits +8 to +16.5 % and nothing else slower (T-2502, T-2503); a text check with --deterministic runs after step 9
    2. tests of the small fixes; build and quality run of the 0.2.48 fork
-   3. repeat of T-2499 for #12802
+   3. repeat of T-2499 for #12802: done, holds (T-2507)
    4. #11480, #11481, #11483 on 0.2.48
    5. grammar guard: four builds, unit tests, live test of 412 requests per arm
    6. hipBLASLt table
