@@ -1,11 +1,42 @@
-# pancake main: upstream Strata v0.2.48 + opt-in ported features (2026-12-31)
+# pancake: Strata v0.2.48, tuned for the Radeon RX 7900 XT
 
-The features, their switches, credits and measured results are in [bench/pancake/README.md](bench/pancake/README.md).
+pancake is upstream [Strata](https://github.com/Niko1221/Strata) plus speed work for AMD cards. Without its switches it takes upstream's code paths,
+with one exception: `STRATA_VERIFY_DEVICE_HITS` is on by default for Qwen4 on gfx1100 (upstream PR #12825).
+Install and use it as [README.md](README.md) describes; build the engine from this tree.
 
-**Every port runs the performance guard before it is merged:** `python tools/perf_guard.py check`, then `python tools/perf_guard.py run --model NAME --exe ENGINE`,
-and it is merged on exit code 0 only. The guard, its baselines and the list of features that a port must not lose are in
-[bench/guard/README.md](bench/guard/README.md).
+## Speed
 
-The earlier fork (its engine kernels, tools/pancake, configs) is not in this tree. It is kept at tag `main-before-port-2026-12-24`.
-README-PANCAKE.md, README-7900XTX.md, MOD_PLAN.md, LEADS.md and TEST_LEDGER.md below describe that earlier fork: their
-switches and numbers apply to the tag, not to this tree.
+Qwen4-35B-A3B UD-IQ4_XS, RX 7900 XT 20 GB, ROCm 10.2, Ryzen 9 5950X. Mean of two starts, tok/s, measured on 2026-12-31 in separate sessions of the
+same day, so take the difference as a guide.
+
+| decode | upstream v0.2.48 | pancake with its settings |
+|---|---|---|
+| editing a file | 345 | 386 |
+| writing code | 168 | 195 |
+| explaining | 177 | 196 |
+| after an 8K prompt | 152 | 178 |
+| after a 28K prompt | 135 | 149 |
+
+Quality on 48 prompts (11,920 positions): PASS twice, no non-finite value. The settings change output bits.
+
+To use them: `winners` in [bench/pancake/profile-qwen4-gfx1100.json](bench/pancake/profile-qwen4-gfx1100.json), on top of its base settings.
+
+## Where things are
+
+- [bench/pancake/README.md](bench/pancake/README.md): every feature, its switch, its source and what was measured
+- [bench/guard/README.md](bench/guard/README.md): the performance guard. Every port runs `python tools/perf_guard.py check`, then
+  `python tools/perf_guard.py run --model NAME --exe ENGINE`, and is merged on exit code 0 only
+- Branch `docs-research-2026-12-27`: the current plan (MOD_PLAN.md), all measurements (TEST_LEDGER.md) and what did not work
+  (pancake-docs/research/negative-results-2026-12-31.md)
+
+## In work
+
+| model | state |
+|---|---|
+| Agnes 3.1 Flash | geometry and pack tools written, first build and load under way |
+| Mistral 5 Nano (NemoChonk) | upstream already runs it on AMD; baseline on the RX 7900 XT is next |
+
+## The earlier fork
+
+Its engine kernels, tools and configs are kept at tag `main-before-port-2026-12-24`. The copies of MOD_PLAN.md and TEST_LEDGER.md in this tree
+describe that fork: their switches and numbers apply to the tag.

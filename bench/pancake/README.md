@@ -1,4 +1,4 @@
-# pancake package on upstream Strata v0.2.41
+# pancake package on upstream Strata v0.2.48
 
 Every feature is opt-in: without its switch the code path is upstream's. Each one also lives alone on a `feat/*` branch
 cut from upstream; `pkg/pancake-0240` holds all of them.
