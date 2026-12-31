@@ -30,6 +30,7 @@
 #include <immintrin.h>
 
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -43,6 +44,18 @@
 #define STRATA_AVXVNNI_FN __attribute__((target("avxvnni")))
 #else
 #define STRATA_AVXVNNI_FN
+#endif
+
+// STRATA_CPU_UNROLL_HINTS (CMake option, default OFF): `#pragma GCC unroll N` on the loops of iq_avx2_rows.inl whose accumulator
+// array is indexed by the loop variables (`acci[t][(2 * j + half) % A]`, `acc[t][h % CH]`).  Rolled, the index is a run-time value
+// and the compiler may keep the array on the stack, a store and a load around every add; unrolled, each slot is a register.  A hint
+// changes no operation and no order, so the bits are the same (iq_rows_hash).  Nothing where the option is off or the compiler is
+// not GCC 8 or later / Clang.  The idea is qwertie/Strataq's (4f8001a782, MIT).
+#if defined(STRATA_CPU_UNROLL_HINTS) && (defined(__clang__) || (defined(__GNUC__) && __GNUC__ >= 8))
+#define STRATA_PRAGMA_(x) _Pragma(#x)
+#define STRATA_CPU_UNROLL(n) STRATA_PRAGMA_(GCC unroll n)
+#else
+#define STRATA_CPU_UNROLL(n)
 #endif
 
 namespace strata::kernels::cpu {
@@ -532,8 +545,22 @@ void iq256_rows_v(int variant, int type, const uint8_t* w, size_t row_bytes, int
     else plain::dot_type<false>(type, nt, w, row_bytes, n, act, out, r0, r1);
 }
 
+// The build options of this file say once that they are compiled in (the engine's own entries below call it; nothing in a default build).
+#if defined(STRATA_CPU_UNROLL_HINTS)
+static void rows_build_options_line() {
+    static const bool said = [] {
+        std::fprintf(stderr, "strata: STRATA_CPU_UNROLL_HINTS (build option): the AVX2 i-quant expert rows are built with unroll hints (the same bits)\n");
+        return true;
+    }();
+    (void) said;
+}
+#else
+static inline void rows_build_options_line() {}
+#endif
+
 void iq256_gu_rows(int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, const void* const* act, int nt,
                    float* const* ff, int r0, int r1) {
+    rows_build_options_line();
     iq256_gu_rows_v(iq256_variant(), type, blob, gu_row, up_off, n, act, nt, ff, r0, r1);
 }
 
@@ -546,6 +573,7 @@ bool iq256x_supported(int type) noexcept { return type == 16 || type == 17 || ty
 
 void iq256x_gu_rows(int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, const void* const* act, int nt,
                     float* const* ff, int r0, int r1) {
+    rows_build_options_line();
     const int variant = iq256_variant();
     const bool g = (variant & kIq256Gather) != 0;
 #if STRATA_AVXVNNI
