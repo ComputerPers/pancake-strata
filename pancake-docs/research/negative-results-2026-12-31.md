@@ -76,3 +76,10 @@ Rule taken from this: an arm counts only with a log line or a counter that prove
 ## Huge pages for the expert arena (T-2488)
 
 - `STRATA_ARENA_THP_SLACK=1` was written after two loads of Flash-Next stalled the box on 0.2.45. On 0.2.47 the stall could not be reproduced: Flash-Next no longer asks for huge pages in that state, and with Qwen4 the request cost 0.5 to 4.4 s of stalls but no load time. Not sent upstream.
+
+## On top of the 0.2.47 winners (T-2489 to T-2492)
+
+- `STRATA_HIP_LEVELS=1`: it engages (390 of 1,493 programs beside another one) and loses 6 to 7 % in decode.
+- `STRATA_SH_STREAM=0 STRATA_SIDE_MIXER=0`, so that every group of `STRATA_XTX_FUSE` can run: loses 5 % in edits. The branches are worth more than the last joins.
+- `STRATA_ADAPT_OVERLAP=1` with `STRATA_VERIFY_DEVICE_HITS=1`: same speed as without the overlap.
+- A test that proved nothing: the first repeatable-text run of `STRATA_VERIFY_DEVICE_HITS` had `--pcie-frac 1` (the repeatable mode's default) and never printed the line that the switch prints when it plans hits. 32 of 32 equal answers there say nothing. Check the start-up line before reading a result.
