@@ -347,6 +347,29 @@
    ]
   },
   {
+   "id": "pin-park-tokens",
+   "what": "a long branch past a pinned shared prefix is parked instead of dropped",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_PIN_PARK_TOKENS": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "strata serve: STRATA_PIN_PARK_TOKENS=%lld"
+   },
+   "log_proof": "STRATA_PIN_PARK_TOKENS=\\d+",
+   "gain": null,
+   "gain_note": "Not measured",
+   "protected_by": [
+    "resume"
+   ]
+  },
+  {
    "id": "q36-experts-used",
    "what": "Qwen3.6: fewer routed experts per token than the file asks for (lossy)",
    "status": "carried",
