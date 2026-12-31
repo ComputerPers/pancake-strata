@@ -1601,5 +1601,5 @@ The engine flags named here are provisional until the engine's own list is final
 | `--dry-run / --plan-json / --no-interactive` | print the install-tier plan (text or JSON for the Windows setup / app) and change nothing; --no-interactive never asks the tier questions | setup-flag | opt-in |
 | `STRATA_INSTALL_TIER` | exact / balanced / max: overrides the tier at a setup run (above the remembered one) and, at a server start, the env members of the run config's tier; a variable you set yourself always wins over a tier member | env | opt-in |
 | `STRATA_TIER_BUILD_OPTS` | the build options the binary has (for example STRATA_MMQ), when BUILD.json does not say: a tier member that needs a build option is skipped unless it is listed | env | opt-in |
-| `STRATA_TOOL_GUARD` | 1 holds a tool call to the request's tools (tool and parameter names, required parameters): the engine draws a token that leaves them again from those that stay. Serial path of a CUDA or HIP engine; docs/DETAILS.md | env | opt-in |
+| `STRATA_TOOL_GUARD` | 1 holds a tool call to the request's tools (tool and parameter names, required parameters, integer / number / boolean / enum values): the engine draws a token that leaves them again from those that stay. Serial path of a CUDA or HIP engine; docs/DETAILS.md | env | opt-in |
 

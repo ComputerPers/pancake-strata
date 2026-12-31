@@ -31,6 +31,24 @@ class Schemas(unittest.TestCase):
             with self.subTest(params=params):
                 self.assertEqual(G.functions([{"name": "f", "parameters": params}]), want)
 
+    def test_values(self):
+        integer, null = {"type": "integer"}, {"type": "null"}
+        root = {"$defs": {"unit": {"enum": ["c", "f"]}, "a/b": integer, "loop": {"$ref": "#/$defs/loop"}, "text": TEXT}}
+        for schema, want in (
+                (integer, ":i"), ({"type": "number"}, ":n"), ({"type": "boolean"}, ":w:true|True|false|False"),
+                ({"type": ["integer", "null"]}, ":iw:null|None"), ({"anyOf": [integer, null]}, ":iw:null|None"),
+                ({"oneOf": [{"type": "number"}, {"$ref": "#/$defs/unit"}]}, ":nw:c|f"),
+                ({"$ref": "#/$defs/unit"}, ":w:c|f"), ({"$ref": "#/$defs/a~1b"}, ":i"), ({"const": None}, ":w:null|None"),
+                ({"type": "string", "enum": ["a b", "x|y", "a:b,c;d=!", 3]}, ":w:a%20b|x%7Cy|a%3Ab%2Cc%3Bd%3D%21|3"),
+                # free: what the tags could not carry as itself, and every schema beyond a plain value
+                (TEXT, ""), ({"type": ["string", "null"]}, ""), ({"anyOf": [TEXT, null]}, ""), ({"type": "array", "items": integer}, ""),
+                ({"type": "object"}, ""), ({"enum": ["<b>"]}, ""), ({"enum": [""]}, ""), ({"enum": []}, ""), ({"enum": [1.5]}, ""),
+                ({"enum": [["a"]]}, ""), ({"enum": 3}, ""), ({"anyOf": [integer, {"enum": ["3 m"]}]}, ""), ({"anyOf": []}, ""),
+                ({"allOf": [integer]}, ""), ({"$ref": "#/$defs/loop"}, ""), ({"$ref": "#/$defs/no"}, ""), ({"$ref": "other.json"}, ""),
+                ({"$ref": "#/$defs/text"}, ""), ({}, ""), (True, ""), (None, ""), ({"type": 3}, ""), ({"type": []}, "")):
+            with self.subTest(schema=schema):
+                self.assertEqual(G.functions([{"name": "f", "parameters": {**root, "properties": {"p": schema}}}]), "f,p" + want)
+
     def test_names(self):
         self.assertEqual(G.functions([WEATHER, {"type": "function", "function": WEATHER}], ["get_weather", "old"]),
                          WEATHER_TEXT + ";old*")
@@ -74,6 +92,8 @@ class Requests(unittest.TestCase):
         for kw in ({"switch": "0"}, {"tools": []}, {"tool_choice": "none"}, {"tool_choice": named}, {"tool_choice": "required"}):
             with self.subTest(kw=kw):
                 self.assertEqual(self.key(**kw), "")
+        with mock.patch.object(G, "functions", side_effect=ValueError("odd")):      # unguarded, not refused
+            self.assertEqual(self.key(), "")
         self.svc.undeclared_tool_calls = "call"
         self.assertEqual(self.key(), "")
         self.svc.undeclared_tool_calls, self.engine.info = "text", {}     # an older engine, or one with --batch

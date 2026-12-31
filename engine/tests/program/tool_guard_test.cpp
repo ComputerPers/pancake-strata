@@ -19,7 +19,7 @@ static std::vector<std::string> vocab() {
 }
 static const std::vector<std::string> kPieces = vocab();
 
-static ToolGuard guard(const char* spec = "256:-1!get_weather,city:r,unit,days:r;long_name_and_more,x:r;long_name;open*") {
+static ToolGuard guard(const char* spec = "256:-1!get_weather,city:r,unit,days:r;typed,unit:w:celsius|fahrenheit|a%20b%7Cc,days:ri,temp:n,on:iw:true|null;long_name_and_more,x:r;long_name;open*") {
     ToolGuard g;
     std::string err;
     check(g.begin(spec, {kEos}, kPieces, err), "a spec is read");
@@ -88,6 +88,24 @@ int main() {
     // a value is free, its closing tag included when the call does not go on behind it
     passes(head + "<parameter=city>\n<b> </parameter> is a tag, </parameters> none, </</parameter>\n" + days + end);
     passes(head + days + "<parameter=city>\nif (a < b) </parameter></parameter>\n" + end);
+    // typed values: whole, with or without the newlines around them
+    const std::string typed = "<tool_call>\n<function=typed>\n", unit = typed + "<parameter=unit>\n";
+    passes(unit + "celsius\n</parameter>\n" + days + "<parameter=temp>\n-1.5e+3\n</parameter>\n<parameter=on>null</parameter>" + end);
+    passes(unit + "a b|c</parameter><parameter=temp>0</parameter><parameter=on> 7 </parameter>  " + days + end);
+    check(next(unit) == "acf" && next(unit + "cels") == "i", "an enum's letters");
+    stops(unit + "cel", "\n");
+    stops(unit + "celsius\n", "f");
+    stops(unit + "celsius\n</parameter>\n<", "/");
+    stops(unit + "celsius\n</parameter>\n", "x");
+    stops(typed + "<parameter=days>\n", "\"");
+    stops(typed + "<parameter=days>\n", "<");
+    stops(typed + "<parameter=days>\n3", ".");
+    stops(typed + "<parameter=days>\n0", "1");
+    stops(typed + "<parameter=days>\n-", "\n");
+    stops(typed + "<parameter=days>\n3\n", "4");
+    stops(typed + "<parameter=days>\n3", "<|im_end|>");
+    stops(typed + "<parameter=temp>\n1.", "\n");
+    stops(typed + "<parameter=on>\n", "f");
     // the end of the reply: refused in a call's tags, free inside a value
     stops(head + city, "<|im_end|>");
     passes(head + "<parameter=city>\nClu<|im_end|>");
@@ -104,7 +122,7 @@ int main() {
         check(kept(g, days.substr(2) + end) == days.substr(2) + end, "the call ends");
     }
     std::string err;
-    for (const char* bad : {"", "256", "x:-1!f", "256:-1", "256:-1!", "256:-1!f,a:z"})
+    for (const char* bad : {"", "256", "x:-1!f", "256:-1", "256:-1!", "256:-1!f,a:z", "256:-1!f,a:rt"})
         check(!ToolGuard().begin(bad, {kEos}, kPieces, err), "a bad spec is refused");
     std::printf("tool_guard_test: %d failed\n", failed);
     return failed == 0 ? 0 : 1;
