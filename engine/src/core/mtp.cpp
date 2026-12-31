@@ -20,6 +20,9 @@
 #include "strata/core/swarm_mtp.hpp"
 
 #include "strata/core/native_head.hpp"
+#if defined(STRATA_HAVE_Q5K_HEAD)
+#include "strata/kernels/head_fmt.hpp"
+#endif
 #include "strata/core/peer_experts.hpp"
 #include "strata/core/mtp_slim.hpp"
 #include "strata/core/xtx_fuse.hpp"
@@ -149,6 +152,12 @@ bool mtp_q8_sm60() {
     }();
     return on;
 }
+#if defined(STRATA_HAVE_Q5K_HEAD)
+bool mtp_proxy_env() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_MTP_PROXY"); return v != nullptr && v[0] == '1'; }();
+    return on;
+}
+#endif
 bool mtp_2tier_vocab_env() {
     static const bool on = [] {
         const char* v = std::getenv("STRATA_MTP_2TIER_VOCAB");
@@ -361,6 +370,10 @@ MtpDrafter::~MtpDrafter() {
         cudaFree(dhead_);
     }
     if (owns_draft_head_ && dvocab_) cudaFree(dvocab_);
+#if defined(STRATA_HAVE_Q5K_HEAD)
+    if (proxy_) cudaFree(proxy_);
+    if (proxy_scratch_) cudaFree(proxy_scratch_);
+#endif
     if (ev_chain_) cudaEventDestroy(ev_chain_);
     for (cudaEvent_t e : ev_step_) if (e) cudaEventDestroy(e);
     if (top4_scratch_) cudaFree(top4_scratch_);
@@ -1710,6 +1723,33 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
                 dhead_packed_in_place_ = true;
                 std::fprintf(stderr, "strata mtp: the draft head on the Pascal Q8_0 GEMV (STRATA_MTP_Q8_SM60=1)\n");
             }
+#if defined(STRATA_HAVE_Q5K_HEAD)
+            if (mtp_proxy_env()) {
+                // the greedy one-row step's pick in two stages (record_rest): a 2-bit copy of the subset's rows, 800 bytes a row
+                const strata::kernels::HeadFmt* const f = dhead_plain_ ? strata::kernels::head_fmt(dhead_type_) : nullptr;
+                if (f == nullptr || g_->n_embd != 2560 || top2_env()) {
+                    std::fprintf(stderr, "strata mtp: STRATA_MTP_PROXY=1 ignored (%s)\n",
+                                 top2_env() ? "STRATA_MTP_TOP2 reads the draft head's logits"
+                                            : "it needs a draft head of plain Q5_K, IQ4_XS, Q6_K or Q4_K rows of 2560 weights");
+                } else {
+                    const size_t pb = f->proxy_bytes(n_dvocab_), sb = f->proxy_scratch_bytes(n_dvocab_);
+                    if (cudaMalloc(&proxy_, pb) == cudaSuccess && cudaMalloc(&proxy_scratch_, sb) == cudaSuccess &&
+                        cudaMemset(proxy_scratch_, 0, sb) == cudaSuccess) {
+                        f->proxy_pack(dhead_, 0, n_dvocab_, proxy_, n_dvocab_, nullptr);
+                        cudaDeviceSynchronize();
+                        vram_ += (uint64_t) (pb + sb);
+                        std::fprintf(stderr, "strata mtp: STRATA_MTP_PROXY=1: greedy drafts are picked in two stages from a 2-bit copy of the "
+                                             "draft head (%.1f MiB; the window still checks every draft)\n", (double) (pb + sb) / 1048576.0);
+                    } else {
+                        (void) cudaGetLastError();
+                        if (proxy_) cudaFree(proxy_);
+                        if (proxy_scratch_) cudaFree(proxy_scratch_);
+                        proxy_ = proxy_scratch_ = nullptr;
+                        std::fprintf(stderr, "strata mtp: STRATA_MTP_PROXY=1 ignored (no VRAM for the draft head's copy)\n");
+                    }
+                }
+            }
+#endif
             if (mtp_2tier_vocab_env() && !dhead_packed_in_place_) {
                 vocab_tier_.init(dvocab_host_.data(), n_dvocab_, n_vocab_);
                 if (vocab_tier_.enabled())
@@ -1719,6 +1759,9 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
             }
         }
     }
+#if defined(STRATA_HAVE_Q5K_HEAD)
+    if (dhead_ == nullptr && mtp_proxy_env()) std::fprintf(stderr, "strata mtp: STRATA_MTP_PROXY=1 ignored (the draft layer has no vocabulary subset)\n");
+#endif
     if (slim && head_logits_ == nullptr) {
         const int64_t want_cols = strata::core::mtp_slim_head_logits_cols(
             true, n_vocab_, dhead_ != nullptr ? n_dvocab_ : 0);
@@ -2460,10 +2503,29 @@ bool MtpDrafter::record_rest(int step_row, cudaStream_t cs, std::string& err) {
         if (!q8_head) native_quantize_q8_1(sample_, xq_, (int) N, T, cs);
         const bool sub = dhead_ != nullptr;
         const int64_t nv = sub ? active_dvocab(tier_rec_) : n_vocab_;
+#if defined(STRATA_HAVE_Q5K_HEAD)
+        // STRATA_MTP_PROXY: ids (already token ids) and probabilities straight from the two-stage pick, no logits; the coupled sampler and
+        // the readers of the logits keep the path below
+        if (proxy_ != nullptr && sub && T == 1 && !coupled_rec_ && m_top4_tok_ == nullptr &&
+            strata::kernels::head_fmt(dhead_type_)->proxy_top1(proxy_, dhead_, xq_, (int) nv, n_dvocab_, dvocab_, out_ids_, probs_, proxy_scratch_, cs)) {
+            if (pre_next_forked && cudaStreamWaitEvent(cs, sh_join_, 0) != cudaSuccess) {
+                err = "mtp: dual-stream pre_next join wait failed";
+                return false;
+            }
+            g_mp.stamp(14, cs);
+            g_mp.stamp(15, cs);
+            return true;
+        }
+#endif
 #ifdef STRATA_Q4_LITE
         if (!sub && head_->is_split())
             head_->run_q8_split(xq_, head_logits_, T, cs);
         else
+#endif
+#if defined(STRATA_HAVE_Q5K_HEAD)
+        // ... and the logits of the steps it does not take (a coupled draft, two rows) on the format's own head kernel, the same bits
+        if (!(proxy_ != nullptr && sub && T <= 2 && dhead_type_ != 13 &&
+              strata::kernels::head_fmt(dhead_type_)->gemv(dhead_, xq_, head_logits_, (int) N, (int) nv, T, cs)))
 #endif
 #if defined(STRATA_USE_HIP)
         if (!(fz_xq_ != nullptr && sub && dhead_type_ == 2 && T == 1 && rdna_q40_head(dhead_, xq_, head_logits_, (int) N, (int) nv, cs)))

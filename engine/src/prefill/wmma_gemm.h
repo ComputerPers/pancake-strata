@@ -41,6 +41,9 @@ bool strata_pf_hcdown_exact_bf16(const uint16_t* X, int64_t ldx, const uint16_t*
                                  int64_t K, void* stream = nullptr);
 bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, int64_t ldw, float* Y, int64_t T,
                            int64_t N, int64_t K, int64_t ldy, float beta, void* stream = nullptr);
+/// For tests: the same with STRATA_PF_TILESEL's choice given by the caller.
+bool strata_pf_gemm_f16_ld_tiles(const uint16_t* X, int64_t ldx, const uint16_t* W, int64_t ldw, float* Y, int64_t T,
+                                 int64_t N, int64_t K, int64_t ldy, float beta, void* stream, bool tilesel);
 /// True when the products above can run on the current device (the gfx11 matrix cores).  Host code that pads an
 /// activation's row stride for them (STRATA_PF_PAD, prefill.cpp) must ask this first: on another card no kernel takes
 /// a padded X, and Gemm::native would have to copy the rows unpadded.

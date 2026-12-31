@@ -59,6 +59,16 @@
 #include "ggml-common-tq.h"   // APR trellis types (agention llama.cpp fork)
 #include "tq_lut_i8.cuh"       // int8 copy of the trellis codebook (one global scale) for the dp4a dot
 
+// STRATA_HIP_GLOBAL_WEIGHTS (CMake option, off by default; AMD, not gfx906): the grouped expert kernels read an expert's weights
+// through a pointer the compiler knows to be in device memory.  A grp_ptr[g] entry is a generic pointer to it, so a weight read is a
+// flat_load, which on RDNA3 counts as a local read too: a wait for local memory then also waits for the weights in flight.  Loads only,
+// the same bytes, so the same bits.  Unset, the macro is the plain cast.
+#if defined(STRATA_HIP_GLOBAL_WEIGHTS) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+#define STRATA_GBLOB(p) ((const uint8_t*) ((const __attribute__((address_space(1))) uint8_t*) (p)))
+#else
+#define STRATA_GBLOB(p) ((const uint8_t*) (p))
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -1270,10 +1280,19 @@ __device__ __forceinline__ int iq2_swar_neg(uint32_t g, uint32_t nib) {
 #endif
 }
 
+// STRATA_IQ_LUT_DUP (off by default, the same bits; the duplicated table of FLUTE, arXiv 2407.10960, own code): the IQ2_XXS
+// codebook (256 entries of 8 bytes) staged as 16 / DUPB copies.  Slot s of a row of 16 slots (128 bytes, one access of the
+// LDS's 32 banks) holds entry ((s >> 4) * DUPB) | (s & (DUPB - 1)) of copy (s & 15) / DUPB, so a copy lives in DUPB bank
+// pairs of its own.  A lane whose pointer is already at its copy reads entry i at lut_dup_slot<DUPB>(i): with DUPB = 1 the
+// 16 lanes of a sub-warp never meet in a bank.
+template<int DUPB>
+__device__ __forceinline__ int lut_dup_slot(int i) { return ((i / DUPB) << 4) | (i & (DUPB - 1)); }
+
 template<> inline constexpr bool kSplit<16> = true;
 template<> struct Split<16> {   // IQ2_XXS
     struct W { int g[8]; int ls; float dw; };
-    template<bool STAGE_GRID = false>
+    // DUPB > 0 (with STAGE_GRID): s_grid is the lane's copy of the duplicated codebook
+    template<bool STAGE_GRID = false, int DUPB = 0>
     __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ s_grid = nullptr) {
         const block_iq2_xxs* bq2 = (const block_iq2_xxs*) vbq + kbx;
         const int q2 = get_int_b2(bq2->qs, iqs);
@@ -1287,7 +1306,11 @@ template<> struct Split<16> {   // IQ2_XXS
             const uint32_t v = (aux32 >> (7 * k0 / 2)) & 0x7Fu;
             const uint32_t s = v | ((__popc(v) & 1u) << 7);
             uint32_t gx, gy;
-            if constexpr (STAGE_GRID) {
+            if constexpr (DUPB > 0) {
+                const uint2 grid_pos = ((const uint2*) s_grid)[lut_dup_slot<DUPB>((int) idx)];
+                gx = grid_pos.x;
+                gy = grid_pos.y;
+            } else if constexpr (STAGE_GRID) {
                 gx = s_grid[idx];
                 gy = s_grid[256 + idx];
             } else {
@@ -1790,6 +1813,11 @@ template<> struct S27<13> {   // Q5_K
         const uint8_t* m = sc + 2;
         return vec_dot_q5_K_q8_1_impl_vmmq(r.vl, r.vh, u, sc, m, r.dm, d8);
     }
+};
+template<> struct S27<23> {   // IQ4_XS (STRATA_Q4_GU_IQ4XS): Split<23>'s halves, the terms of Fmt<23>::dot
+    using W = Split<23>::W;
+    __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs) { return Split<23>::load<false>(vbq, kbx, iqs); }
+    __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) { return Split<23>::apply(r, bq8_1, iqs); }
 };
 template<> struct S27<7> {   // Q5_1
     struct W { int vl[VDR_Q5_1]; int qh; half2 dm; };
@@ -2673,7 +2701,7 @@ __global__ void __launch_bounds__(256) native_gu_kernel(const unsigned long long
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (blob == nullptr) {
             iq_record_null_expert();
             if (lane == 0) {
@@ -2727,7 +2755,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                 if (blob == nullptr) {
                     iq_record_null_expert();
                     if (t == 0) for (int e = e0; e < e1; ++e) dst[(size_t) e * L.n_ff + r] = 0.0f;
@@ -2774,7 +2802,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                 if (blob == nullptr) {
                     iq_record_null_expert();
                     if (t == 0) for (int e = e0; e < e1; ++e) dst[(size_t) e * L.n_ff + r] = 0.0f;
@@ -2823,7 +2851,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
                 for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                     const int e0 = grp_start[g], e1 = grp_start[g + 1];
                     if (e0 >= e1) continue;
-                    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                     if (blob == nullptr) {
                         iq_record_null_expert();
                         if (t == 0) for (int e = e0; e < e1; ++e) dst[(size_t) e * L.n_ff + r] = 0.0f;
@@ -2877,7 +2905,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                 if (blob == nullptr) {
                     iq_record_null_expert();
                     iq_zero_gu_rows(gate, up, (int) L.n_ff, (int) blockIdx.x * GU_ROWS, GU_ROWS, e0, e1, threadIdx.x, 256);
@@ -2935,7 +2963,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
             __shared__ uint32_t s_x[GRP_NC * 80 * 9];
             const block_q8_1* xs = reinterpret_cast<const block_q8_1*>(s_x);
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
-                const uint8_t* gp = (const uint8_t*) grp_ptr[g];
+                const uint8_t* gp = STRATA_GBLOB(grp_ptr[g]);
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
                 if (gp == nullptr) {
@@ -2999,7 +3027,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {   // the group stride, as native_gu_kernel
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (blob == nullptr) {
             iq_record_null_expert();
             if (lane == 0) for (int e = e0; e < e1; ++e) dst[(size_t) e * L.n_ff + r] = 0.0f;
@@ -3089,7 +3117,7 @@ __global__ void __launch_bounds__(256) native_down_kernel(const unsigned long lo
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {   // as native_gu_kernel
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (blob == nullptr) {
             iq_record_null_expert();
             if (lane == 0) for (int e = e0; e < e1; ++e) out[(size_t) ent_dst[e] * L.n_embd + r] = 0.0f;
@@ -3142,7 +3170,7 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                 if (blob == nullptr) {
                     iq_record_null_expert();
                     iq_zero_down_rows(out, ent_dst, (int) L.n_embd, (int) blockIdx.x * 32, 32, e0, e1, threadIdx.x, 256);
@@ -3200,7 +3228,7 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* gp = (const uint8_t*) grp_ptr[g];
+                const uint8_t* gp = STRATA_GBLOB(grp_ptr[g]);
                 if (gp == nullptr) {
                     iq_record_null_expert();
                     for (int rc = blockIdx.x; rc * 32 < L.n_embd; rc += gridDim.x) {
@@ -3257,7 +3285,7 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                 if (blob == nullptr) {
                     iq_record_null_expert();
                     iq_zero_down_rows(out, ent_dst, (int) L.n_embd, (int) blockIdx.x * 32, 32, e0, e1, threadIdx.x, 256);
@@ -3309,7 +3337,7 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                 if (blob == nullptr) {
                     iq_record_null_expert();
                     iq_zero_down_rows(out, ent_dst, (int) L.n_embd, (int) blockIdx.x * 16, 16, e0, e1, threadIdx.x, 256);
@@ -3359,7 +3387,7 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {   // the group stride, as native_gu_kernel
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (blob == nullptr) {
             iq_record_null_expert();
             iq_zero_down_rows(out, ent_dst, (int) L.n_embd, (int) blockIdx.x * 8, 8, e0, e1, threadIdx.x, 256);
@@ -3496,6 +3524,15 @@ constexpr int ED_HB = 20;       // q8_1 blocks of a down row (n_ff 640)
 template<int TG> struct EdGrid { static constexpr int words = 1; __device__ static void copy(uint32_t*, int) {} };
 template<> struct EdGrid<16> { static constexpr int words = 512;
     __device__ static void copy(uint32_t* s, int tid) { stage_iq2_split<256>(s, iq2xxs_grid, tid, 256); } };
+// STRATA_IQ_LUT_DUP: the same codebook as DUPC copies in lut_dup_slot's layout (all 256 threads; sync after)
+template<int DUPC>
+__device__ __forceinline__ void ed_grid_copy_dup_iq2xxs(uint32_t* s, int tid) {
+    static_assert(DUPC == 8 || DUPC == 16, "8 or 16 copies");
+    constexpr int B = 16 / DUPC;
+    const uint2* src = (const uint2*) iq2xxs_grid;
+    uint2* dst = (uint2*) s;
+    for (int i = tid; i < 256 * DUPC; i += 256) dst[i] = src[((i >> 4) * B) | (i & (B - 1))];
+}
 template<> struct EdGrid<17> { static constexpr int words = 1024;
     __device__ static void copy(uint32_t* s, int tid) { stage_iq2_split<512>(s, iq2xs_grid, tid, 256); } };
 template<> struct EdGrid<22> { static constexpr int words = 2048;
@@ -3557,8 +3594,9 @@ __device__ __forceinline__ void ed_load_u(const int4* __restrict__ s_u, int c, i
 
 // R gate/up rows against the NC staged entries, lane t of a 16-lane sub-warp: row_dot_80_sub16's tree (calls t,
 // t+32, t+64 into s; t+16, t+48 into s16; s = __fadd_rn(s, s16); xor 8-4-2-1), every call's weight part decoded once
-// per row and the entry's block loaded once per NC x R products.
-template<int TG, int R, int NC>
+// per row and the entry's block loaded once per NC x R products.  DUPB > 0 (STRATA_IQ_LUT_DUP, IQ2_XXS): s_grid is the lane's
+// copy of the duplicated codebook.
+template<int TG, int R, int NC, int DUPB = 0>
 __device__ __forceinline__ void ed_gu_rows(const uint8_t* const* wr, const int4* __restrict__ s_u,
                                            const float* __restrict__ s_ds, const uint32_t* __restrict__ s_grid, int t,
                                            float (&s)[R][NC]) {
@@ -3576,7 +3614,10 @@ __device__ __forceinline__ void ed_gu_rows(const uint8_t* const* wr, const int4*
         const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
         typename S::W w[R];
 #pragma unroll
-        for (int r = 0; r < R; ++r) w[r] = S::template load<true>(wr[r], kbx, iqs, s_grid);
+        for (int r = 0; r < R; ++r) {
+            if constexpr (DUPB > 0) w[r] = S::template load<true, DUPB>(wr[r], kbx, iqs, s_grid);
+            else w[r] = S::template load<true>(wr[r], kbx, iqs, s_grid);
+        }
 #pragma unroll
         for (int c = 0; c < NC; ++c) {
             int u[8];
@@ -3592,7 +3633,10 @@ __device__ __forceinline__ void ed_gu_rows(const uint8_t* const* wr, const int4*
         const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
         typename S::W w[R];
 #pragma unroll
-        for (int r = 0; r < R; ++r) w[r] = S::template load<true>(wr[r], kbx, iqs, s_grid);
+        for (int r = 0; r < R; ++r) {
+            if constexpr (DUPB > 0) w[r] = S::template load<true, DUPB>(wr[r], kbx, iqs, s_grid);
+            else w[r] = S::template load<true>(wr[r], kbx, iqs, s_grid);
+        }
 #pragma unroll
         for (int c = 0; c < NC; ++c) {
             int u[8];
@@ -3614,7 +3658,8 @@ __device__ __forceinline__ void ed_gu_rows(const uint8_t* const* wr, const int4*
 
 // gate/up: 16 sub-warps of 16 lanes, R rows each = 16 R rows per pass, `rb` rows per block (a multiple of 16 R; 2 n_ff
 // is one too, so a pass is whole or absent for the entire block).  Group stride as native_gu_multi_kernel.
-template<int TG, int R, int MINB>
+// DUPC (STRATA_IQ_LUT_DUP; IQ2_XXS at R 1): 1 = one copy of the codebook in LDS; 8 / 16 = that many (14 / 30 KB more a block).
+template<int TG, int R, int MINB, int DUPC = 1>
 #if defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__))
 __global__ void __launch_bounds__(256, (MINB == 4) ? 4 : MINB * 2) expdec_gu_kernel(
 #elif defined(__HIPCC__)
@@ -3632,14 +3677,19 @@ __global__ void __launch_bounds__(256, MINB) expdec_gu_kernel(
     if (blockIdx.y >= ng) return;
     STRATA_SHARED_ALIGN16(int4, s_u, ED_NC * 2 * ED_XB);
     __shared__ float s_ds[ED_NC * ED_XB];
-    STRATA_SHARED_ALIGN16_U32(s_grid_buf, EdGrid<TG>::words);
+    static_assert(DUPC == 1 || ((DUPC == 8 || DUPC == 16) && TG == 16 && R == 1), "the duplicated codebook is IQ2_XXS at R 1");
+    constexpr int DUPB = DUPC == 1 ? 0 : 16 / DUPC;
+    STRATA_SHARED_ALIGN16_U32(s_grid_buf, EdGrid<TG>::words * DUPC);
     const int tid = threadIdx.x;
-    EdGrid<TG>::copy(s_grid_buf, tid);   // visible after the staging's iq_sync_lds
+    if constexpr (DUPC > 1) ed_grid_copy_dup_iq2xxs<DUPC>(s_grid_buf, tid);   // visible after the staging's iq_sync_lds
+    else EdGrid<TG>::copy(s_grid_buf, tid);   // visible after the staging's iq_sync_lds
     const int sw = tid >> 4, t = tid & 15;
+    const uint32_t* s_grid_lane = s_grid_buf;
+    if constexpr (DUPC > 1) s_grid_lane += 2 * (t - t % DUPB);   // (the lane's copy starts at slot t - t % DUPB)
     const int nrow = 2 * (int) L.n_ff, n_ff = (int) L.n_ff;
     const int row_base = blockIdx.x * rb;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
         if (blob == nullptr) {
@@ -3664,7 +3714,7 @@ __global__ void __launch_bounds__(256, MINB) expdec_gu_kernel(
                 auto run = [&](auto nc) {
                     constexpr int NC = decltype(nc)::value;
                     float s[R][NC];
-                    ed_gu_rows<TG, R, NC>(wr, s_u, s_ds, s_grid_buf, t, s);
+                    ed_gu_rows<TG, R, NC, DUPB>(wr, s_u, s_ds, s_grid_lane, t, s);
 #pragma unroll
                     for (int c = 0; c < NC; ++c)
                         if (t == c)
@@ -3862,7 +3912,7 @@ __global__ void __launch_bounds__(256, STRATA_EXPDEC_MINB) expdec_down_kernel(co
     const int nrow = (int) L.n_embd;
     const int row_base = blockIdx.x * rb;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
-        const uint8_t* raw_blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* raw_blob = STRATA_GBLOB(grp_ptr[g]);
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
         if (raw_blob == nullptr) {
@@ -3930,7 +3980,7 @@ __global__ void __launch_bounds__(256, 4) sm86_down_iq4nl_clean_kernel(const uns
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (blob == nullptr) {
             iq_record_null_expert();
             iq_zero_down_rows(out, ent_dst, (int) L.n_embd, (int) blockIdx.x * 32, 32, e0, e1, tid, 256);
@@ -4045,7 +4095,7 @@ __global__ void __launch_bounds__(512) native_gu_swiglu_kernel(const unsigned lo
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (blob == nullptr) {
             iq_record_null_expert();
             iq_zero_hq_tile(hq, (int) (L.n_ff / 32), (int) blockIdx.x, e0, e1, threadIdx.x, 512);
@@ -4897,7 +4947,7 @@ __global__ void __launch_bounds__(256) s26_gu_l_kernel(const unsigned long long*
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row0 = blockIdx.x * GU_ROWS * RPW + warp;
     const bool live = row0 + GU_ROWS * (RPW - 1) < 2 * L.n_ff;
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 < e1) {
@@ -4997,7 +5047,7 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int r0 = blockIdx.x * 8 * RPW + warp;
     const bool live = r0 + 8 * (RPW - 1) < L.n_embd;
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 < e1) {
@@ -5103,7 +5153,9 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
 
 
 // S26: swiglu_entries_kernel + quantize_q8_1_kernel in one launch (the same h expression, then the same block quantizer,
-// contraction off so the product cannot fuse into the first sum); h is still written (it is the scratch the old pair used)
+// contraction off so the product cannot fuse into the first sum); h is still written (it is the scratch the old pair used);
+// WH false (STRATA_Q4_SWIGLU_NOH, where nothing reads h): not written
+template<bool WH = true>
 __global__ void s26_swiglu_q8_1_kernel(const float* __restrict__ gate, const float* __restrict__ up, float* __restrict__ h,
                                        block_q8_1* __restrict__ y, long long n) {
 #if defined(__HIPCC__)
@@ -5117,7 +5169,7 @@ __global__ void s26_swiglu_q8_1_kernel(const float* __restrict__ gate, const flo
 #else
     const float xi = __fmul_rn(g / (1.0f + __expf(-g)), up[i]);   // nvcc ignores the clang pragma: the product is rounded by hand, as swiglu_q8_1_entries_kernel does (#5100)
 #endif
-    h[i] = xi;
+    if constexpr (WH) h[i] = xi;
     float amax = fabsf(xi), sum = xi;
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
@@ -5137,7 +5189,7 @@ void s26_launch_l(const NativeExpertLayout& L, int64_t cap_groups, cudaStream_t 
     const dim3 ggu((unsigned) (2 * L.n_ff / (GU_ROWS * RG)), (unsigned) cap_groups);
     s26_gu_l_kernel<LT, LX, RG, SL, TS><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
     if (FQ) {
-        s26_swiglu_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
+        s26_swiglu_q8_1_kernel<true><<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
     } else {
         swiglu_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, nh);
         quantize_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(h, hq, nh);
@@ -5168,7 +5220,7 @@ __global__ void __launch_bounds__(256) s27_gu_kernel(const unsigned long long* _
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row0 = blockIdx.x * GU_ROWS * RPW + warp;
     const bool live = row0 + GU_ROWS * (RPW - 1) < 2 * L.n_ff;
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 < e1) {
@@ -5267,7 +5319,7 @@ __global__ void __launch_bounds__(256) s27_down_kernel(const unsigned long long*
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int r0 = blockIdx.x * 8 * RPW + warp;
     const bool live = r0 + 8 * (RPW - 1) < L.n_embd;
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 < e1) {
@@ -5347,7 +5399,7 @@ void s27_launch(const NativeExpertLayout& L, int64_t cap_groups, cudaStream_t s,
                 const block_q8_1* X, float* gate, float* up, float* h, block_q8_1* hq, float* out, long long nh) {
     const dim3 ggu((unsigned) (2 * L.n_ff / (GU_ROWS * RG)), (unsigned) cap_groups);
     s27_gu_kernel<TG, LX, RG, TS><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
-    s26_swiglu_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
+    s26_swiglu_q8_1_kernel<true><<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
     const dim3 gd((unsigned) (L.n_embd / (8 * RD)), (unsigned) cap_groups);
     s27_down_kernel<TD, LX, RD, TS><<<gd, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
 }
@@ -5382,6 +5434,23 @@ int g_expdec_drb = env_int_or("STRATA_EXPDEC_DRB", 0);      // down rows per blo
 int g_expdec_minblk = env_int_or("STRATA_EXPDEC_MINBLK", 800);   // auto: the most rows per block that keep this many blocks
 int expdec_r() { return g_expdec_r == 2 ? 2 : 1; }
 int expdec_dr() { return g_expdec_dr == 1 || g_expdec_dr == 2 ? g_expdec_dr : 4; }
+// STRATA_IQ_LUT_DUP=16 (or 1) | 8 (off by default, the same bits): the IQ2_XXS gate/up kernel's codebook in that many copies in
+// LDS (lut_dup_slot).  Read when that kernel is first launched; -1: not read yet
+int g_iq_lut_dup = -1;
+int iq_lut_dup_norm(int v) { return v == 1 || v == 16 ? 16 : v == 8 ? 8 : 0; }
+int iq_lut_dup() {
+    if (g_iq_lut_dup < 0) {
+        const char* e = std::getenv("STRATA_IQ_LUT_DUP");
+        const int v = e != nullptr ? std::atoi(e) : 0;
+        g_iq_lut_dup = iq_lut_dup_norm(v);
+        if (v != 0 && g_iq_lut_dup == 0) std::fprintf(stderr, "strata: STRATA_IQ_LUT_DUP=%d ignored (1, 8 or 16)\n", v);
+        else if (v != 0 && expdec_r() != 1) std::fprintf(stderr, "strata: STRATA_IQ_LUT_DUP=%d ignored (it needs STRATA_EXPDEC_R=1)\n", v);
+        else if (v != 0)
+            std::fprintf(stderr, "strata: STRATA_IQ_LUT_DUP=%d: the IQ2_XXS gate/up decode kernel reads its codebook from %d copies in LDS (the same bits)\n",
+                         v, g_iq_lut_dup);
+    }
+    return g_iq_lut_dup;
+}
 
 bool expdec_gu_ok(const NativeExpertLayout& L) {
     const bool fmt = L.gu_type == 16 || L.gu_type == 17 || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22;
@@ -5418,6 +5487,13 @@ void expdec_gu_r(int64_t gy, int64_t cap_groups, cudaStream_t s, const unsigned 
     const int nrow = 2 * (int) L.n_ff;
     const int rb = expdec_rows_per_block(nrow, 16 * R, cap_groups, g_expdec_rb);
     const dim3 grid((unsigned) ((nrow + rb - 1) / rb), (unsigned) gy);
+    if constexpr (TG == 16) {
+        [[maybe_unused]] const int dup = iq_lut_dup();   // (read at R 2 too: its line says that it does not act there)
+        if constexpr (R == 1) {
+            if (dup == 16) { expdec_gu_kernel<TG, R, MINB, 16><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, rb); return; }
+            if (dup == 8) { expdec_gu_kernel<TG, R, MINB, 8><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, rb); return; }
+        }
+    }
     expdec_gu_kernel<TG, R, MINB><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, rb);
 }
 template<int TG>
@@ -6320,7 +6396,7 @@ __global__ void __launch_bounds__(256) nib_gu_kernel(const unsigned long long* _
     const int r = is_up ? row - (int) nibk::kNFf : row;
     float* dst = is_up ? up : gate;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
-        const uint8_t* slot = (const uint8_t*) grp_ptr[g];
+        const uint8_t* slot = STRATA_GBLOB(grp_ptr[g]);
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
         if (slot == nullptr) {
@@ -7244,7 +7320,7 @@ __global__ void __launch_bounds__(256) native_gu_amd_kernel(const unsigned long 
                                                             float* __restrict__ gate, float* __restrict__ up) {
     const int g = blockIdx.y;
     if (g >= *n_groups) return;
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int nb = (int) (L.n_embd / Fmt<TG>::qk), xb = (int) (L.n_embd / 32);
     const int e0 = grp_start[g], e1 = grp_start[g + 1];
     if (e0 >= e1) return;
@@ -7308,7 +7384,7 @@ __global__ void __launch_bounds__(256) native_down_amd_kernel(const unsigned lon
                                                               float* __restrict__ out) {
     const int g = blockIdx.y;
     if (g >= *n_groups) return;
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int nb = (int) (L.n_ff / Fmt<TD>::qk), hb = (int) (L.n_ff / 32);
     const int e0 = grp_start[g], e1 = grp_start[g + 1];
     if (e0 >= e1) return;
@@ -7595,7 +7671,7 @@ __global__ void __launch_bounds__(256) native_gu_lds_kernel(const unsigned long 
     const GT* gsrc = GridOf<TG>::src();
     for (int i = tid; i < GridOf<TG>::N; i += 256) sgrid[i] = gsrc[i];
     if constexpr (kStageSigns) stage_iq3xxs_masks((uint32_t*) sgrid, tid, 256);
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int nb = (int) (L.n_embd / F::qk), xb = (int) (L.n_embd / 32);
     const int e0 = grp_start[g], e1 = grp_start[g + 1];
     if (e0 >= e1) return;
@@ -7763,7 +7839,7 @@ __global__ void __launch_bounds__(NT) native_down_lds_kernel(const unsigned long
     if constexpr (MAX_CNT < 99999) { if (e0 >= e1 || (e1 - e0) > MAX_CNT) continue; }
     else if (e0 >= e1) { if constexpr (SKIP_HOT) continue; else return; }
     if constexpr (SKIP_HOT) { if (cold_idx == nullptr && e1 - e0 > 8) continue; }
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         iq_record_null_expert();
         iq_zero_down_rows(out, ent_dst, nrow, (int) blockIdx.x * LDS_RB, LDS_RB, e0, e1, tid, NT);
@@ -8201,7 +8277,7 @@ __global__ void __launch_bounds__(256, 4) native_down_iq3s_r97_kernel(
     for (int i = tid; i < 512; i += 256) sgrid[i] = iq3s_grid[i];
     sgrid[512 + tid] = (uint32_t) nib_mask((uint32_t) tid);
     sgrid[768 + tid] = (uint32_t) nib_mask((uint32_t) tid >> 4);
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int nrow = (int) L.n_embd;
     const int sub_row = tid >> 4;
     const int t16 = tid & 15;
@@ -8273,7 +8349,7 @@ __global__ void __launch_bounds__(256, 2) native_gu_iq3_r97_kernel(
         sgrid[tid] = iq3xxs_grid[tid];
         stage_iq3xxs_masks(sgrid, tid, 256);
     }
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int hb = (int) (L.n_ff / 32);
     const int r0 = (int) blockIdx.x * 32;
     const int sub = tid >> 4;
@@ -8415,7 +8491,7 @@ __global__ void __launch_bounds__(256, (TD != 22 && TD != 12 && TD != 13) ? 4 : 
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         const int cnt = e1 - e0;
         if (cnt < MIN_CNT || cnt > MAX_CNT) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (cnt <= LNT) {
             const int cn = cnt;
             __syncthreads();
@@ -8588,7 +8664,7 @@ __global__ void __launch_bounds__(256, (TG == 22) ? 2 : 3) native_gu_iq_compact_
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         const int cnt = e1 - e0;
         if (cnt < MIN_CNT || cnt > MAX_CNT) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (cnt <= LNT) {
             const int cn = cnt;
             __syncthreads();
@@ -8884,7 +8960,7 @@ __global__ void __launch_bounds__(NT) native_gu_fused_kernel(const unsigned long
     if constexpr (MAX_CNT < 99999) { if (e0 >= e1 || (e1 - e0) > MAX_CNT) continue; }
     else if (e0 >= e1) { if constexpr (SKIP_HOT) continue; else return; }
     if constexpr (SKIP_HOT) { if (cold_idx == nullptr && e1 - e0 > 8) continue; }
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         iq_record_null_expert();
         iq_zero_hq_tile(hq, hb, (int) blockIdx.x, e0, e1, tid, NT);
@@ -9967,7 +10043,7 @@ __global__ void __launch_bounds__(256, 2) native_nvfp4_wide_tc_gu_kernel(
         const int e1 = grp_start[grp + 1];
         if (e0 >= e1) continue;
 
-        const uint8_t* const blob = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(grp_ptr[grp]));
+        const uint8_t* const blob = STRATA_GBLOB(static_cast<uintptr_t>(grp_ptr[grp]));
         if (blob == nullptr) {
             iq_record_null_expert();
             iq_zero_hq_tile(hq, HB, m_tile, e0, e1, tid, 256);
@@ -10128,7 +10204,7 @@ __global__ void __launch_bounds__(256, 2) native_nvfp4_wide_tc_down_kernel(
         const int e1 = grp_start[grp + 1];
         if (e0 >= e1) continue;
 
-        const uint8_t* const blob = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(grp_ptr[grp]));
+        const uint8_t* const blob = STRATA_GBLOB(static_cast<uintptr_t>(grp_ptr[grp]));
         if (blob == nullptr) {
             iq_record_null_expert();
             iq_zero_down_rows(out, ent_dst, N_EMBD, m0, 32, e0, e1, tid, 256);
@@ -10825,6 +10901,7 @@ void native_expert_set_expdec_params(const NativeExpertExpdecParams& p) {
     if (p.gu_rows_per_block >= 0) g_expdec_rb = p.gu_rows_per_block;
     if (p.down_rows_per_block >= 0) g_expdec_drb = p.down_rows_per_block;
     if (p.min_blocks > 0) g_expdec_minblk = p.min_blocks;
+    if (p.lut_dup >= 0) g_iq_lut_dup = iq_lut_dup_norm(p.lut_dup);
 }
 NativeExpertExpdecParams native_expert_expdec_params() {
     NativeExpertExpdecParams p;
@@ -10836,6 +10913,7 @@ NativeExpertExpdecParams native_expert_expdec_params() {
     p.gu_rows_per_block = g_expdec_rb;
     p.down_rows_per_block = g_expdec_drb;
     p.min_blocks = g_expdec_minblk;
+    p.lut_dup = g_iq_lut_dup;   // (-1 while the switch has not been read: the setter then leaves it so)
     return p;
 }
 bool native_expert_expdec_takes(const NativeExpertLayout& L, bool& gu, bool& down) {
@@ -11105,7 +11183,7 @@ __global__ void __launch_bounds__(128) native_gu_wmma_iq3s_r97_kernel(
         sgrid[768 + i] = (uint32_t) nib_mask((uint32_t) i >> 4);
     }
 
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int nb256 = (int) (L.n_embd >> 8);
     const int xb    = (int) (L.n_embd >> 5);
     const int hb    = (int) (L.n_ff >> 5);
@@ -11259,7 +11337,7 @@ __global__ void __launch_bounds__(128) native_down_wmma_iq3s_r97_kernel(
         sgrid[768 + i] = (uint32_t) nib_mask((uint32_t) i >> 4);
     }
 
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int nb256 = (int) (L.n_ff >> 8);
     const int hb    = (int) (L.n_ff >> 5);
     const int row_w = (int) blockIdx.x * 64 + wave * 16;
@@ -11449,11 +11527,42 @@ bool xtx_expert_shared(const NativeExpertLayout& L, const unsigned long long* gr
 #endif
 }
 
+// Upstream Strata PR #8603 (author MoFaye, MIT as the project; open, not merged): three switches, all off by default and each with the same
+// bits, for the V2K path's branch for experts of 2048 x 512 (Qwen3.6-35B-A3B, Qwen4-35B-A3B):
+//   STRATA_Q4_GU_RPW=1|2     rows per wave of the gate/up kernel (4 unset): more and smaller blocks
+//   STRATA_Q4_SWIGLU_NOH=1   the SwiGLU + q8_1 kernel leaves out its store of h, which nothing on this branch reads
+//   STRATA_Q4_GU_IQ4XS=1     an IQ4_XS gate/up over a Q4_K or Q5_K down takes this branch too
+struct Q4GuOpts { bool any = false, iq4xs = false, noh = false; int rpw = 4; };
+const Q4GuOpts& q4_gu_opts(bool v2k) {
+    static const Q4GuOpts opts = [v2k] {
+        Q4GuOpts o;
+        const auto on = [](const char* v) { return v != nullptr && v[0] == '1' && v[1] == '\0'; };
+        o.iq4xs = on(std::getenv("STRATA_Q4_GU_IQ4XS"));
+        o.noh = on(std::getenv("STRATA_Q4_SWIGLU_NOH"));
+        const char* e = std::getenv("STRATA_Q4_GU_RPW");
+        const int rpw = e != nullptr ? std::atoi(e) : 4;
+        o.rpw = rpw == 1 || rpw == 2 ? rpw : 4;
+        o.any = o.iq4xs || o.noh || o.rpw != 4;
+        const char* needs = v2k ? "" : "; no effect: it needs STRATA_EXPERT_V2K=1";
+        if (e != nullptr && e[0] != '\0' && rpw != o.rpw) std::fprintf(stderr, "strata: STRATA_Q4_GU_RPW=%s ignored (1, 2 or 4)\n", e);
+        if (o.rpw != 4) std::fprintf(stderr, "strata: STRATA_Q4_GU_RPW=%d: the gate/up kernel of 2048 x 512 experts takes %d rows a wave instead of 4 (the same bits%s)\n", o.rpw, o.rpw, needs);
+        if (o.noh) std::fprintf(stderr, "strata: STRATA_Q4_SWIGLU_NOH=1: the SwiGLU kernel of 2048 x 512 experts leaves out a store that nothing reads (the same bits%s)\n", needs);
+        if (o.iq4xs) std::fprintf(stderr, "strata: STRATA_Q4_GU_IQ4XS=1: IQ4_XS gate/up of 2048 x 512 experts runs on the V2K kernel (the same bits%s)\n", needs);
+        return o;
+    }();
+    return opts;
+}
+
 void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* grp_start,
                            const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups,
                            int64_t cap_entries, const void* x_q8_1, void* scratch, float* out, void* stream,
                            int64_t grid_groups) {
     if (cap_groups <= 0 || cap_entries <= 0) return;
+#if defined(STRATA_HIP_GLOBAL_WEIGHTS) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    static const int global_weights_line = std::fprintf(stderr, "strata: STRATA_HIP_GLOBAL_WEIGHTS (build option): the grouped expert kernels read the weights with global loads "
+                                                                "instead of flat loads (the same bits)\n");
+    (void) global_weights_line;
+#endif
 #if STRATA_EXP_LAYOUTS && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
     bool s8_converted = false;   // #10584: STRATA_HIP_EXP_STRIDED8 runs strided decode calls as full calls (keeping default down)
     if (grid_groups > 0 && grid_groups < cap_groups && g_exp_mode < 0 && hip_exp_strided8_on()) {
@@ -11575,20 +11684,34 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     // prefer 2-kernel fused EXP_MODE=8 + sub16 down over 3-kernel v2k unless STRATA_EXPERT_V2K=1 was set explicitly.
     const bool halo_skip_v2k = (strata::core::halo_q4_fast() || strata::core::r9700_q4_active()) && std::getenv("STRATA_EXPERT_V2K") == nullptr;
     const bool q36geo = L.n_embd == 2048 && L.n_ff == 512 && L.d_type == 13 && !halo_skip_v2k;
-    if (v2k && L.had_block == 0 && L.tail_off == 0 && (L.gu_type == 12 || L.gu_type == 13) &&
-        (((L.d_type == 7 || L.d_type == 8) && L.n_embd == 2560 && L.n_ff == 640) || q36geo)) {
+    // upstream Strata PR #8603 (MoFaye), three opt-in changes to this path's 2048 x 512 branch, each with the same bits; see q4_gu_opts
+    const Q4GuOpts& q4gu = q4_gu_opts(v2k);
+    // STRATA_Q4_GU_IQ4XS: UD-IQ4_XS's experts too (IQ4_XS gate/up over a Q4_K down; the PR took a Q5_K down only)
+    const bool q4gu_iq4xs = q4gu.iq4xs && L.gu_type == 23 && L.n_embd == 2048 && L.n_ff == 512 && (L.d_type == 12 || L.d_type == 13) && !halo_skip_v2k;
+    if (v2k && L.had_block == 0 && L.tail_off == 0 && !(q4gu.any && g_old_kernels) &&   // (the old kernels are the parity test's reference)
+        (((L.gu_type == 12 || L.gu_type == 13) &&
+          (((L.d_type == 7 || L.d_type == 8) && L.n_embd == 2560 && L.n_ff == 640) || q36geo)) || q4gu_iq4xs)) {
         static const bool ts = [] { const char* v = std::getenv("STRATA_TSUM"); return v && v[0] == '1'; }();
         const long long nh = (long long) cap_entries * L.n_ff;
 #define STRATA_V2K(G, D) s27_launch_ts<G, D>(ts, L, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, X, gate, up, h, hq, out, nh)
-        if (q36geo) {
+        if (q36geo || q4gu_iq4xs) {
             // the gate/up of the V2K path (4 rows per warp, the chunk's activations in LDS) + SwiGLU/q8_1, and the old down kernel:
             // for n_ff 512 the new down kernel measured slower (15.1 vs 13.4 us per layer on gfx1201, R9700)
-            const dim3 ggu((unsigned) (2 * L.n_ff / (GU_ROWS * 4)), (unsigned) cap_groups);
-            if (L.gu_type == 12) s27_gu_kernel<12, true, 4, false><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
-            else s27_gu_kernel<13, true, 4, false><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
-            s26_swiglu_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
+            // (STRATA_Q4_GU_RPW: 4 rows per warp by default, 2 or 1 for more and smaller blocks)
+            const dim3 ggu((unsigned) (2 * L.n_ff / (GU_ROWS * q4gu.rpw)), (unsigned) cap_groups);
+#define STRATA_Q4_GU(G) \
+            if (q4gu.rpw == 4) s27_gu_kernel<G, true, 4, false><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up); \
+            else if (q4gu.rpw == 2) s27_gu_kernel<G, true, 2, false><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up); \
+            else s27_gu_kernel<G, true, 1, false><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up)
+            if (L.gu_type == 12) { STRATA_Q4_GU(12); }
+            else if (L.gu_type == 23) { STRATA_Q4_GU(23); }
+            else { STRATA_Q4_GU(13); }
+#undef STRATA_Q4_GU
+            if (q4gu.noh) s26_swiglu_q8_1_kernel<false><<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
+            else s26_swiglu_q8_1_kernel<true><<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
             const dim3 gd((unsigned) ((L.n_embd + 7) / 8), (unsigned) cap_groups);
-            launch_down<13>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+            if (L.d_type == 12) launch_down<12>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+            else launch_down<13>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
         }
         else if (L.gu_type == 12 && L.d_type == 7) STRATA_V2K(12, 7);
         else if (L.gu_type == 12) STRATA_V2K(12, 8);

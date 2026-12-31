@@ -79,6 +79,20 @@ bool df2_wide_commit_graph_on() {
     return on;
 }
 
+// STRATA_DF2_SELQ_REUSE=1 (default off): the selector's projection reads the rows the last layer's fused kernel has quantized,
+// without the all-layer KV launches STRATA_DF2_KV_FUSE needs (sm_80 and later); so it serves AMD and older NVIDIA cards too.
+bool df2_selq_reuse_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("STRATA_DF2_SELQ_REUSE");
+        const bool v = e != nullptr && e[0] == '1' && e[1] == '\0';
+        if (v)
+            std::fprintf(stderr, "strata dflash2: STRATA_DF2_SELQ_REUSE=1: the selector's projection reads the rows the last layer has quantized, "
+                                 "one launch fewer a block (the same bits)\n");
+        return v;
+    }();
+    return on;
+}
+
 bool df2_fork_2nd_on() {
     static const bool on = [] {
         const char* e = std::getenv("STRATA_DF2_FORK_2ND");
@@ -1486,7 +1500,8 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
         // Opt-in STRATA_DF2_KV_FUSE=1: layer L_-1's df2_conv_rms_quant already planar-quantized rows 0..7 of fn_
         // into xqp_/xdp_ bit-identically; reuse rows 1..ndraft_ at +N_ / +(N_/32) when xdp_ has >= 9 rows capacity.
         const size_t block_width_q = std::max({(size_t) N_, (size_t) NH_ * (size_t) HD_, (size_t) I_});
-        const bool reuse_fn_q = kv_fuse_ && !skip_part("small") &&
+        // STRATA_DF2_SELQ_REUSE=1 asks for the same reuse alone (bsorensen110's fork, 13989903e8, MIT: the idea).
+        const bool reuse_fn_q = (kv_fuse_ || df2_selq_reuse_on()) && !skip_part("small") &&
                                 ((size_t) (kRows + 1) * (size_t) (N_ / 32) <= (size_t) kRows * (block_width_q / 32) + 64);
         const uint8_t* sel_xq = reuse_fn_q ? (xqp_ + N_) : xqp_;
         const float* sel_xd = reuse_fn_q ? (xdp_ + N_ / 32) : xdp_;

@@ -47,6 +47,7 @@
 #include "strata/core/nv8211.hpp"
 #include "strata/core/dispatch_stats.hpp"
 #include "strata/kernels/mmvq_wide_exact.hpp"
+#include "strata/kernels/mmvq_wave_rows.hpp"   // STRATA_MMVQ_WAVE_ROWS (gfx906 builds)
 #include "strata/core/defaults_026.hpp"
 #include "strata/core/rdna23_opt.hpp"
 #include "strata/core/halo_q4.hpp"
@@ -3882,7 +3883,8 @@ void wave_launch_n(const void* weights, const void* x_q8_1, float* y, int n_in, 
 #endif
         return n > 0 ? n : 1;
     }();
-    const int rows = (g_wave_r > 1 && n_out >= g_wave_r_minout) ? g_wave_r : 1;
+    const int listed = wave_rows_for(wave_rows_table(), NCOLS, n_in, n_out);   // STRATA_MMVQ_WAVE_ROWS (0: off, or not in the table)
+    const int rows = listed > 0 ? listed : (g_wave_r > 1 && n_out >= g_wave_r_minout) ? g_wave_r : 1;
     if (rows == 4) {
         const unsigned blocks = unsigned((std::size_t(n_out) + 4 * 4 - 1) / (4 * 4));
         native_mmvq_wave_kernel<F, NCOLS, 4><<<blocks, 256, 0, s>>>(w, x, y, n_in, n_out);

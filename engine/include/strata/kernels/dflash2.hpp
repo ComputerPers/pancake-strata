@@ -140,6 +140,8 @@ void df2_topk(const float* logits, int n, const int32_t* idx_map, int rows, uint
 #else
 void df2_topk(const float* logits, int n, const int32_t* idx_map, int rows, uint32_t* scratch, float* val, int32_t* tok, void* stream);
 #endif
+/// STRATA_DF2_TOPK_REG=1 (default off): df2_topk with its candidates in registers, the same bits.  For tests: 0 / 1 choose the kernels, -1 = the variable.
+void df2_topk_variant(int v);
 
 /// Repack `n_rows` rows of target head (`head_type`: 2=Q4_0, 8=Q8_0, 14=Q6_K) into row-scaled INT8 (out_i8, out_sc).
 /// If `row_ids != nullptr`, gathers rows `row_ids[0..n_rows-1]` from `head_w`; otherwise repacks contiguous `[0..n_rows)`.

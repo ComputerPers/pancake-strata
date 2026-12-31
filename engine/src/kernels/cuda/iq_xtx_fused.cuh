@@ -44,7 +44,7 @@ __device__ __forceinline__ void xtx_gu_body(const int xBX, const int xBY, const 
         sgrid[512 + tid] = (uint32_t) nib_mask((uint32_t) tid);
         sgrid[768 + tid] = (uint32_t) nib_mask((uint32_t) tid >> 4);
     }
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {   // the plain kernels' null-expert guard (#8706)
         iq_record_null_expert();
         iq_zero_hq_tile(hq, (int) (L.n_ff / 32), xBX, e0, e1, tid, NT);
@@ -230,7 +230,7 @@ __device__ __forceinline__ void xtx_down_body(const int xBX, const int xBY, cons
         sgrid[512 + tid] = (uint32_t) nib_mask((uint32_t) tid);
         sgrid[768 + tid] = (uint32_t) nib_mask((uint32_t) tid >> 4);
     }
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {   // the plain kernels' null-expert guard (#8706)
         iq_record_null_expert();
         iq_zero_down_rows(out, ent_dst, (int) L.n_embd, xBX * LDS_RB, LDS_RB, e0, e1, tid, NT);

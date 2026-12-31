@@ -177,7 +177,7 @@ __global__ void __launch_bounds__(512, 2) native_gu_fused_sh9_kernel(const unsig
     if (e0 >= e1) return;
     using F = Fmt<TG>;
     constexpr bool kLoadFast = (TG == 40 && NVFP4_FAST);
-    const uint8_t* blob = reinterpret_cast<const uint8_t*>(grp_ptr[g]);
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         iq_record_null_expert();
         iq_zero_hq_tile(hq, hb, (int) blockIdx.x, e0, e1, tid, NT);
@@ -417,7 +417,7 @@ __global__ void __launch_bounds__(512, 2) native_down_lds_sh9_kernel(const unsig
     const int e0 = grp_start[g], e1 = grp_start[g + 1];
     if (e0 >= e1) return;
     using F = Fmt<TD>;
-    const uint8_t* blob = reinterpret_cast<const uint8_t*>(grp_ptr[g]);
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         iq_record_null_expert();
         iq_zero_down_rows(out, ent_dst, (int) L.n_embd, (int) blockIdx.x * 64, 64, e0, e1, tid, NT);
@@ -731,7 +731,7 @@ __global__ void __launch_bounds__(512) native_gu_fused_iq_sh9_kernel(const unsig
     const uint32_t* sg_ptr = kStageSplit ? (const uint32_t*) sgrid : nullptr;
 
     using F = Fmt<TG>;
-    const uint8_t* blob = reinterpret_cast<const uint8_t*>(grp_ptr[g]);
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         iq_record_null_expert();
         iq_zero_hq_tile(hq, hb, (int) blockIdx.x, e0, e1, tid, NT);
@@ -940,7 +940,7 @@ __global__ void __launch_bounds__(512) native_down_lds_iq_sh9_kernel(const unsig
     const uint32_t* sg_ptr = kStageSplit ? (const uint32_t*) sgrid : nullptr;
 
     using F = Fmt<TD>;
-    const uint8_t* blob = reinterpret_cast<const uint8_t*>(grp_ptr[g]);
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         iq_record_null_expert();
         iq_zero_down_rows(out, ent_dst, (int) L.n_embd, (int) blockIdx.x * 64, 64, e0, e1, tid, NT);

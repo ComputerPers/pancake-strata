@@ -103,6 +103,7 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
                           src/kernels/cuda/verify_kernels.cu
                           src/kernels/cuda/tree_verify_kernels.cu
                           src/kernels/cuda/dflash2.cu
+                          src/kernels/cuda/xattn.cu
                           src/kernels/cuda/iq_kernels.cu
                           src/kernels/cuda/rdna_gr.cu
                           src/kernels/cuda/rdna_mmvq.cu
@@ -134,6 +135,19 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   # the 2-GPU tensor-parallel files are NVIDIA code, and every caller leaves them out on gfx906 (STRATA_HIP_GFX906)
   if(STRATA_QWEN4_35B_SHAPE AND NOT STRATA_HIP_GFX906 AND STRATA_ENABLE_CUDA)
     target_sources(strata_kernels PRIVATE src/kernels/cuda/tp2_comm.cu)
+  endif()
+  # basalt's output head kernels (MIT, notices/BASALT-MIT.txt) for STRATA_Q5K_HEAD=1 and STRATA_MTP_PROXY=1, NVIDIA only;
+  # STRATA_HAVE_Q5K_HEAD tells the callers.  Fast math as native_mmvq.cu, whose bits they repeat
+  if(STRATA_ENABLE_CUDA AND NOT STRATA_ENABLE_HIP AND NOT STRATA_HIP_GFX906)
+    target_sources(strata_kernels PRIVATE src/kernels/cuda/q5k_head.cu src/kernels/cuda/head_fmt.cu)
+    set_source_files_properties(src/kernels/cuda/q5k_head.cu src/kernels/cuda/head_fmt.cu PROPERTIES COMPILE_OPTIONS "--use_fast_math")
+    target_compile_definitions(strata_kernels PUBLIC STRATA_HAVE_Q5K_HEAD=1)
+    if(STRATA_BUILD_TESTS)
+      add_executable(head_fmt_test src/kernels/cuda/head_fmt_test.cu)
+      target_include_directories(head_fmt_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+      target_link_libraries(head_fmt_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+      add_test(NAME head_fmt_test COMMAND head_fmt_test)
+    endif()
   endif()
   if(STRATA_ENABLE_HIP)
     target_sources(strata_kernels PRIVATE
@@ -1037,6 +1051,12 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   set_tests_properties(iq_multi_parity_kq_swiglu PROPERTIES ENVIRONMENT "STRATA_KQ_SPLIT=1;STRATA_GU_SWIGLU=1")
   add_test(NAME iq_multi_parity_kq_nosub16 COMMAND iq_multi_parity)
   set_tests_properties(iq_multi_parity_kq_nosub16 PROPERTIES ENVIRONMENT "STRATA_KQ_SPLIT=1;STRATA_NO_SUB16_GU=1")
+  # STRATA_Q4_GU_RPW / _SWIGLU_NOH / _GU_IQ4XS (upstream PR #8603): the 2048 x 512 branch of the V2K path against the old kernels
+  foreach(_rpw 1 2)
+    add_test(NAME iq_multi_parity_q4_gu_rpw${_rpw} COMMAND iq_multi_parity)
+    set_tests_properties(iq_multi_parity_q4_gu_rpw${_rpw} PROPERTIES ENVIRONMENT
+                         "STRATA_EXPERT_V2K=1;STRATA_Q4_GU_RPW=${_rpw};STRATA_Q4_SWIGLU_NOH=1;STRATA_Q4_GU_IQ4XS=1")
+  endforeach()
   # the prompt path's DeltaNet recurrence: gdn_rec_kh_kernel against gdn_rec_cols_pipe_kernel, bitwise (GPU,
   # synthetic, no model; --bench adds timings).  NVIDIA only: cp.async and the CUDA occupancy API (not on gfx906)
   if(STRATA_ENABLE_CUDA AND NOT STRATA_HIP_GFX906)
@@ -1309,6 +1329,12 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(sampler_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME sampler_parity COMMAND sampler_parity --selftest)
   set_tests_properties(sampler_parity PROPERTIES ENVIRONMENT "STRATA_OLD_SAMPLER=0;STRATA_SAMPLER_ONE_BLOCK=0")
+  # STRATA_XATTN: the block selection against the host rule, and the attention against FP64 (tau 1.5: dense); 77 = wave64, skipped
+  add_executable(xattn_parity src/kernels/xattn_parity.cpp)
+  target_include_directories(xattn_parity PRIVATE ${_strata_gpu_include_directories})
+  target_link_libraries(xattn_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+  add_test(NAME xattn_parity COMMAND xattn_parity)
+  set_tests_properties(xattn_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
   # the GPU verifier of probabilistic draft acceptance against the host reference (STRATA_SPEC_PROB)
   add_executable(spec_verify_parity src/kernels/spec_verify_parity.cpp)
   target_include_directories(spec_verify_parity PRIVATE ${_strata_gpu_include_directories})

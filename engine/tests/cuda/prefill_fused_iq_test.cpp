@@ -546,6 +546,39 @@ void check_down(const Pair& p, const Geo& geo, const FusedBufs& fb, const std::v
     if (!(rel < 1e-5 && cosine > 0.999999)) throw std::runtime_error("down differs from ggml reference");
 }
 
+// STRATA_TEST_NH_TILE=1 (ctest hip_prefill_fused_iq_nh_tile, with STRATA_PF_F16=2): native_h11p_kernel with 192 and 256 tokens a work item (STRATA_NH_TILE) against
+// the pair kernel, byte for byte: the down rows (FP32, then FP16) and H (FP16 rows).  The reference part's experts have 1..many tiles, so whole groups, partial last
+// groups and groups of one tile all run.  The printed tokens say what a format really ran (a group that does not fit the LDS, or a format without an instance, is smaller).
+void nh_tile_parity(const Pair& p, const Geo& geo, FusedBufs& fb, const float* x_dev, int T, int E, const std::vector<const uint8_t*>& blob,
+                    int64_t rows, cudaStream_t s) {
+    struct Off { ~Off() { fused::h11p_test_tile(0); fused::want_dm_f16(false); } } off_at_end;
+    for (int d16 = 0; d16 < 2; ++d16) {
+        std::vector<uint8_t> ref;
+        for (const int tokens : {128, 192, 256}) {
+            fused::h11p_test_tile(tokens);
+            fused::want_dm_f16(d16 != 0);
+            ck(cudaMemset(fb.dm.p, 0xff, (size_t) rows * N * 4), "tile parity: sentinel");
+            ck(cudaMemset(fb.ha.p, 0, fb.ha_bytes), "tile parity: H");
+            ck(cudaDeviceSynchronize(), "tile parity: memset");
+            run_fused(p, geo, fb, x_dev, T, E, {0, 1, std::min(20, E - 1), E}, blob, s);
+            ck(cudaStreamSynchronize(s), "tile parity: sync");
+            if (d16 && !fused::dm_f16_used()) throw std::runtime_error(std::string(p.name) + ": the tile parity run wrote no FP16 down rows");
+            const size_t nd = (size_t) rows * N * 4, nh = (size_t) rows * FF * 2;
+            std::vector<uint8_t> out(nd + nh);
+            ck(cudaMemcpy(out.data(), fb.dm.p, nd, cudaMemcpyDeviceToHost), "tile parity: down rows");
+            ck(cudaMemcpy(out.data() + nd, fb.ha.p, nh, cudaMemcpyDeviceToHost), "tile parity: H rows");
+            if (ref.empty()) { ref = std::move(out); continue; }
+            size_t at = 0;
+            while (at < out.size() && out[at] == ref[at]) ++at;
+            std::printf("  STRATA_NH_TILE=%d (%s down): %s (tokens an item: gate/up %d, down %d)\n", tokens, d16 ? "FP16" : "FP32", at == out.size() ? "identical" : "DIFFERENT",
+                        fused::h11p_tile_tokens((int) p.gu, tokens), fused::h11p_tile_tokens((int) p.d, tokens));
+            if (at != out.size())
+                throw std::runtime_error(std::string(p.name) + ": STRATA_NH_TILE=" + std::to_string(tokens) + " is not byte-identical to the pair kernel (first difference: " +
+                                         (at < nd ? "down byte " + std::to_string(at) : "H byte " + std::to_string(at - nd)) + ")");
+        }
+    }
+}
+
 // part 1: against the double-precision reference
 void reference_part(const Pair& p, cudaStream_t s, int T = 256, int E = 64, int ZERO = 77) {
     const Geo geo(p);
@@ -657,6 +690,8 @@ void reference_part(const Pair& p, cudaStream_t s, int T = 256, int E = 64, int 
         std::printf("  native_h11p (FP16 WMMA) vs FP64 reference: rel RMS %.3e  worst row max rel %.3e\n", ef.rms, ef.worst);
         if (ef.rms > 5e-3 || ef.worst > 5e-2)
             throw std::runtime_error(std::string(p.name) + ": native_h11p FP16 WMMA error vs FP64 reference is too large");
+        if (const char* v = std::getenv("STRATA_TEST_NH_TILE"); v != nullptr && v[0] == '1')
+            nh_tile_parity(p, geo, fb, x_dev.as<float>(), T, E, blob, rows, s);
     } else {
         std::printf("  fused vs the int8-rounded model (same activation / H rounding, double sums): rel RMS %.3e  worst %.3e\n",
                     e2.rms, e2.worst);
