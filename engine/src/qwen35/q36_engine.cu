@@ -4960,51 +4960,7 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
 
 // ------------------------------------------------------------------------------------------------ sampling
 using strata::qwen35::Sampling;
-
-/// STRATA_Q36_SPEC_SAMPLE (storm-ace f74984a171): the sampled token for a row a draft proposed `draft` for (speculative
-/// sampling with a one-token draft): the draft is kept with the probability p(draft) of the distribution `sample` draws
-/// from, else the token is drawn from that distribution without the draft.  The result has exactly `sample`'s
-/// distribution (not its random stream); it returns `draft` when kept.
-int sample_spec(std::vector<float>& lg, const Sampling& s, const std::vector<int32_t>& hist, std::mt19937_64& rng, int draft) {
-    strata::qwen35::apply_penalties(lg, s, hist);
-    if (s.temperature <= 0.f) return (int) (std::max_element(lg.begin(), lg.end()) - lg.begin());
-    const int kk = std::max(1, std::min(s.top_k > 0 ? s.top_k : 64, (int) lg.size()));
-    std::vector<int> idx(lg.size());
-    for (size_t i = 0; i < idx.size(); ++i) idx[i] = (int) i;
-    std::partial_sort(idx.begin(), idx.begin() + kk, idx.end(), [&](int a, int b) { return lg[a] > lg[b]; });
-    idx.resize((size_t) kk);
-    std::vector<double> p(idx.size());
-    const double mx = lg[(size_t) idx[0]];
-    double sum = 0;
-    for (size_t i = 0; i < idx.size(); ++i) sum += (p[i] = std::exp((lg[(size_t) idx[i]] - mx) / s.temperature));
-    size_t keep = idx.size();
-    double cum = 0;
-    for (size_t i = 0; i < idx.size(); ++i) {
-        if (p[i] / sum < s.min_p * (p[0] / sum)) { keep = i; break; }
-        cum += p[i] / sum;
-        if (cum >= s.top_p) { keep = i + 1; break; }
-    }
-    keep = std::max<size_t>(1, keep);
-    double tot = 0, pd = 0;
-    size_t di = keep;
-    for (size_t i = 0; i < keep; ++i) {
-        tot += p[i];
-        if (idx[i] == draft) { pd = p[i]; di = i; }
-    }
-    std::uniform_real_distribution<double> u01(0.0, 1.0);
-    if (di < keep && u01(rng) < pd / tot) return draft;
-    const double rest = tot - pd;   // the rest of the distribution, the draft left out
-    if (rest <= 0) return draft;    // (only the draft has weight: kept above, here for rounding)
-    std::uniform_real_distribution<double> u(0.0, rest);
-    double r = u(rng);
-    for (size_t i = 0; i < keep; ++i) {
-        if (i == di) continue;
-        if ((r -= p[i]) <= 0) return idx[i];
-    }
-    for (size_t i = keep; i-- > 0;)
-        if (i != di) return idx[i];
-    return draft;
-}
+using strata::qwen35::sample_spec;
 
 int sample(std::vector<float>& lg, const Sampling& s, const std::vector<int32_t>& hist, std::mt19937_64& rng) {
     strata::qwen35::apply_penalties(lg, s, hist);
