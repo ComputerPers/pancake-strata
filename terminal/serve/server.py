@@ -296,6 +296,7 @@ from serve.server_parts.engines import (  # noqa: F401  (moved unchanged, file s
     vision_log_tail,
     vision_start_error,
 )
+from serve.server_parts.loop_guard_api import LOOP_STOP_NOTE, LoopGuardService, guarded_run, reply_from  # STRATA_LOOP_GUARD (Project Maya, MIT)
 from serve.server_parts.http_api import (  # noqa: F401  (moved unchanged, file split)
     BadBody,
     CARD_PENALTIES,
@@ -3316,7 +3317,7 @@ class StrataEngine:
             if isinstance(hold, tuple) and len(hold) == 2 and hold[0] > 0 and hold[1] >= 0 and hold[1] not in out:
                 return keys0 + f" hold={max(1, hold[0] - len(out))}:{hold[1]}"
             return keys0
-        orig_len = len(prompt)  # a leg that continues (prompt + what it generated) names where the reply began: pen_from, the penalty window's start
+        orig_len = reply_from(sampling, len(prompt))  # a leg that continues (prompt + what it generated) names where the reply began: pen_from, the penalty window's start
         reused0 = None      # the first read's reused tokens: a continued leg's count includes this request's own output
         carry = {}          # #1869: the figures of the legs that ended in a hand-back to the solo path (the final DONE adds to them)
         yielded_legs = []    # prompt reads that gave way before producing output
@@ -4344,8 +4345,9 @@ class StrataEngine:
         self.lp_lines = LPLines(cancel)
         carry = NO_LINE                  # a line read for a token's LP line, held until it is used
         # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
-        head = f"GENI {int(max_new)}{self._gen_keys(sampling)} {embeddings}" if embeddings else \
-            f"GEN {int(max_new)}{self._gen_keys(sampling)}"
+        pen = self.pen_from_key(reply_from(sampling, len(ids)), len(ids))   # ("" unless the loop guard goes on with a reply)
+        head = f"GENI {int(max_new)}{self._gen_keys(sampling)}{pen} {embeddings}" if embeddings else \
+            f"GEN {int(max_new)}{self._gen_keys(sampling)}{pen}"
         c = (sampling or {}).get(constrain.KEY) if self.supports_mask and not embeddings else None
         if c is not None:
             head += " mask=1"                               # the engine asks MQ before every window
@@ -6765,7 +6767,7 @@ class RawCompletionParser:
         return []
 
 
-class Service:
+class Service(LoopGuardService):
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "qwen3.8-flash-next",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
                  fit_max_tokens: bool = True):
@@ -6910,6 +6912,7 @@ class Service:
         self.vision_no_shrink = False                    # the engine said its cache never shrinks (no --vram-elastic)
         self.vision_no_shrink_said = False
         self.last_image_at = 0.0                         # when an image turn last ended (the elastic encoder's idle)
+        self.init_loop_guard()                           # STRATA_LOOP_GUARD (server_parts/loop_guard_api.py): off
         self.reasoning_loop_recovery = False
         self.reasoning_budget_configured = False         # the config named reasoning_budget_tokens (0 included): no family default
         self.reasoning_budget_tokens = 0                 # #123: the config's default thinking budget (0: none)
@@ -8720,7 +8723,7 @@ class Service:
         return {"instance_id": getattr(self, "instance_id", None),
                 "engine": engine, "live": live, "requests": hist[::-1][:None if all_requests else 12],
                 "conversation_cache": conversation_cache_view(engine, hist, totals, parked),
-                "requests_kept": len(hist), "totals": totals, "hardware": tel["now"],
+                **self.loop_guard_view(), "requests_kept": len(hist), "totals": totals, "hardware": tel["now"],
                 "hardware_static":
                 tel["static"], "history": tel["history"], "time": now}
 
@@ -8762,6 +8765,7 @@ class Service:
             ("strata:tool_args_repaired_total", "counter", "Tool call arguments (a JSON array or object) that were damaged and read as written",
              t.get("tool_args_repaired", 0)),
             ("strata:model_loaded", "gauge", "1 while the model is loaded", int(self.loaded())),
+            *self.loop_guard_rows(),
         ]
         # #6081: the conversation cache from the engine's log: parks, restores, evictions and the refused parks by reason
         cc = self.conv_log.poll(getattr(self.engine, "log_path", None), getattr(self.engine, "log_start", None))
@@ -9163,6 +9167,8 @@ class Service:
         thread = self._restore_reasoning(messages, scope, preserve=keep_hist)
         if cancel is not None:
             cancel._strata_thread = thread
+        if self._loop_guard_on(req):
+            messages = self._guard_prompt(messages, tools, kwargs, force, req)
         ids, closed = self._encode_prompt(messages, tools, kwargs)
         encoded_ids = ids
         thinking = thinking_enabled(kwargs)
@@ -9861,6 +9867,7 @@ class Service:
         hold = ToolMarkupHold(bool(self.tool_markup_retry and declared and self.family in (None, "qwen4", "nemochonk")
                                    and issubclass(self.parser_cls, OutputParser)))
         parser_done, markup_retried, budget_wrapped = False, None, False
+        guard = None                                    # STRATA_LOOP_GUARD: this reply's GuardedRun (below)
         step = tool_steps.new_step()                    # STRATA_TOOL_STEP_SPLIT: this response's mark in its call ids
 
         def cut(evs):
@@ -9872,7 +9879,8 @@ class Service:
             for ev in evs:
                 if ev.kind == "tool_call" and ev.call is not None:
                     WRITTEN_CALLS.remember(ev.call)
-            return hold.push(_cut(evs))
+            evs = hold.push(_cut(evs))
+            return evs if guard is None else guard.hold_back(evs)
 
         def _cut(evs):
             if stops is None:
@@ -10047,6 +10055,9 @@ class Service:
                     for ev in opening:
                         yield "event", ev
                     sampling = self._with_constraint(sampling, tools, thinking, force=forced)   # serve/constrain.py (or unchanged)
+                    if not raw:
+                        guard = guarded_run(self, sampling, lambda: parser.state in ("reasoning", "rcall")
+                                            or bool(getattr(parser, "reasoning_now", False)), raw_ids, len(ids))
                     pass_n = 0      # (the passes of this request sent so far)
                     # pancake --grammar on (serve/grammar.py): the request's grammar, and the think tags the engine reads it by
                     gspec = (sampling or {}).get(grammar_api.REQUEST_KEY)
@@ -10096,7 +10107,8 @@ class Service:
                         pass_max = 1 if was_banned_step else (max_new - n)
                         if emb and self.inkling:
                             self.engine.picture_allow_s = float(getattr(self.embeddings, "inkling_allow", 0.0) or 0.0)   # #7043 (read once by generate)
-                        gen = self.engine.generate(prompt, pass_max, pass_sampling, cancel, embeddings=emb) if emb \
+                        gen = guard.stream(prompt, pass_max, pass_sampling, cancel, emb, segments, pass_n) if guard is not None \
+                            else self.engine.generate(prompt, pass_max, pass_sampling, cancel, embeddings=emb) if emb \
                             else self.engine.generate(prompt, pass_max, pass_sampling, cancel)
                         recover_prompt = None
                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
@@ -10373,6 +10385,31 @@ class Service:
                             print(f"[strata] repeated reasoning detected at {n} tokens "
                                   f"(rule={loop_rule}, coverage={repeat_coverage:.3f}); resuming the same output with the low-effort "
                                   "instruction (reasoning_loop_recovery)", flush=True)
+                            continue
+                        if guard is not None and guard.stopped and not cancel.is_set():
+                            finish = "stop"
+                            break
+                        turn = guard.server_turn(parser, answered, hold, sampling, self.engine.max_context - CTX_SLACK - len(prompt) - len(seg)) \
+                            if (guard is not None and finish == "stop" and not wrap and not opens and not repeated and not looped
+                                and (stops is None or stops.hit is None) and not cancel.is_set() and n < max_new) else None
+                        if turn is not None:
+                            # STRATA_LOOP_GUARD: the server's own words (a blocked call answered, or keep going), a new turn of the model's
+                            extra, thinks, sampling, rest = turn
+                            for ev in hold.push(_cut(rest)):
+                                yield "event", ev
+                            if raw_ids and raw_ids[-1] in self.stop_ids:
+                                raw_ids.pop()
+                                n -= 1
+                            parser = self.parser_cls(thinking=bool(thinking and thinks), tools=with_history_tools(tools, sampling),
+                                                     stream_tools=True, recover=self.tool_call_recovery, declared_only=declared_only,
+                                                     deferred=deferred or self.undeclared_tool_calls == "call")
+                            if think_end_special_id is not None and hasattr(parser, "strict_think_end"):
+                                parser.strict_think_end = True
+                            if self.opencc is not None:
+                                parser.display_filter = ToolArgDisplayFilter(self.opencc)
+                            detok, tail = Detokenizer(self.tok), ""
+                            prompt = prompt + seg + extra
+                            finish = "length"
                             continue
                         if (not raw and self.inkling and finish == "stop" and not close_retried and not answered and not wrap and not opens
                                 and not repeated and not looped and (stops is None or stops.hit is None) and not cancel.is_set()
@@ -10783,6 +10820,10 @@ class Service:
                 self._terminal_event_locked(request_id, event, finish)
             if emb:
                 Path(emb).unlink(missing_ok=True)
+        if guard is not None:                       # (the calls held back while one was blocked)
+            for ev in guard.release():
+                answered = True
+                yield "event", ev
         if not parser_done:
             for ev in cut(parser.finish(finish)):
                 answered = answered or ev.kind in ("content", "tool_start", "tool_call") and bool((ev.text or "").strip() or ev.kind != "content")
@@ -10791,6 +10832,8 @@ class Service:
             answered = answered or ev.kind in ("content", "tool_start", "tool_call") and bool((ev.text or "").strip() or ev.kind != "content")
             yield "event", ev
         hold.armed = False
+        if guard is not None and guard.stopped and not answered:
+            yield "event", Event("content", LOOP_STOP_NOTE)
         if (not raw and self.inkling and not answered and finish in ("stop", "length") and max_new and max_new > INKLING_ROOM_MIN_CAP
                 and not cancel.is_set()):
             # Never a silent empty reply: nothing visible could be produced (the thinking took the whole token limit, or the model stopped with
@@ -10856,6 +10899,8 @@ class Service:
                 # #4035: the stop string was found and cut from the answer, so the answer ended at it: "stop", not the token cap that fell on the
                 # same token (the Anthropic route already says stop_sequence)
                 done["finish"] = "stop"
+        if guard is not None and guard.guard.events:
+            done["loop_guard"] = guard.guard.summary()
         if prompt_total:
             done["prompt_tokens"] = prompt_total          # (a request with pictures: with their tokens; the other APIs read this)
         if rejected:
@@ -15096,6 +15141,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if isinstance(rs, bool) or not isinstance(rs, int) or rs < 0:
         raise SystemExit(f"[strata] config \"repeat_stop_tokens\" must be a whole number >= 0 (0 = off), not {rs!r}")
     svc.repeat_stop_tokens = rs
+    svc.start_loop_guard(cfg)                           # STRATA_LOOP_GUARD / "loop_guard": off by default
     svc.effort_end = bool(effort_end)                   # #458: "effort_position": "end" with an engine that has it
     cfg_direct_t1 = cfg.get("loop_direct_t1")
     if cfg_direct_t1 is not None and not isinstance(cfg_direct_t1, bool):

@@ -89,6 +89,9 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [AlligatorDan](https://github.com/AlligatorDan/Strata-7900XTX) (Patrick), commits ec5ae7951 and dd0b97614 (MIT).
 - Coupled sampling of the DFlash2 drafts (`STRATA_DF2_COUPLED`, `STRATA_DF2_COUPLED_MIN_P`; off by default) is adapted from
   [AlligatorDan](https://github.com/AlligatorDan/Strata-7900XTX) (Patrick), commits 7f141d17a and e9eb8256f (MIT).
+- The loop guard of the server (`STRATA_LOOP_GUARD`, `STRATA_LOOP_GUARD_COLLAPSE_MAX`, `STRATA_PROMPT_MEMO`; off by default,
+  changes the output when a reply loops) is ported from [Project Maya](https://github.com/mw00/project-maya), v1.1.56, commit
+  7bf15ac (MIT, Peasant Smith and the Project Maya contributors); licence text: `notices/PROJECT-MAYA-MIT.txt`.
 - The joined decode and draft launches for AMD RDNA3 (`STRATA_XTX_FUSE`, `STRATA_GUMBEL_FAST`) are ported from
   [routhjim/Strata](https://github.com/routhjim/Strata), branch `xtx-qwen4` (MIT).
 - `STRATA_MTP_LOOKUP_SKIP`, no MTP draft before a prompt-lookup window: the idea is from
