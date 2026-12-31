@@ -32830,7 +32830,13 @@ int main(int argc, char** argv) {
                 }
                 if (!pieces.empty()) {
                     tguard = std::make_unique<strata::program::ToolGuard>();
-                    if (!tguard->begin(req_guard, o.eos_ids, pieces, why)) tguard.reset();
+                    bool ok = tguard->begin(req_guard, o.eos_ids, pieces, why);
+                    if (ok && tguard->open > 0) {   // a call that is open in the prompt (a forced tool_choice) is read first
+                        const std::vector<int32_t> tail(ids.end() - std::min(tguard->open, n), ids.end());
+                        ok = tguard->scan(tail.data(), (int) tail.size()) < 0;
+                        if (!ok) why = "the call in the prompt is none of the tools'";
+                    }
+                    if (!ok) tguard.reset();
                 }
                 if (tguard == nullptr) std::fprintf(stderr, "strata tool guard: off for this request: %s\n", why.c_str());
             }

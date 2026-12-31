@@ -803,8 +803,8 @@ parameters' names (each once), the required parameters, and the values of intege
 / `const`, also behind a local `$ref` or in an `anyOf` of them. Any other value is free, and so are the parameters of a
 tool whose schema sets `additionalProperties` to something other than `false`, lists no `properties` or combines
 schemas. It works on the serial path of a CUDA or HIP engine (`tool_guard=1` in its INFO line; not with `--batch`) for
-models that write calls as `<function=...>` tags, and stays off for a forced `tool_choice` and where the masks hold the
-call themselves. A guarded request runs without draft trees and pipelined windows.
+models that write calls as `<function=...>` tags, for a forced `tool_choice` too, and stays off where the masks hold
+the call themselves. A guarded request runs without draft trees and pipelined windows.
 
 Structured SSE buffers the answer while sending keep-alive comments. It emits content only after validation,
 then usage/timings and `[DONE]`; failures emit an SSE error and `[DONE]` without invalid content deltas.

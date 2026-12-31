@@ -10208,7 +10208,7 @@ class Service(LoopGuardService):
                     if not raw:
                         guard = guarded_run(self, sampling, lambda: parser.state in ("reasoning", "rcall")
                                             or bool(getattr(parser, "reasoning_now", False)), raw_ids, len(ids))
-                    call_guard = tool_guard.for_request(self, sampling, tools if parse_tools and not raw else None, declared, forced,
+                    call_guard = tool_guard.for_request(self, sampling, tools if parse_tools and not raw else None, declared,
                                                         deferred or self.undeclared_tool_calls == "call")
                     pass_n = 0      # (the passes of this request sent so far)
                     # pancake --grammar on (serve/grammar.py): the request's grammar, and the think tags the engine reads it by
@@ -10256,7 +10256,7 @@ class Service(LoopGuardService):
                                 print("[strata] grammar: a pass of this reply goes without it (its prompt ends where the engine "
                                       "would apply it wrongly)", flush=True)
                         if call_guard is not None:
-                            pass_sampling = {**(pass_sampling or {}), tool_guard.KEY: call_guard.pass_key(parser)}
+                            pass_sampling = {**(pass_sampling or {}), tool_guard.KEY: call_guard.pass_key(parser, prompt)}
                         pass_n += 1
                         pass_max = 1 if was_banned_step else (max_new - n)
                         if emb and self.inkling:
