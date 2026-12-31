@@ -282,21 +282,35 @@ void check_grouped(int gu, int dt, int64_t H, int64_t FF, cudaStream_t s, std::m
     k::native_expert_set_expdec(1);
     k::native_expert_set_expdec_params(ed_p);
     const auto c = G.result(false, s);
+    // STRATA_IQ_LUT_DUP: the IQ2_XXS codebook in 16 and in 8 copies (R 1, where the copies exist)
+    std::vector<float> dup16, dup8;
+    if (gu == 16) {
+        ed_p.gu_rows_per_lane = 1;
+        ed_p.lut_dup = 16;
+        k::native_expert_set_expdec_params(ed_p);
+        dup16 = G.result(false, s);
+        ed_p.lut_dup = 8;
+        k::native_expert_set_expdec_params(ed_p);
+        dup8 = G.result(false, s);
+    }
     k::native_expert_set_expdec(saved_ed);
-    k::native_expert_set_expdec_params(saved_p);
-    size_t diff = 0, diff_ed = 0;
+    ed_p = saved_p;
+    if (gu == 16) ed_p.lut_dup = saved_p.lut_dup > 0 ? saved_p.lut_dup : 0;
+    k::native_expert_set_expdec_params(ed_p);
+    size_t diff = 0, diff_ed = 0, diff_dup = 0;
     bool finite = true;
     for (size_t i = 0; i < a.size(); ++i) {
         diff += std::memcmp(&a[i], &b[i], 4) != 0;
         diff_ed += std::memcmp(&a[i], &c[i], 4) != 0;
+        if (gu == 16) diff_dup += (std::memcmp(&a[i], &dup16[i], 4) != 0) + (std::memcmp(&a[i], &dup8[i], 4) != 0);
         if (i < (size_t) G.n_ent * H) { finite = finite && std::isfinite(b[i]) && std::isfinite(c[i]); }
     }
-    const bool ok = diff == 0 && diff_ed == 0 && finite;
+    const bool ok = diff == 0 && diff_ed == 0 && diff_dup == 0 && finite;
     std::printf("%-8s/%-7s %5lld x %4lld  native_expert_grouped, %d groups, %d entries: %s\n", name_of(gu),
                 name_of(dt), (long long) H, (long long) FF, G.n_groups, G.n_ent,
                 ok ? "bitwise equal to the old kernels" : "FAIL");
     if (!ok) {
-        std::printf("  %zu (multi) / %zu (expdec) of %zu floats differ%s\n", diff, diff_ed, a.size(),
+        std::printf("  %zu (multi) / %zu (expdec) / %zu (expdec, codebook copies) of %zu floats differ%s\n", diff, diff_ed, diff_dup, a.size(),
                     finite ? "" : ", non-finite outputs");
         ++g_fail;
     }

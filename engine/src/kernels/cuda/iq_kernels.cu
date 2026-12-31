@@ -1280,10 +1280,19 @@ __device__ __forceinline__ int iq2_swar_neg(uint32_t g, uint32_t nib) {
 #endif
 }
 
+// STRATA_IQ_LUT_DUP (off by default, the same bits; the duplicated table of FLUTE, arXiv 2407.10960, own code): the IQ2_XXS
+// codebook (256 entries of 8 bytes) staged as 16 / DUPB copies.  Slot s of a row of 16 slots (128 bytes, one access of the
+// LDS's 32 banks) holds entry ((s >> 4) * DUPB) | (s & (DUPB - 1)) of copy (s & 15) / DUPB, so a copy lives in DUPB bank
+// pairs of its own.  A lane whose pointer is already at its copy reads entry i at lut_dup_slot<DUPB>(i): with DUPB = 1 the
+// 16 lanes of a sub-warp never meet in a bank.
+template<int DUPB>
+__device__ __forceinline__ int lut_dup_slot(int i) { return ((i / DUPB) << 4) | (i & (DUPB - 1)); }
+
 template<> inline constexpr bool kSplit<16> = true;
 template<> struct Split<16> {   // IQ2_XXS
     struct W { int g[8]; int ls; float dw; };
-    template<bool STAGE_GRID = false>
+    // DUPB > 0 (with STAGE_GRID): s_grid is the lane's copy of the duplicated codebook
+    template<bool STAGE_GRID = false, int DUPB = 0>
     __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs, const uint32_t* __restrict__ s_grid = nullptr) {
         const block_iq2_xxs* bq2 = (const block_iq2_xxs*) vbq + kbx;
         const int q2 = get_int_b2(bq2->qs, iqs);
@@ -1297,7 +1306,11 @@ template<> struct Split<16> {   // IQ2_XXS
             const uint32_t v = (aux32 >> (7 * k0 / 2)) & 0x7Fu;
             const uint32_t s = v | ((__popc(v) & 1u) << 7);
             uint32_t gx, gy;
-            if constexpr (STAGE_GRID) {
+            if constexpr (DUPB > 0) {
+                const uint2 grid_pos = ((const uint2*) s_grid)[lut_dup_slot<DUPB>((int) idx)];
+                gx = grid_pos.x;
+                gy = grid_pos.y;
+            } else if constexpr (STAGE_GRID) {
                 gx = s_grid[idx];
                 gy = s_grid[256 + idx];
             } else {
@@ -3506,6 +3519,15 @@ constexpr int ED_HB = 20;       // q8_1 blocks of a down row (n_ff 640)
 template<int TG> struct EdGrid { static constexpr int words = 1; __device__ static void copy(uint32_t*, int) {} };
 template<> struct EdGrid<16> { static constexpr int words = 512;
     __device__ static void copy(uint32_t* s, int tid) { stage_iq2_split<256>(s, iq2xxs_grid, tid, 256); } };
+// STRATA_IQ_LUT_DUP: the same codebook as DUPC copies in lut_dup_slot's layout (all 256 threads; sync after)
+template<int DUPC>
+__device__ __forceinline__ void ed_grid_copy_dup_iq2xxs(uint32_t* s, int tid) {
+    static_assert(DUPC == 8 || DUPC == 16, "8 or 16 copies");
+    constexpr int B = 16 / DUPC;
+    const uint2* src = (const uint2*) iq2xxs_grid;
+    uint2* dst = (uint2*) s;
+    for (int i = tid; i < 256 * DUPC; i += 256) dst[i] = src[((i >> 4) * B) | (i & (B - 1))];
+}
 template<> struct EdGrid<17> { static constexpr int words = 1024;
     __device__ static void copy(uint32_t* s, int tid) { stage_iq2_split<512>(s, iq2xs_grid, tid, 256); } };
 template<> struct EdGrid<22> { static constexpr int words = 2048;
@@ -3567,8 +3589,9 @@ __device__ __forceinline__ void ed_load_u(const int4* __restrict__ s_u, int c, i
 
 // R gate/up rows against the NC staged entries, lane t of a 16-lane sub-warp: row_dot_80_sub16's tree (calls t,
 // t+32, t+64 into s; t+16, t+48 into s16; s = __fadd_rn(s, s16); xor 8-4-2-1), every call's weight part decoded once
-// per row and the entry's block loaded once per NC x R products.
-template<int TG, int R, int NC>
+// per row and the entry's block loaded once per NC x R products.  DUPB > 0 (STRATA_IQ_LUT_DUP, IQ2_XXS): s_grid is the lane's
+// copy of the duplicated codebook.
+template<int TG, int R, int NC, int DUPB = 0>
 __device__ __forceinline__ void ed_gu_rows(const uint8_t* const* wr, const int4* __restrict__ s_u,
                                            const float* __restrict__ s_ds, const uint32_t* __restrict__ s_grid, int t,
                                            float (&s)[R][NC]) {
@@ -3586,7 +3609,10 @@ __device__ __forceinline__ void ed_gu_rows(const uint8_t* const* wr, const int4*
         const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
         typename S::W w[R];
 #pragma unroll
-        for (int r = 0; r < R; ++r) w[r] = S::template load<true>(wr[r], kbx, iqs, s_grid);
+        for (int r = 0; r < R; ++r) {
+            if constexpr (DUPB > 0) w[r] = S::template load<true, DUPB>(wr[r], kbx, iqs, s_grid);
+            else w[r] = S::template load<true>(wr[r], kbx, iqs, s_grid);
+        }
 #pragma unroll
         for (int c = 0; c < NC; ++c) {
             int u[8];
@@ -3602,7 +3628,10 @@ __device__ __forceinline__ void ed_gu_rows(const uint8_t* const* wr, const int4*
         const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
         typename S::W w[R];
 #pragma unroll
-        for (int r = 0; r < R; ++r) w[r] = S::template load<true>(wr[r], kbx, iqs, s_grid);
+        for (int r = 0; r < R; ++r) {
+            if constexpr (DUPB > 0) w[r] = S::template load<true, DUPB>(wr[r], kbx, iqs, s_grid);
+            else w[r] = S::template load<true>(wr[r], kbx, iqs, s_grid);
+        }
 #pragma unroll
         for (int c = 0; c < NC; ++c) {
             int u[8];
@@ -3624,7 +3653,8 @@ __device__ __forceinline__ void ed_gu_rows(const uint8_t* const* wr, const int4*
 
 // gate/up: 16 sub-warps of 16 lanes, R rows each = 16 R rows per pass, `rb` rows per block (a multiple of 16 R; 2 n_ff
 // is one too, so a pass is whole or absent for the entire block).  Group stride as native_gu_multi_kernel.
-template<int TG, int R, int MINB>
+// DUPC (STRATA_IQ_LUT_DUP; IQ2_XXS at R 1): 1 = one copy of the codebook in LDS; 8 / 16 = that many (14 / 30 KB more a block).
+template<int TG, int R, int MINB, int DUPC = 1>
 #if defined(__HIPCC__) && (defined(__gfx1030__) || defined(__gfx1031__) || defined(__gfx1032__))
 __global__ void __launch_bounds__(256, (MINB == 4) ? 4 : MINB * 2) expdec_gu_kernel(
 #elif defined(__HIPCC__)
@@ -3642,10 +3672,15 @@ __global__ void __launch_bounds__(256, MINB) expdec_gu_kernel(
     if (blockIdx.y >= ng) return;
     STRATA_SHARED_ALIGN16(int4, s_u, ED_NC * 2 * ED_XB);
     __shared__ float s_ds[ED_NC * ED_XB];
-    STRATA_SHARED_ALIGN16_U32(s_grid_buf, EdGrid<TG>::words);
+    static_assert(DUPC == 1 || ((DUPC == 8 || DUPC == 16) && TG == 16 && R == 1), "the duplicated codebook is IQ2_XXS at R 1");
+    constexpr int DUPB = DUPC == 1 ? 0 : 16 / DUPC;
+    STRATA_SHARED_ALIGN16_U32(s_grid_buf, EdGrid<TG>::words * DUPC);
     const int tid = threadIdx.x;
-    EdGrid<TG>::copy(s_grid_buf, tid);   // visible after the staging's iq_sync_lds
+    if constexpr (DUPC > 1) ed_grid_copy_dup_iq2xxs<DUPC>(s_grid_buf, tid);   // visible after the staging's iq_sync_lds
+    else EdGrid<TG>::copy(s_grid_buf, tid);   // visible after the staging's iq_sync_lds
     const int sw = tid >> 4, t = tid & 15;
+    const uint32_t* s_grid_lane = s_grid_buf;
+    if constexpr (DUPC > 1) s_grid_lane += 2 * (t - t % DUPB);   // (the lane's copy starts at slot t - t % DUPB)
     const int nrow = 2 * (int) L.n_ff, n_ff = (int) L.n_ff;
     const int row_base = blockIdx.x * rb;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
@@ -3674,7 +3709,7 @@ __global__ void __launch_bounds__(256, MINB) expdec_gu_kernel(
                 auto run = [&](auto nc) {
                     constexpr int NC = decltype(nc)::value;
                     float s[R][NC];
-                    ed_gu_rows<TG, R, NC>(wr, s_u, s_ds, s_grid_buf, t, s);
+                    ed_gu_rows<TG, R, NC, DUPB>(wr, s_u, s_ds, s_grid_lane, t, s);
 #pragma unroll
                     for (int c = 0; c < NC; ++c)
                         if (t == c)
@@ -5392,6 +5427,23 @@ int g_expdec_drb = env_int_or("STRATA_EXPDEC_DRB", 0);      // down rows per blo
 int g_expdec_minblk = env_int_or("STRATA_EXPDEC_MINBLK", 800);   // auto: the most rows per block that keep this many blocks
 int expdec_r() { return g_expdec_r == 2 ? 2 : 1; }
 int expdec_dr() { return g_expdec_dr == 1 || g_expdec_dr == 2 ? g_expdec_dr : 4; }
+// STRATA_IQ_LUT_DUP=16 (or 1) | 8 (off by default, the same bits): the IQ2_XXS gate/up kernel's codebook in that many copies in
+// LDS (lut_dup_slot).  Read when that kernel is first launched; -1: not read yet
+int g_iq_lut_dup = -1;
+int iq_lut_dup_norm(int v) { return v == 1 || v == 16 ? 16 : v == 8 ? 8 : 0; }
+int iq_lut_dup() {
+    if (g_iq_lut_dup < 0) {
+        const char* e = std::getenv("STRATA_IQ_LUT_DUP");
+        const int v = e != nullptr ? std::atoi(e) : 0;
+        g_iq_lut_dup = iq_lut_dup_norm(v);
+        if (v != 0 && g_iq_lut_dup == 0) std::fprintf(stderr, "strata: STRATA_IQ_LUT_DUP=%d ignored (1, 8 or 16)\n", v);
+        else if (v != 0 && expdec_r() != 1) std::fprintf(stderr, "strata: STRATA_IQ_LUT_DUP=%d ignored (it needs STRATA_EXPDEC_R=1)\n", v);
+        else if (v != 0)
+            std::fprintf(stderr, "strata: STRATA_IQ_LUT_DUP=%d: the IQ2_XXS gate/up decode kernel reads its codebook from %d copies in LDS (the same bits)\n",
+                         v, g_iq_lut_dup);
+    }
+    return g_iq_lut_dup;
+}
 
 bool expdec_gu_ok(const NativeExpertLayout& L) {
     const bool fmt = L.gu_type == 16 || L.gu_type == 17 || L.gu_type == 18 || L.gu_type == 21 || L.gu_type == 22;
@@ -5428,6 +5480,13 @@ void expdec_gu_r(int64_t gy, int64_t cap_groups, cudaStream_t s, const unsigned 
     const int nrow = 2 * (int) L.n_ff;
     const int rb = expdec_rows_per_block(nrow, 16 * R, cap_groups, g_expdec_rb);
     const dim3 grid((unsigned) ((nrow + rb - 1) / rb), (unsigned) gy);
+    if constexpr (TG == 16) {
+        [[maybe_unused]] const int dup = iq_lut_dup();   // (read at R 2 too: its line says that it does not act there)
+        if constexpr (R == 1) {
+            if (dup == 16) { expdec_gu_kernel<TG, R, MINB, 16><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, rb); return; }
+            if (dup == 8) { expdec_gu_kernel<TG, R, MINB, 8><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, rb); return; }
+        }
+    }
     expdec_gu_kernel<TG, R, MINB><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, rb);
 }
 template<int TG>
@@ -10835,6 +10894,7 @@ void native_expert_set_expdec_params(const NativeExpertExpdecParams& p) {
     if (p.gu_rows_per_block >= 0) g_expdec_rb = p.gu_rows_per_block;
     if (p.down_rows_per_block >= 0) g_expdec_drb = p.down_rows_per_block;
     if (p.min_blocks > 0) g_expdec_minblk = p.min_blocks;
+    if (p.lut_dup >= 0) g_iq_lut_dup = iq_lut_dup_norm(p.lut_dup);
 }
 NativeExpertExpdecParams native_expert_expdec_params() {
     NativeExpertExpdecParams p;
@@ -10846,6 +10906,7 @@ NativeExpertExpdecParams native_expert_expdec_params() {
     p.gu_rows_per_block = g_expdec_rb;
     p.down_rows_per_block = g_expdec_drb;
     p.min_blocks = g_expdec_minblk;
+    p.lut_dup = g_iq_lut_dup;   // (-1 while the switch has not been read: the setter then leaves it so)
     return p;
 }
 bool native_expert_expdec_takes(const NativeExpertLayout& L, bool& gu, bool& down) {
