@@ -819,6 +819,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_test(NAME hip_select_pick COMMAND hip_select_pick)
     set_tests_properties(hip_select_pick PROPERTIES SKIP_RETURN_CODE 77)
     list(APPEND _strata_hip_tests hip_select_pick)
+    # STRATA_GR_DOWN_HIP / STRATA_GR_UP_HIP: the Q8_0 hyper-connection kernels for gfx11 against the default ones, one process an arm.  GPU,
+    # synthetic, no model; exit 77 on another card
+    add_executable(hip_gr_q8_hip_parity tests/hip/gr_q8_hip_parity.cpp)
+    target_link_libraries(hip_gr_q8_hip_parity PRIVATE strata_kernels strata_hip_runtime)
+    add_test(NAME hip_gr_q8_hip_parity COMMAND hip_gr_q8_hip_parity)
+    set_tests_properties(hip_gr_q8_hip_parity PROPERTIES SKIP_RETURN_CODE 77)
+    list(APPEND _strata_hip_tests hip_gr_q8_hip_parity)
     # PR #5096: flag B stays behind queued copies (the same test as the CUDA build's flag_order_test; the HIP compat header maps the runtime calls)
     set_source_files_properties(tests/core/flag_order_test.cu PROPERTIES LANGUAGE HIP)
     add_executable(hip_flag_order_test tests/core/flag_order_test.cu)

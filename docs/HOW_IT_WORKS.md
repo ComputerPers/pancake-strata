@@ -83,6 +83,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [6Xkljk8Vj7Tk1k4/Strata](https://github.com/6Xkljk8Vj7Tk1k4/Strata) (commit `752237e19`, MIT).
 - `STRATA_PA_PAIRS` (off by default, changes the output): the prompt attention for two queries at a time is by
   [6Xkljk8Vj7Tk1k4](https://github.com/6Xkljk8Vj7Tk1k4/Strata), commit 0ee261839 (MIT).
+- `STRATA_GR_DOWN_HIP` and `STRATA_GR_UP_HIP` (AMD gfx11, off by default): the Q8_0 hyper-connection kernels are by
+  [AlligatorDan](https://github.com/AlligatorDan/Strata-7900XTX) (Patrick), commit b0c441354 (MIT).
 - The joined decode and draft launches for AMD RDNA3 (`STRATA_XTX_FUSE`, `STRATA_GUMBEL_FAST`) are ported from
   [routhjim/Strata](https://github.com/routhjim/Strata), branch `xtx-qwen4` (MIT).
 - `STRATA_MTP_LOOKUP_SKIP`, no MTP draft before a prompt-lookup window: the idea is from
