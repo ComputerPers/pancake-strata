@@ -103389,6 +103389,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_SELECT_WMMA_F16",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/qsa_select.cu",
+     "line": 4929,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:336"
+   ],
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "gfx11: the matrix-core QSA block scorer (STRATA_SELECT_WMMA, prompts from STRATA_SELECT_ALT_MIN_TOKENS) takes FP16 operands: 2 = in two parts, three products instead of six, 1 = one part, one product. LOSSY: the scores round differently and a few blocks at the cut-off can change.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_SELECT_XMX",
    "backends": [
     "sycl"
