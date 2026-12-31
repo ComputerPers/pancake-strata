@@ -1050,10 +1050,23 @@ void place_arena_numa_slices(void* base, uint64_t bytes, std::string& note) {
 // taken here, the registration faults them in as before and they are locked as they arrive.  Before, not after: locking pages
 // that are registered already is itself a change the driver has to stop the queues for.  The order and the sysctl are LMCache's
 // finding (PR 5710, issue 5361; Apache-2.0), no code was taken.  The lock goes with the mapping (munmap).
+// Not when the arena would leave less than kArenaLockHeadroomBytes of the free RAM (or of the cgroup's): see arena_lock_fits.
+// Read once, here, before the arena's pages are taken: what other programs take later is what the headroom is for.
 void lock_arena_first(void* base, uint64_t bytes, PageBacking backing, std::string& note) {
 #if defined(__linux__)
     const char* env = std::getenv("STRATA_ARENA_LOCK_FIRST");
     if (env == nullptr || std::atoi(env) == 0 || base == nullptr || backing == PageBacking::LargePages) return;
+    const uint64_t room = free_ram_room();
+    if (!arena_lock_fits(bytes, room)) {
+        char why[160];
+        if (room == ~uint64_t{0})
+            std::snprintf(why, sizeof why, "the free RAM could not be read");
+        else
+            std::snprintf(why, sizeof why, "the arena is %.1f GiB, %.1f GiB of RAM are free and %.0f GiB must stay free",
+                          (double) bytes / 1073741824.0, (double) room / 1073741824.0, (double) kArenaLockHeadroomBytes / 1073741824.0);
+        note = std::string("STRATA_ARENA_LOCK_FIRST: not locked (") + why + "), registered without the lock; " + note;
+        return;
+    }
 #ifndef MLOCK_ONFAULT
 #define MLOCK_ONFAULT 1
 #endif

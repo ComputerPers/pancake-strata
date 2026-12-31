@@ -44,6 +44,15 @@ inline std::vector<uint64_t> arena_slice_bounds(const std::vector<uint64_t>& blo
     return b;
 }
 
+/// STRATA_ARENA_LOCK_FIRST: the RAM that must stay free beside a locked arena (the figure the whole-arena registration of #11607
+/// keeps free).  Locked pages can be neither swapped out nor reclaimed, so an arena that takes the last of the RAM would end in an
+/// out-of-memory kill where an unlocked one only gets slower.
+inline constexpr uint64_t kArenaLockHeadroomBytes = 8ull << 30;
+/// Whether an arena of `bytes` may be locked with `room` bytes of RAM free (~0: not known, then it may not).
+inline bool arena_lock_fits(uint64_t bytes, uint64_t room) {
+    return room != ~uint64_t{0} && room >= kArenaLockHeadroomBytes && bytes <= room - kArenaLockHeadroomBytes;
+}
+
 /// 153-igpu, UMA mode: the engine sets this on an integrated GPU whose firmware cannot survive a KFD queue eviction (the Radeon
 /// 780M, gfx1103).  The expert arena is then NOT registered with the GPU driver: a registered range is a userptr that the
 /// kernel's page migration (compaction, reclaim) invalidates, and every invalidation evicts the process's GPU queues (MES
