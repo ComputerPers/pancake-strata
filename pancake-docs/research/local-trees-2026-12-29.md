@@ -128,13 +128,15 @@ the owner's decision.
 
 ## No usable measurement, not ported
 
+Update 2026-12-31: each one is judged against 0.2.48 in `old-untested-2026-12-31.md`.
+
 A run that did nothing, crashed or drifted too much counts as no measurement.
 
 - **GPU kernels:** `NH_TILE`, `RDNA_UNR` (microbenchmark +6 to +61 %, the full run was spoiled, T-2208), `RDNA_Q40`, `MMVQ_WAVE_ROWS`,
   `ATTN_WINDOW`, `ATTN_WMMA_ROWS`, `ATTN_PAGE_PREFETCH`, `BFLA_SPARSE`, `DECODE_FUSE_INJECT_NORM`, `FUSE_DENSE_MMVQ`, `GRAPH_LINEAR`,
   `GDN_SNAP_IN_CHUNK`, `GDN_WMMA_PREFILL`, `EXP9_GU`, `Q8P_GRID`, `Q2_LEGACY`, `Q4_GU_IQ4XS`, `Q4_GU_RPW`, `Q4_SWIGLU_NOH`,
   `PF_COPY_BATCH`, `PF_AHEAD_DEPTH`, `PF_W16_RESERVE_MIB`, `PLE_PIPE`
-- **CPU experts:** `CPU_GRID_GPR`, `CPU_UNROLL_HINTS`, `CPU_IQ3S_MULTIROW`, `POOL_MICRO_Q2FMA2`, `POOL_MICRO_SWIGLU`
+- **CPU experts:** `CPU_GRID_GPR`, `CPU_UNROLL_HINTS`, `CPU_IQ3S_MULTIROW` (corrected 2026-12-31: `POOL_MICRO_Q2FMA2` -3.0 %, T-913, and `POOL_MICRO_SWIGLU` -7.9 %, T-914, had been measured)
 - **Drafting:** `DF2_GEMM_WMMA`, `DF2_HEAD_Q6P`, `DF2_SELQ_REUSE`, `DF2_TOPK_REG`, `DRAFT_ROUTE_MTP_MIN`, `DRAFT_UFAC`, `HEAD_SHORTLIST`,
   `Q36_SPEC_SAMPLE`, `MTP_ZC_INSTALLS`, `THINK_PROBE`, `REQUEST_ECAP`
 - **Expert tier and RAM:** `HOT_OVERLAY`, `LOOKAHEAD_WEIGHTS`, `SHADOW_MISS`, `PERSIST_LAYER`, `DOMAIN_PROFILES`, `SEED_HOLD`,

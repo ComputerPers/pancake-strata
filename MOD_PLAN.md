@@ -61,7 +61,8 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 1. Machine queue, one engine at a time: port speed against 0.2.47; STRATA_SUFFIX_V3; repeat of T-2499; #11480 / #11481 / #11483 on 0.2.48; hipBLASLt table; old local switches (INK_DEC_FUSE bits and speed, INK_LOOKUP, CACHE_MESSAGE_BOUNDARY on agent turns); then the ported branches; the other models last.
 2. Code being written: the grammar guard in small pieces; new versions of the 27 closed PRs; the rest of what only the fork has; the best of the about 76 old switches that were never measured (local-trees-2026-12-29.md). That last part was asked for on 12-29 and had been left behind.
 3. After the port passes: quality run, fork PR, merge, new test install.
-4. Left over: PCIE_SKIP_EMPTY, HIP_GFX11_DPP and PLE_WINDOW_ONLY on 0.2.48; the Flash-Next pair and the 3-bit pack on a task gate; community compiles; CI debt; branch clean-up; this docs branch into main.
+4. Old switches (pancake-docs/research/old-untested-2026-12-31.md): of 75 without a measurement, 66 have no place in 0.2.48. Eight ports, all off by default, wait for a build and a test: Q36_ATTN_WINDOW, INK_LOOKUP, L2_PF, RDNA_UNR, MMVF_ROWS_EXACT, SUFFIX_KEEP, FORK_CKPT, PLE_WINDOW_ONLY.
+5. Left over: PCIE_SKIP_EMPTY, and HIP_GFX11_DPP on 0.2.48; the Flash-Next pair and the 3-bit pack on a task gate; community compiles; CI debt; branch clean-up; this docs branch into main.
 
 ## STATE THP threshold A/B (2026-12-29 22:00, Flash-Next IQ2_XS, upstream 0.2.45 + the STRATA_ARENA_THP_SLACK switch, RX 7900 XT)
 
