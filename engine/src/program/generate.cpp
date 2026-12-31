@@ -282,6 +282,7 @@ inline const char* spec_trace_src_name(int src) {
         case 6: return "dc_schema";
         case 7: return "dc_src";
         case 8: return "series_cnt";
+        case 9: return "file";
         default: return "none";
     }
 }
@@ -328,6 +329,7 @@ inline void spec_trace_emit(int64_t pos, int T, int acc, bool from_sfx, int sfx_
 #include "strata/spec/draft_ledger.hpp"
 #include "strata/spec/suffix_drafter.hpp"
 #include "strata/spec/suffix_keep.hpp"
+#include "strata/spec/copy_prompt_probe.hpp"
 #include "strata/spec/bw_deep_spec.hpp"
 #include "strata/spec/speculative_controller.hpp"
 #include "strata/spec/draft_copy.hpp"
@@ -26056,6 +26058,12 @@ int main(int argc, char** argv) {
             if (!(o.batch > 0 && o.batch_groups > 1 && !stages.empty() && piped_mtp && ver.deferred_commit_on())) return false;
             return (o.batch / o.batch_groups) * pm_slot_rows() <= batch_max_t();
         }();
+        // STRATA_DRAFT_VFILE (opt-in: =1): a request may bring the files of its conversation as they are now, for the prompt
+        // lookup alone (the GEN / BGEN key draft_file=, below).  INFO says so (draft_file=1) and the server then sends them.
+        const bool draft_file_on = [&] {
+            const char* e = ::strata::program::RuntimeConfig::value("STRATA_DRAFT_VFILE");
+            return e != nullptr && e[0] == '1' && (o.suffix_draft > 0 || o.lookup_chain > 0);
+        }();
         // what the server's Monitor tab shows (servers before 0.1.8 skip unknown lines until READY)
         {
             size_t free_b = 0, total_b = 0;
@@ -26092,7 +26100,7 @@ int main(int argc, char** argv) {
                         "mtp_max=%d lookup=%d vram_free_mib=%lld cvec=%s arena_mib=%lld pool_workers=%d pcie_frac=%.2f "
                         "spec_min_p=%.2f conversation_cache_mib=%lld conversation_cache_slots=%d "
                         "conversation_cache_min_free_mib=%lld conversation_cache_min_tokens=%lld "
-                        "tail_role_token=%lld vram_elastic=%d token_mask=2 "
+                        "tail_role_token=%lld vram_elastic=%d token_mask=2%s "
 #ifdef STRATA_WITH_LOOP
                         "prefill_cap=%lld prefill_stages=%d stream_all_min=%lld prefill_pipe=%g%s%s engine=" STRATA_VERSION "\n",
 #else
@@ -26109,7 +26117,7 @@ int main(int argc, char** argv) {
                         pool.workers(), o.pcie_frac,
                         o.spec_min_p, (long long) o.conversation_cache_mib, o.conversation_cache_slots,
                         (long long) o.conversation_cache_min_free_mib, (long long) o.conversation_cache_min_tokens,
-                        (long long) o.tail_role_token, xcache.segmented() ? 1 : 0,
+                        (long long) o.tail_role_token, xcache.segmented() ? 1 : 0, draft_file_on ? " draft_file=1" : "",
                         // the prompt path: its chunk cap (the VRAM command's relend can lower it later), the stages a
                         // prompt flows through, the chunk size from which a chunk streams every expert, --prefill-pipe
                         (long long) o.prefill_chunk, sp.stage_count(),
@@ -26433,6 +26441,8 @@ int main(int argc, char** argv) {
         if (sfx.series_counter_enabled())
             std::fprintf(stderr, "strata spec: STRATA_SPEC_SERIES_COUNTER=1 active (repeating-series/counter proposer, shadow_codec=%s)\n",
                          shadow_codec.encode != nullptr ? "on" : "off");
+        if (draft_file_on)
+            std::fprintf(stderr, "strata spec: STRATA_DRAFT_VFILE=1 active (a request may bring its files' current text for the prompt lookup)\n");
         strata::spec::DraftPolicy policy(S);   // MTP or lookup window, learned over the whole process
         strata::spec::DraftPolicy policy_idle(S);   // --draft auto: the other drafter's learned costs; swapped in with it when a request uses the other drafter
         bool policy_is_df2 = use_df2;   // which drafter's costs `policy` holds (the engine's first drafter; swapped with policy_idle when a request uses the other one)
@@ -26912,6 +26922,7 @@ int main(int argc, char** argv) {
             bool active = false, stop = false;
             uint64_t req_gen = 0;          ///< monotonic request identity for recycled-slot suffix isolation
             size_t prompt_len = 0;         ///< prompt boundary in `ids` (preserved across suffix fallback resets)
+            std::vector<int32_t> draft_file;   ///< STRATA_DRAFT_VFILE: its request's draft-only text (empty: none)
             int32_t x = 0;                 ///< the token the next window feeds (not yet in the slot's state)
             std::array<int32_t, strata::kernels::kVerifyMaxT> draft{}; ///< the slot's next MTP / DFlash2 / Suffix proposal
             bool draft_ready = false;
@@ -27136,6 +27147,7 @@ int main(int argc, char** argv) {
             if (batch_sfx_gen[(size_t) b] != q.req_gen) {
                 sx.reset();
                 sx.set_prompt_len(plen);
+                sx.set_draft_file(q.draft_file);
                 batch_sfx_gen[(size_t) b] = q.req_gen;
                 batch_sfx_probe[(size_t) b].valid = false;
             }
@@ -32290,6 +32302,9 @@ int main(int argc, char** argv) {
             // slot_read=1 (BGEN): the server takes DONE and BADM without a token, so the turn may be read in its slot
             // (STRATA_SLOT_READ, below).  Absent = the admission's first token on the main sessions, as before.
             bool req_slot_read = false;
+            // draft_file=id,id,-1,id...: tokens for the prompt lookup alone, -1 between two files (STRATA_DRAFT_VFILE).  They are
+            // no part of the prompt.  A list this vocabulary does not hold is dropped whole: the request runs without it.
+            std::vector<int32_t> req_draft_file;
             if (endp != nullptr) {   // GENI takes the same keys (#75: image requests were always greedy); its
                                      // embedding file path is the first token without an =
                 for (;;) {
@@ -32353,6 +32368,16 @@ int main(int argc, char** argv) {
                     else if (key == "aux_cpus") req_aux_cpus = std::atoi(tok.c_str() + eq + 1) != 0 ? 1 : 0;
                     else if (key == "cls") live_cls = std::clamp(std::atoi(tok.c_str() + eq + 1), 0, 2);   // STRATA_CLASS_POLICY
                     else if (key == "slot_read") req_slot_read = std::atoi(tok.c_str() + eq + 1) != 0;
+                    else if (key == "draft_file" && draft_file_on) {
+                        req_draft_file.clear();
+                        for (const char* q = tok.c_str() + eq + 1; *q != '\0';) {
+                            char* qe = nullptr;
+                            const long long v = std::strtoll(q, &qe, 10);
+                            if (qe == q || v < -1 || v >= (long long) n_vocab || (*qe != ',' && *qe != '\0')) { req_draft_file.clear(); break; }
+                            req_draft_file.push_back((int32_t) v);
+                            q = *qe == ',' ? qe + 1 : qe;
+                        }
+                    }
                     else if (key == "img_keys") {
                         req_img_keys.clear();
                         const char* q = tok.c_str() + eq + 1;
@@ -33113,6 +33138,7 @@ int main(int argc, char** argv) {
                     sl.cached_tick = ++slot_cache_clock;
                     sl.req_gen = next_batch_gen++;
                     sl.prompt_len = (size_t) n;
+                    sl.draft_file = req_draft_file;
                     sl.x = (int32_t) ids[(size_t) rd_from];
                     sl.p = rd_from;
                     sl.max_new = admit_max_new;
@@ -33166,6 +33192,7 @@ int main(int argc, char** argv) {
                         if (!on) sx.reset();
                         sx.append(rest.data(), rest.size());
                         sx.set_prompt_len((size_t) n);
+                        sx.set_draft_file(req_draft_file);
                     }
                     const double set_ms = std::chrono::duration<double, std::milli>(Clock::now() - r0).count();
                     std::fprintf(stderr, "strata batch: slot %d reads its conversation's next turn in its own windows: %lld "
@@ -33213,6 +33240,7 @@ int main(int argc, char** argv) {
                     sl.cached_tick = ++slot_cache_clock;
                     sl.req_gen = next_batch_gen++;
                     sl.prompt_len = (size_t) n;
+                    sl.draft_file = req_draft_file;
                     sl.x = (int32_t) ids[(size_t) (n - 1)];
                     sl.p = n - 1;
                     sl.produced = 0;
@@ -38204,6 +38232,7 @@ int main(int argc, char** argv) {
                     for (int64_t t : ids) sfx.append((int32_t) t);
                 }
                 sfx.set_prompt_len(ids.size());
+                sfx.set_draft_file(req_draft_file);
             }
             if (o.lookup_chain > 0) {
                 extra_sources_reset();
@@ -38325,6 +38354,11 @@ int main(int argc, char** argv) {
             strata::spec::PromptLookupSource lookup_src(sfx);
             static const bool chain_fixed = ::strata::program::RuntimeConfig::value("STRATA_LOOKUP_CHAIN_FIXED") != nullptr;   // no policy gate
             int64_t draft_offered = 0, draft_accepted = 0;
+            // STRATA_COPY_PROMPT_COUNT=N (opt-in): counts how often the next N tokens of a long copy would have held as one prompt chunk
+            // (spec/copy_prompt_probe.hpp).  Only a count: the request decodes as without it.
+            static const int copy_count_n = strata::spec::CopyPromptProbe::parse(::strata::program::RuntimeConfig::value("STRATA_COPY_PROMPT_COUNT"));
+            strata::spec::CopyPromptProbe copy_probe(sfx_on && !sfx.sam_mode() ? copy_count_n : 0);
+            std::vector<int32_t> copy_probe_tok((size_t) copy_probe.size(), 0);
             linear::Totals linear_gen;
             // what the session holds once this request is done: the prompt read so far, then every committed token
             std::vector<int32_t> consumed;
@@ -41558,6 +41592,15 @@ int main(int argc, char** argv) {
                     if (o.lookup_chain > 0) extra_sources_append(&outv[(size_t) i], 1);
                     eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) outv[(size_t) i]) != o.eos_ids.end();
                 }
+                if (copy_probe.on()) {
+                    const double now_ms = std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
+                    copy_probe.commit(outv.data() + (merged ? a : 0), (int) (produced_n - gen_before), from_sfx && sfx_pad == 0 && a == T - 1, now_ms);
+                    if (!eos && copy_probe.ready()) {   // (propose_after leaves the drafter's cursor and its counts as they are)
+                        int match = 0;
+                        const int k = sfx.propose_after(nullptr, 0, copy_probe.size(), copy_probe_tok.data(), &match);
+                        copy_probe.start(copy_probe_tok.data(), k, match, now_ms);
+                    }
+                }
 #if defined(STRATA_HAVE_DFLASH2)
 #if defined(STRATA_Q4_LITE)
                 if (srv_gpu_sam_on && emit_n_gpu > 0 && srv_gpu_sam.d_ring != nullptr) {
@@ -42465,6 +42508,7 @@ int main(int argc, char** argv) {
                     sl.cached_tick = ++slot_cache_clock;
                     sl.req_gen = next_batch_gen++;
                     sl.prompt_len = live.size();
+                    sl.draft_file = req_draft_file;
                     sl.x = x;
                     sl.p = p;
                     sl.produced = 1;
@@ -42589,6 +42633,7 @@ int main(int argc, char** argv) {
                             sx.reset();
                             sx.append(sl.ids.data(), sl.ids.size());
                             sx.set_prompt_len(sl.ids.size());
+                            sx.set_draft_file(req_draft_file);
                             sx.append(sl.x);
                         }
                         sl.lk_at = -1;
@@ -42991,6 +43036,12 @@ int main(int argc, char** argv) {
             if (sfx_windows > 0)
                 std::fprintf(stderr, "strata serve: suffix drafts: %lld windows, %lld of %lld drafts accepted\n",
                              (long long) sfx_windows, (long long) sfx_ok, (long long) sfx_drafts);
+            if (copy_probe.on()) {
+                copy_probe.finish();
+                std::fprintf(stderr, "strata serve: copy chunks of %d tokens (count only): %lld held whole in %.1f ms of decode, %lld broke after %lld tokens "
+                                     "in all in %.1f ms, %lld cut by the reply's end\n", copy_probe.size(), (long long) copy_probe.full, copy_probe.full_ms,
+                             (long long) copy_probe.broken, (long long) copy_probe.broken_tokens, copy_probe.broken_ms, (long long) copy_probe.cut);
+            }
             if (o.lookup_chain > 0)
                 std::fprintf(stderr, "strata serve: lookup chain: %lld of %lld windows, %lld of %lld chained drafts accepted\n",
                              (long long) chain_windows, (long long) dec_windows, (long long) chain_ok, (long long) chain_drafts);

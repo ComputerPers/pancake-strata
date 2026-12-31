@@ -12,7 +12,9 @@
 // No model runs; this measures the drafter on text, not on the model's own outputs.
 #include "strata/spec/suffix_drafter.hpp"
 #include "strata/spec/pack_bpe_codec.hpp"
+#include "strata/spec/draft_copy.hpp"
 #include "strata/spec/draft_policy.hpp"
+#include "strata/spec/copy_prompt_probe.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -1555,6 +1557,199 @@ static int run_replay_suite(int argc, char** argv) {
     }
     return 0;
 }
+
+// set_draft_file (STRATA_DRAFT_VFILE, source 9): draft-only text beside the history
+void draft_file_tests() {
+    constexpr int kFile = strata::spec::kSourceDraftFile;
+    // a prompt that read a file (20 .. 31), and the file after an edit put 90, 91 where 25 was
+    const std::vector<int32_t> prompt = {1, 2, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 3, 4};
+    const std::vector<int32_t> now = {20, 21, 22, 23, 24, 90, 91, 26, 27, 28, 29, 30, 31};
+    const auto drafter = [&](bool sam) {
+        SuffixDrafter d(3, 32, 1024);
+        d.set_v3(false);
+        d.set_sam_mode(sam);
+        d.append(prompt.data(), prompt.size());
+        d.set_prompt_len(prompt.size());
+        return d;
+    };
+    for (int sam = 0; sam < 2; ++sam) {
+        const std::string mode = sam ? " (sam)" : "";
+        const auto ok = [&](bool good, const char* what) { check(good, (what + mode).c_str()); };
+        int32_t out[8] = {};
+        {   // the reply copies the file: the prompt's copy is old at the edit, the draft file is not
+            const int32_t reply[] = {21, 22, 23, 24};
+            SuffixDrafter plain = drafter(sam != 0);
+            plain.append(reply, 4);
+            ok(plain.propose(3, out) == 3 && out[0] == 25 && plain.last_source() == 1, "without a draft file the prompt's old copy is proposed");
+            SuffixDrafter d = drafter(sam != 0);
+            d.set_draft_file(now);
+            d.append(reply, 4);
+            ok(d.propose(3, out) == 3 && out[0] == 90 && out[1] == 91 && out[2] == 26, "the draft file wins a tie with the prompt");
+            ok(d.last_source() == kFile && d.last_match() == 4, "a draft file proposal is source 9 with its match length");
+        }
+        {   // past the edit the file goes on where the prompt has no such text
+            SuffixDrafter d = drafter(sam != 0);
+            d.set_draft_file(now);
+            const int32_t reply[] = {24, 90, 91};
+            d.append(reply, 3);
+            ok(d.propose(4, out) == 4 && out[0] == 26 && out[3] == 29 && d.last_source() == kFile, "the text the edit wrote is matched");
+        }
+        {   // a longer match in the prompt is better evidence than the file's
+            SuffixDrafter d = drafter(sam != 0);
+            d.set_draft_file(now);
+            const int32_t reply[] = {2, 20, 21, 22, 23, 24};
+            d.append(reply, 6);
+            ok(d.propose(2, out) == 2 && out[0] == 25 && d.last_source() == 1, "a longer match in the prompt wins");
+        }
+        {   // the reply's own text is newer than the file
+            SuffixDrafter d = drafter(sam != 0);
+            d.set_draft_file(now);
+            const int32_t reply[] = {60, 22, 23, 24, 95, 96, 61, 22, 23, 24};
+            d.append(reply, 10);
+            ok(d.propose(2, out) == 2 && out[0] == 95 && d.last_source() == 1, "the reply's own text wins a tie");
+        }
+        {   // no proposal runs from one file into the next, and of two equal places the later file's is proposed
+            SuffixDrafter d = drafter(sam != 0);
+            d.set_draft_file({40, 41, 42, 43, 44, -1, 50, 41, 42, 43, 45, -1, 70, 71, 72});
+            const int32_t reply[] = {41, 42, 43};
+            d.append(reply, 3);
+            ok(d.propose(6, out) == 1 && out[0] == 45, "the later file wins and its end ends the proposal");
+            const int32_t at_end[] = {80, 71, 72};
+            d.append(at_end, 3);
+            ok(d.propose(6, out) == 0, "nothing is proposed at the end of the last file");
+        }
+        {   // reset() starts a request; the file belongs to the caller
+            SuffixDrafter d = drafter(sam != 0);
+            d.set_draft_file(now);
+            d.reset();
+            d.append(prompt.data(), prompt.size());
+            d.set_prompt_len(prompt.size());
+            const int32_t reply[] = {24, 90, 91};
+            d.append(reply, 3);
+            ok(d.propose(2, out) == 2 && d.last_source() == kFile, "the draft file is kept across reset()");
+            d.set_draft_file({});
+            ok(d.propose(2, out) == 0, "an empty list clears the draft file");
+        }
+        {   // propose_after: the drafts so far lead into the file, and the committed state stays
+            SuffixDrafter d = drafter(sam != 0);
+            d.set_draft_file(now);
+            const int32_t reply[] = {60, 23, 24};
+            d.append(reply, 3);
+            const size_t n0 = d.size();
+            const int32_t drafts[] = {90, 91};
+            const int k = d.propose_after(drafts, 2, 3, out);
+            ok(k == 3 && out[0] == 26 && out[2] == 28 && d.size() == n0, "propose_after goes on in the draft file");
+        }
+        {   // eight rounds with nothing accepted silence the file for sixteen; a probe with propose_after does not count
+            SuffixDrafter d = drafter(sam != 0);
+            d.set_draft_file(now);
+            const int32_t reply[] = {24, 90, 91};
+            d.append(reply, 3);
+            for (int i = 0; i < 8; ++i) {
+                (void) d.propose(2, out);
+                d.observe(2, 0);
+            }
+            const int32_t drafts[] = {26};
+            int silent = 0;
+            for (int i = 0; i < 16; ++i) {
+                (void) d.propose_after(drafts, 1, 2, out);
+                silent += d.propose(2, out) == 0;
+            }
+            ok(silent == 16 && d.propose(2, out) == 2 && d.last_source() == kFile, "a draft file that never fits is silent for sixteen rounds");
+        }
+    }
+    {   // randomized: every proposal continues the history, or the file within one segment
+        uint64_t rng = 0x13198A2E03707344ull;
+        auto next = [&rng] { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; };
+        long bad = 0, from_file = 0;
+        for (int round = 0; round < 200; ++round) {
+            SuffixDrafter d(3, 4 + (int) (next() % 30), 256);
+            d.set_v3((round & 1) != 0);
+            d.set_sam_mode((round & 2) != 0);
+            std::vector<int32_t> file, hist;
+            for (int i = 0; i < 120; ++i) file.push_back((next() % 17) == 0 ? -1 : (int32_t) (next() % 6));
+            for (int i = 0; i < 40; ++i) hist.push_back((int32_t) (next() % 6));
+            d.append(hist.data(), hist.size());
+            d.set_prompt_len(hist.size());
+            d.set_draft_file(file);
+            for (int step = 0; step < 120; ++step) {
+                int32_t out[8] = {};
+                const int max_k = 1 + (int) (next() % 8);
+                const int k = d.propose(max_k, out);
+                if (k < 0 || k > max_k) { ++bad; break; }
+                if (k > 0 && d.last_source() == kFile) {
+                    ++from_file;
+                    const int m = d.last_match();
+                    bool found = false;
+                    for (size_t p = (size_t) m; p + (size_t) k <= file.size() && !found; ++p)
+                        found = std::equal(out, out + k, file.begin() + (std::ptrdiff_t) p) &&
+                                std::equal(hist.end() - m, hist.end(), file.begin() + (std::ptrdiff_t) p - m);
+                    if (!found) ++bad;
+                }
+                if (k > 0) d.observe(k, (int) (next() % (uint64_t) (k + 1)));
+                const int32_t t = k > 0 && (next() % 4) != 0 ? out[0] : (int32_t) (next() % 6);
+                hist.push_back(t);
+                d.append(t);
+            }
+        }
+        check(bad == 0, "randomized draft file proposals continue the matched text of one file");
+        check(from_file > 1000, "randomized draft file test exercised proposals");
+    }
+}
+// STRATA_COPY_PROMPT_COUNT: trials of a long copy, counted beside the decode
+void copy_prompt_probe_tests() {
+    using strata::spec::CopyPromptProbe;
+    check(CopyPromptProbe::parse(nullptr) == 0 && CopyPromptProbe::parse("") == 0 && CopyPromptProbe::parse("0") == 0 &&
+          CopyPromptProbe::parse("-5") == 0 && CopyPromptProbe::parse("128x") == 0, "copy count: off unless a number above 0 is given");
+    check(CopyPromptProbe::parse("1") == 64 && CopyPromptProbe::parse("128") == 128 && CopyPromptProbe::parse("9999") == 512, "copy count: 64 to 512 tokens");
+    std::vector<int32_t> text(400);
+    for (size_t i = 0; i < text.size(); ++i) text[i] = 1000 + (int32_t) i;
+    const auto feed = [&](CopyPromptProbe& p, size_t from, size_t n, bool whole, double t) { p.commit(text.data() + from, (int) n, whole, t); };
+    {
+        CopyPromptProbe p(0);
+        feed(p, 0, 100, true, 1.0);
+        check(!p.on() && !p.ready(), "copy count: off, never ready");
+    }
+    {   // a chunk that holds, one that breaks, one cut by the end
+        CopyPromptProbe p(64);
+        feed(p, 0, 63, true, 1.0);
+        check(!p.ready(), "copy count: 63 copied tokens are too few");
+        feed(p, 63, 1, true, 2.0);
+        check(p.ready(), "copy count: 64 are enough");
+        check(!p.start(text.data() + 64, 63, 32, 2.0) && !p.start(text.data() + 64, 64, 23, 2.0), "copy count: needs all tokens and a long match");
+        check(p.start(text.data() + 64, 64, 24, 2.0) && !p.ready(), "copy count: one trial at a time");
+        feed(p, 64, 60, true, 10.0);
+        check(p.full == 0, "copy count: 60 of 64 are no result yet");
+        feed(p, 124, 16, true, 12.0);       // runs past the chunk's end
+        check(p.full == 1 && p.broken == 0 && p.full_ms == 10.0 && p.ready(), "copy count: a chunk that held");
+        std::vector<int32_t> bad(text.begin() + 140, text.begin() + 204);
+        bad[20] = 7;
+        check(p.start(bad.data(), 64, 40, 12.0), "copy count: the next trial");
+        feed(p, 140, 16, true, 14.0);
+        feed(p, 156, 16, false, 15.0);
+        check(p.broken == 1 && p.broken_tokens == 20 && p.broken_ms == 3.0, "copy count: broke after 20 tokens");
+        check(!p.ready(), "copy count: a miss starts the streak again");
+        feed(p, 172, 64, true, 16.0);
+        check(p.start(text.data() + 236, 64, 40, 16.0), "copy count: a third trial");
+        p.finish();
+        check(p.cut == 1 && p.full == 1 && p.broken == 1 && !p.ready(), "copy count: the reply's end is no result");
+    }
+    {   // with the drafter: the probe's question leaves the next proposal as it was
+        SuffixDrafter a(3, 64, 4096), b(3, 64, 4096);
+        for (SuffixDrafter* d : {&a, &b}) {
+            d->append(text.data(), text.size());
+            d->set_prompt_len(text.size());
+            d->append(text.data(), 80);
+        }
+        int32_t big[128] = {}, x[15] = {}, y[15] = {};
+        int match = 0;
+        const int k = a.propose_after(nullptr, 0, 128, big, &match);
+        check(k == 128 && match == 64 && big[0] == text[80] && big[127] == text[207], "copy count: 128 tokens of a long copy");
+        const int ka = a.propose(15, x), kb = b.propose(15, y);
+        check(ka == kb && std::equal(x, x + 15, y) && a.last_match() == b.last_match() && a.last_source() == b.last_source(),
+              "copy count: the next proposal is the same");
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1634,5 +1829,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     unit_tests();
+    draft_file_tests();
+    copy_prompt_probe_tests();
     return g_fail ? 1 : 0;
 }

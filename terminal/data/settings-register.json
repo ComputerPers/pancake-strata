@@ -7591,6 +7591,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_COPY_PROMPT_COUNT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 38110,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md"
+   ],
+   "first_commit": "",
+   "first_date": "",
+   "since": null,
+   "last_commit": "",
+   "last_date": "",
+   "status": "research",
+   "owner": "spec",
+   "note": "=N (64 to 512): counts how often the next N tokens of a long copy would have held if they had been read as one prompt chunk, and the decode time of those stretches; one line per request. Only a count, nothing else changes. CUDA / HIP engine, serve loop, needs the prompt lookup. Unset or 0: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_CPUEXP_ACT",
    "backends": [
     "cuda-hip"
@@ -13916,6 +13951,41 @@
    "status": "research",
    "owner": "cuda",
    "note": "Opt-in (=1) early PDL trigger inside fused drafter kernels.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_DRAFT_VFILE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 25940,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md"
+   ],
+   "first_commit": "",
+   "first_date": "",
+   "since": null,
+   "last_commit": "",
+   "last_date": "",
+   "status": "opt-in",
+   "owner": "spec",
+   "note": "=1: prompt lookup can also copy from the conversation's files as they are now. The engine says draft_file=1 in its INFO line; the server (serve/draft_vfile.py) then replays the conversation's read, write and edit calls into each file's current text and sends it as draft-only tokens (GEN / BGEN key draft_file=, at most 32,768). The model does not read them and the verifier checks every draft. Needs the prompt lookup (--suffix-draft above 0). CUDA / HIP engine. Unset or 0: off. Not measured yet.",
    "retire_after": "",
    "retired_in": ""
   },
