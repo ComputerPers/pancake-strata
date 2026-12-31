@@ -3,7 +3,7 @@
 The masks of serve/constrain.py free the turn once a tool call has opened.  Here the server turns the tools into a short
 text, `tool_guard=` on GEN, and the engine follows each call with it (program/tool_guard.hpp has the format): a token that
 leaves it is drawn again from those that stay.  Held: the tool's name, the parameters' names (each once), the required ones,
-and the values of the types integer, number, boolean and null and of enum / const; any other value is free.
+the values of the types integer, number, boolean and null and of enum / const, and the JSON of arrays and objects.
 A tool that lists `properties` and says nothing about others takes only those; with `additionalProperties` other than false,
 or arguments that are not one plain object, only its name is held.
 """
@@ -20,6 +20,7 @@ from serve.frontend import CALL_START, OutputParser
 
 KEY = "_strata_tool_guard"          # the sampling dict's key (a Spec: a client's own value under it is never one)
 MAX_PARAMETERS, MAX_WORDS, MAX_DEPTH = 256, 256, 4
+MAX_NODES, MAX_KEYS, MAX_NESTED = 1000, 64, 32
 _NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
 _WIDER = ("$ref", "anyOf", "oneOf", "allOf", "patternProperties")
 
@@ -41,15 +42,21 @@ def _words(values) -> list[str] | None:
     return out
 
 
+def _target(ref, root):
+    """What a local $ref names, or None."""
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return None
+    for part in ref.split("/")[1:]:
+        root = root.get(unquote(part).replace("~1", "/").replace("~0", "~")) if isinstance(root, dict) else None
+    return root
+
+
 def _value(schema, root, depth=0) -> tuple[set, list[str]] | None:
     """A parameter's schema -> (kinds, words) as the engine reads them; None: a free value.  `root` holds what a $ref names."""
     if not isinstance(schema, dict) or depth > MAX_DEPTH or "allOf" in schema or "not" in schema:
         return None
     if "$ref" in schema:                                    # its target alone; what stands beside it only narrows
-        at = root
-        for part in str(schema["$ref"]).split("/")[1:]:
-            at = at.get(unquote(part).replace("~1", "/").replace("~0", "~")) if isinstance(at, dict) else None
-        return _value(at, root, depth + 1) if str(schema["$ref"]).startswith("#/") else None
+        return _value(_target(schema["$ref"], root), root, depth + 1)
     if "const" in schema or "enum" in schema:
         words = _words([schema["const"]] if "const" in schema else schema["enum"])
         return None if words is None else (set(), words)
@@ -72,15 +79,109 @@ def _value(schema, root, depth=0) -> tuple[set, list[str]] | None:
     return kinds, words
 
 
-def _parameter(name: str, schema, root, required: bool) -> str:
-    kinds, words = _value(schema, root) or (set(), [])
+class _Nodes:
+    """The JSON values of a request's tools (tool_guard.hpp: <node>); add() returns a schema's node number, "" for any value."""
+    def __init__(self):
+        self.texts, self.known, self.root = [], {}, None
+
+    def _plain(self, schema, depth=0) -> list | None:
+        """The schemas without $ref and anyOf / oneOf that a value may follow; None: not a list of those."""
+        if not isinstance(schema, dict) or depth > MAX_DEPTH or any(k in schema for k in ("allOf", "not", "if")):
+            return None
+        if "$ref" in schema:
+            return self._plain(_target(schema["$ref"], self.root), depth + 1)
+        parts, out = schema.get("anyOf") or schema.get("oneOf"), []
+        if not isinstance(parts, list) or any(k in schema for k in ("type", "enum", "const", "properties", "items")):
+            return None if parts else [schema]
+        for part in parts:
+            found = self._plain(part, depth + 1)
+            if found is None or len(out) + len(found) > MAX_WORDS:
+                return None
+            out += found
+        return out
+
+    def add(self, schema, nested=0) -> str:
+        if isinstance(schema, dict) and isinstance(schema.get("$ref"), str):
+            schema = _target(schema["$ref"], self.root)     # (by its target: a schema that names itself is one node)
+        if id(schema) not in self.known:
+            if not isinstance(schema, dict) or len(self.texts) >= MAX_NODES or nested > MAX_NESTED:
+                return ""
+            at = len(self.texts)
+            self.known[id(schema)] = str(at)
+            self.texts.append("*")
+            text = self._text(self._plain(schema) or [], nested)
+            if text is None:
+                self._drop(at + 1)
+            else:
+                self.texts[at] = text
+        return self.known[id(schema)]
+
+    def _drop(self, size: int):
+        """Forget the nodes from number `size` on: nothing names them any more."""
+        del self.texts[size:]
+        self.known = {k: v for k, v in self.known.items() if int(v) < size}
+
+    def _text(self, parts, nested) -> str | None:
+        kinds, words, items, others, keys = set(), [], "", "", []
+        for part in parts:
+            if "const" in part or "enum" in part:
+                values = [part["const"]] if "const" in part else part["enum"]
+                if not isinstance(values, list) or not 0 < len(values) <= MAX_WORDS or not all(v is None or isinstance(v, (bool, int, str)) for v in values):
+                    return None
+                words += [json.dumps(v, ensure_ascii=False) for v in values]
+                continue
+            types = part.get("type", "object" if "properties" in part else "array" if "items" in part else None)
+            for t in types if isinstance(types, list) and types else [types]:
+                if t not in ("string", "integer", "number", "boolean", "null", "array", "object") or (t[0] in "ao" and t[0] in kinds):
+                    return None                             # (two kinds of objects cannot be told apart at their first byte)
+                if t in ("boolean", "null"):
+                    words += ["true", "false"] if t == "boolean" else ["null"]
+                    continue
+                kinds.add(t[0])
+                if t == "array" and "prefixItems" not in part:
+                    items = self.add(part["items"], nested + 1) if "items" in part else ""
+                elif t == "object":
+                    props, extra = part.get("properties") or {}, part.get("additionalProperties")
+                    if not isinstance(props, dict) or len(props) > MAX_KEYS:
+                        return None
+                    if extra is False or (extra is None and "properties" in part and "patternProperties" not in part):
+                        others = "x"
+                    elif "patternProperties" not in part:
+                        others = self.add(extra, nested + 1)
+                    required = part["required"] if isinstance(part.get("required"), list) else []
+                    keys = [f"{_q(json.dumps(k, ensure_ascii=False)[1:-1])}/{self.add(v, nested + 1)}{'r' * (k in required)}"
+                            for k, v in props.items()]
+        words = [w for w in words if not (w[0] == '"' and "s" in kinds) and not (w[0] in "-0123456789" and kinds & {"i", "n"})]
+        if not kinds and not words:
+            return None
+        return ":".join(("".join(sorted(kinds)), "|".join(map(_q, words)), items, others, ",".join(keys)))
+
+    def parameter(self, schema) -> str | None:
+        """The node of a parameter that is written as JSON, never as bare text; None: it is not one."""
+        before, node = len(self.texts), self.add(schema)
+        kinds = self.texts[int(node)].split(":")[0] if node else ""
+        if ("a" in kinds or "o" in kinds) and "s" not in kinds:
+            return node
+        self._drop(before)
+        return None
+
+
+def _q(text: str) -> str:
+    return quote(text, safe="")
+
+
+def _parameter(name: str, schema, nodes: _Nodes, required: bool) -> str:
+    kinds, words = _value(schema, nodes.root) or (set(), [])
     if kinds and any(w[0] in "-0123456789" for w in words):  # a word that begins like a number: the engine tells them by that
         kinds, words = set(), []
+    node = nodes.parameter(schema) if not kinds and not words else None
+    if node is not None:
+        return f",{name}:{'r' * required}j:{node}"
     text = "r" * required + "".join(sorted(kinds)) + "w" * bool(words)
-    return f",{name}" + (f":{text}" if text else "") + (":" + "|".join(quote(w, safe="") for w in words) if words else "")
+    return f",{name}" + (f":{text}" if text else "") + (":" + "|".join(map(_q, words)) if words else "")
 
 
-def _function(name: str, params) -> str:
+def _function(name: str, params, nodes: _Nodes) -> str:
     """One tool: its name and parameters, or its name and `*`."""
     props = params.get("properties") if isinstance(params, dict) else None
     if (not isinstance(props, dict) or len(props) > MAX_PARAMETERS or not all(_NAME.fullmatch(p) for p in props)
@@ -88,20 +189,22 @@ def _function(name: str, params) -> str:
         return name + "*"
     required = params.get("required")
     required = required if isinstance(required, list) else []
-    return name + "".join(_parameter(p, schema, params, p in required) for p, schema in props.items())
+    nodes.root = params
+    return name + "".join(_parameter(p, schema, nodes, p in required) for p, schema in props.items())
 
 
 def functions(tools, called=()) -> str | None:
     """The request's tools as the engine reads them.  `called`: names the parser takes beside them (called earlier in the
     conversation, #4663), with any arguments.  None: a tool with an odd name."""
-    out = {}
+    out, nodes = {}, _Nodes()
     for t in [*(tools or []), *({"name": n} for n in called)]:
         fn = t.get("function") if isinstance(t, dict) and isinstance(t.get("function"), dict) else t
         name = fn.get("name") if isinstance(fn, dict) else None
         if not isinstance(name, str) or not _NAME.fullmatch(name):
             return None
-        out.setdefault(name, _function(name, fn.get("parameters")))
-    return ";".join(out.values()) or None
+        if name not in out:
+            out[name] = _function(name, fn.get("parameters"), nodes)
+    return ";".join(out.values()) + ("!" + ";".join(nodes.texts) if nodes.texts else "") if out else None
 
 
 class Guard(NamedTuple):

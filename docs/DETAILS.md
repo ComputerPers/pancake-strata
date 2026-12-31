@@ -800,11 +800,13 @@ The masks leave a function tool's arguments free. `STRATA_TOOL_GUARD=1` (environ
 the request's tools without a package or a question per window: the engine reads along from the `<tool_call>` token on,
 and a token that leaves the tool's schema is drawn again from the tokens that stay in it. Held are the tool's name, the
 parameters' names (each once), the required parameters, and the values of integers, numbers, booleans, null and `enum`
-/ `const`, also behind a local `$ref` or in an `anyOf` of them. Any other value is free, and so are the parameters of a
-tool whose schema sets `additionalProperties` to something other than `false`, lists no `properties` or combines
-schemas. It works on the serial path of a CUDA or HIP engine (`tool_guard=1` in its INFO line; not with `--batch`) for
-models that write calls as `<function=...>` tags, for a forced `tool_choice` too, and stays off where the masks hold
-the call themselves. A guarded request runs without draft trees and pipelined windows.
+/ `const`, also behind a local `$ref` or in an `anyOf` of them. An array or object is held as JSON: its keys (declared
+ones once, spelled without escapes), `required`, `items`, `additionalProperties` and the values' types and enums;
+`allOf`, `not`, `pattern` and lengths are not read. A string is free, and so are the parameters of a tool whose schema
+sets `additionalProperties` to something other than `false`, lists no `properties` or combines schemas. It works on the
+serial path of a CUDA or HIP engine (`tool_guard=1` in its INFO line; not with `--batch`) for models that write calls
+as `<function=...>` tags, for a forced `tool_choice` too, and stays off where the masks hold the call themselves. A
+guarded request runs without draft trees and pipelined windows.
 
 Structured SSE buffers the answer while sending keep-alive comments. It emits content only after validation,
 then usage/timings and `[DONE]`; failures emit an SSE error and `[DONE]` without invalid content deltas.

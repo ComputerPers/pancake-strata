@@ -41,13 +41,42 @@ class Schemas(unittest.TestCase):
                 ({"$ref": "#/$defs/unit"}, ":w:c|f"), ({"$ref": "#/$defs/a~1b"}, ":i"), ({"const": None}, ":w:null|None"),
                 ({"type": "string", "enum": ["a b", "x|y", "a:b,c;d=!", 3]}, ":w:a%20b|x%7Cy|a%3Ab%2Cc%3Bd%3D%21|3"),
                 # free: what the tags could not carry as itself, and every schema beyond a plain value
-                (TEXT, ""), ({"type": ["string", "null"]}, ""), ({"anyOf": [TEXT, null]}, ""), ({"type": "array", "items": integer}, ""),
-                ({"type": "object"}, ""), ({"enum": ["<b>"]}, ""), ({"enum": [""]}, ""), ({"enum": []}, ""), ({"enum": [1.5]}, ""),
+                (TEXT, ""), ({"type": ["string", "null"]}, ""), ({"anyOf": [TEXT, null]}, ""), ({"type": ["string", "array"]}, ""),
+                ({"enum": ["<b>"]}, ""), ({"enum": [""]}, ""), ({"enum": []}, ""), ({"enum": [1.5]}, ""),
                 ({"enum": [["a"]]}, ""), ({"enum": 3}, ""), ({"anyOf": [integer, {"enum": ["3 m"]}]}, ""), ({"anyOf": []}, ""),
                 ({"allOf": [integer]}, ""), ({"$ref": "#/$defs/loop"}, ""), ({"$ref": "#/$defs/no"}, ""), ({"$ref": "other.json"}, ""),
                 ({"$ref": "#/$defs/text"}, ""), ({}, ""), (True, ""), (None, ""), ({"type": 3}, ""), ({"type": []}, "")):
             with self.subTest(schema=schema):
                 self.assertEqual(G.functions([{"name": "f", "parameters": {**root, "properties": {"p": schema}}}]), "f,p" + want)
+
+    def test_json_values(self):
+        integer, null, x = {"type": "integer"}, {"type": "null"}, "s::::"
+        point = {"type": "object", "properties": {"x": integer, "a\"/ä": TEXT}, "required": ["x", "z"]}
+        root = {"$defs": {"point": point, "tree": {"type": "object", "properties": {"kids": {"type": "array", "items": {"$ref": "#/$defs/tree"}}}},
+                          "loop": {"$ref": "#/$defs/loop"}}}
+        points = f"o:::x:x/%sr,a%%5C%%22%%2F%%C3%%A4/%s;i::::;{x}"
+        for schema, want in (
+                ({"type": "array", "items": integer}, "a::1::;i::::"), ({"type": "array"}, "a::::"), ({"type": "object"}, "o::::"),
+                ({"type": "array", "prefixItems": [integer], "items": integer}, "a::::"),
+                ({"$ref": "#/$defs/point"}, points % (1, 2)), ({"anyOf": [{"$ref": "#/$defs/point"}, null]}, "o:null" + (points % (1, 2))[2:]),
+                ({"type": "array", "items": {"$ref": "#/$defs/point"}}, "a::1::;" + points % (2, 3)),
+                ({"$ref": "#/$defs/tree"}, "o:::x:kids/1;a::0::"),
+                ({"type": "object", "additionalProperties": {"type": "number"}}, "o:::1:;n::::"),
+                ({**point, "additionalProperties": True}, (points % (1, 2)).replace(":x:", "::", 1)),
+                ({**point, "patternProperties": {"^y": {}}}, (points % (1, 2)).replace(":x:", "::", 1)),
+                ({"type": "array", "items": {"enum": ["a|b", 1, None]}}, "a::1::;:%22a%7Cb%22|1|null:::"),
+                ({"type": "array", "items": {"type": ["string", "boolean"]}}, "a::1::;s:true|false:::"),
+                # any value where two shapes begin alike or a keyword is not read
+                ({"type": "array", "items": {"anyOf": [point, {"type": "object"}]}}, "a::1::;*"),
+                ({"type": "array", "items": {"allOf": [point]}}, "a::1::;*"), ({"type": "array", "items": {"$ref": "#/$defs/loop"}}, "a::1::;*"),
+                ({"type": "array", "items": {"enum": [1.5]}}, "a::1::;*"), ({"type": "array", "items": True}, "a::::")):
+            with self.subTest(schema=schema):
+                self.assertEqual(G.functions([{"name": "f", "parameters": {**root, "properties": {"t": TEXT, "p": schema}}}]),
+                                 "f,t,p:j:0!" + want)
+        deep = {"type": "array"}
+        for _ in range(100):
+            deep = {"type": "array", "items": deep}
+        self.assertLess(len(G.functions([{"name": "f", "parameters": {"properties": {"p": deep}}}])), 1000)
 
     def test_names(self):
         self.assertEqual(G.functions([WEATHER, {"type": "function", "function": WEATHER}], ["get_weather", "old"]),
