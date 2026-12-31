@@ -4256,6 +4256,18 @@ __global__ void native_q6_k_packed_kernel(const int* __restrict__ ql, const int*
 
 bool g_q6_bypass = false;   // the load-time self-test times the GGUF-layout kernels with the copy registered
 
+// STRATA_Q6_PACKED_MIN_COLS=N (default 1): a call with fewer than N columns reads the GGUF-layout weights, for a card where the
+// packed copy (STRATA_Q6_PACKED=1) only pays on long verify windows.  A text that is not a whole number of 1 or more counts as 1.
+// The callers ask, not q6_packed_mmvq: that one cuts a wide window into chunks and must run every chunk itself.
+int q6_packed_min_cols() {
+    static const int n = [] {
+        const char* v = std::getenv("STRATA_Q6_PACKED_MIN_COLS");
+        const int k = v != nullptr ? std::atoi(v) : 1;
+        return k < 1 ? 1 : k;
+    }();
+    return n;
+}
+
 // the packed planes of one Q6_K matrix (base != nullptr: owned by native_q6_k_pack, freed by native_q6_k_unpack;
 // base == nullptr: caller-owned via native_q6_k_packed_register, only erased by native_q6_k_packed_unregister)
 struct Q6Packed { void* base; const int* ql; const int* qh; const int8_t* sc; const half* d; int n_in, n_out; };
@@ -4674,7 +4686,7 @@ void q6_packed_w1_launch(const Q6Packed& w, const int* xq, const float* xd, floa
 bool q6_packed_mmvq_il(const void* weights, const void* x_q8_1, const void* x_il, float* y,
                        int n_in, int n_out, int ncols, void* stream) {
     auto& registry = q6_packed_registry();
-    if (registry.empty() || g_q6_bypass || ncols < 1 || ncols > 8 || (ncols > 1 && !g_multi_exact)) return false;
+    if (registry.empty() || g_q6_bypass || ncols < q6_packed_min_cols() || ncols > 8 || (ncols > 1 && !g_multi_exact)) return false;
     const auto found = registry.find(weights);
     if (found == registry.end() || found->second.n_in != n_in || found->second.n_out != n_out) return false;
     validate_shape(n_in, ncols, 256);
@@ -6001,7 +6013,7 @@ void native_q6_k_mmvq(const void* weights, const void* x_q8_1, float* y,
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     if (strata::core::halo_q4_fast() && rdna_q6k_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) { launch_check(); return; }
 #endif
-    if (q6_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;   // STRATA_Q6_PACKED=1 heads
+    if (ncols >= q6_packed_min_cols() && q6_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;   // STRATA_Q6_PACKED=1 heads
 #if !defined(__HIPCC__) && defined(STRATA_Q4_LITE)
     if (qwen4_sm120_ops_enabled() &&
         qwen4_sm120_try_dense_q6_k(weights, x_q8_1, y, n_in, n_out, ncols, stream)) {
@@ -6649,7 +6661,7 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
         }
     }
     if (ggml_type == 14 && ncols > 16 && ncols <= 128 && (strata::core::r9700_q4_q6p_r97() || strata::core::kqp_amd_dec())) {
-        if (q6_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) {
+        if (ncols >= q6_packed_min_cols() && q6_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) {
             strata::dispatch::kernel(strata::dispatch::kDense, 0, ggml_type, n_in, n_out, ncols);
             return;
         }
