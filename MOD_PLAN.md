@@ -24,7 +24,7 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 | #12825 | DEVICE_HITS on by default, RX 7900 XT | open, ready (T-2496 to T-2498) |
 | #12802 | tier reset only when repeatable answers are asked for | Draft (T-2494, T-2499) |
 | #12764 | STRATA_MTP_LOOKUP_SKIP | Draft, on 0.2.48 |
-| #12728 | gfx906 build without hipBLASLt | open, ready. 0.2.48 broke the MI50 build a second time (NVIDIA-only 2-GPU files); a two-line CMake fix is being compiled together with it on the fork's CI |
+| #12728 | gfx906 build without hipBLASLt | open, ready. 0.2.48 broke the MI50 build a second time (NVIDIA-only 2-GPU files); three fixes are needed: the CMake one, #12728 itself, and leaving out the CUDA-only QSA spare-row repair in verify.cpp (3b920b845, link error); all three are compiling on the fork's CI |
 | #11391, #11478 | JSON watcher; stdin lock | 0.2.48 merged in, own tests pass, pushed |
 | #11480, #11481, #11483 | Qwen3.6 flash attention; Inkling (2) | 0.2.48 merged in locally without conflict; build and speed run queued |
 | #11390 | grammar guard, 1,268 lines | closed 12-31: too large, and upstream shipped a mask protocol that needs the optional llguidance package. Split into four stacked branches (up/toolguard-1 to -4) for what that does not check: arguments of tool calls and forced tool_choice. Built and tested live on 0.2.48 (T-2511): no wrong call in either arm, so no gain to show. Not sent; the switch stays available, off by default |
@@ -84,7 +84,7 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
 5. Old switches (pancake-docs/research/old-untested-2026-12-31.md): of 75 without a measurement, 66 have no place in 0.2.48. Eight ports, all off by default: Q36_ATTN_WINDOW, INK_LOOKUP, L2_PF, RDNA_UNR, MMVF_ROWS_EXACT, SUFFIX_KEEP, FORK_CKPT, PLE_WINDOW_ONLY.
 6. New models (owner, 12-31 evening):
-   - Agnes 3.1 Flash (upstream issue #12794): Qwen4-35B shape with 48 layers. Geometry and pack tools are coded (up/agnes-31-flash); build, pack and first load are queued. Then its own MTP, DFlash2 with its layer numbers moved by 8, and shared expert slots for the three times repeated layers 16 to 19.
+   - Agnes 3.1 Flash (upstream issue #12794): Qwen4-35B shape with 48 layers. FIRST in the queue (owner, 12-31). Loads and answers on plain 0.2.48 + geometry (up/agnes-31-flash, T-2512); its MTP layer is converted; speed without / with MTP is queued, then the same on pancake (branch agnes-on-pancake). The maintainer CLOSED #12794 (new model families are decided internally): bring the figures to that issue and ask, no PR unless a maintainer agrees. The repeated layers do not all have equal blob sizes in this file (layers 18 and 20 differ from 16 and 17), so sharing slots needs more than equal copies. Then DFlash2 with its layer numbers moved by 8, and shared expert slots for the three times repeated layers 16 to 19.
    - Mistral 5 Nano (NemoChonk-Nano-95B-A7B, program ncx): the IQ3_S pack is being downloaded. Upstream already builds ncx for AMD through a CMake project of its own (engine/src/nemochonk; the option in the main engine build is for NVIDIA only) and has a profile for the RX 7900 XT. Next: build, baseline, then see which of our ideas apply.
 7. Left over: PCIE_SKIP_EMPTY, and HIP_GFX11_DPP on 0.2.48; the Flash-Next pair and the 3-bit pack on a task gate; community compiles; CI debt; branch clean-up; this docs branch into main.
 
