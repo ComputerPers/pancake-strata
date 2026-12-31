@@ -963,8 +963,10 @@ bool conversation_session_read_limits(SessionReadLimits& limits, const SessionSt
     return true;
 }
 
-bool conversation_snapshot_validate(const SavedConversation& image, const SessionState& ss,
-                                    const ModelGeometry& g, const QsaState* draft, std::string& error) {
+namespace {
+// `file` (STRATA_SESSION_STREAMED): the K/V layers' bytes are still in it, only their sizes are here
+bool snapshot_validate(const SavedConversation& image, const SessionStream* file, const SessionState& ss,
+                       const ModelGeometry& g, const QsaState* draft, std::string& error) {
     if (!image.live.stage_parts.empty())
         return fail(error, "a running checkpoint's stage parts belong in the stage images, not in live.stage_parts");
     if (image.geometry != geometry_key(g)) return fail(error, "incompatible runtime geometry");
@@ -978,11 +980,34 @@ bool conversation_snapshot_validate(const SavedConversation& image, const Sessio
 #endif
     if (!view_validate(view, ss, g, error) || !conversation_checkpoint_validate(image.live, ss, g, error)) return false;
     const size_t layers = owned_qsa(ss);
-    if (image.kv.size() != layers + (draft ? 1 : 0)) return fail(error, "invalid K/V layer count");
+    if (image.kv.size() != layers + (draft ? 1 : 0) || (file && file->kv.size() != image.kv.size()))
+        return fail(error, "invalid K/V layer count");
     const int64_t upto = (int64_t) image.live.ids.size();
+    auto kv_ok = [&](size_t j, const QsaState& st, bool index) {
+        return file ? conversation_kv_validate(image.kv[j], file->kv[j], st, g, upto, index, error)
+                    : conversation_kv_validate(image.kv[j], st, g, upto, index, error);
+    };
     for (size_t j = 0; j < layers; ++j)
-        if (!conversation_kv_validate(image.kv[j], owned(ss, j), g, upto, true, error)) return false;
-    return !draft || conversation_kv_validate(image.kv.back(), *draft, g, upto, false, error);
+        if (!kv_ok(j, owned(ss, j), true)) return false;
+    return !draft || kv_ok(image.kv.size() - 1, *draft, false);
+}
+} // namespace
+
+bool conversation_snapshot_validate(const SavedConversation& image, const SessionState& ss,
+                                    const ModelGeometry& g, const QsaState* draft, std::string& error) {
+    return snapshot_validate(image, nullptr, ss, g, draft, error);
+}
+
+bool conversation_snapshot_validate(const SavedConversation& image, const SessionStream& file, const SessionState& ss,
+                                    const ModelGeometry& g, const QsaState* draft, std::string& error) {
+    if (!session_stream_fits(ss, draft)) return fail(error, "paged K/V is not placed from a file block by block");
+    return snapshot_validate(image, &file, ss, g, draft, error);
+}
+
+bool session_stream_fits(const SessionState& ss, const QsaState* draft) {
+    for (size_t j = 0; j < owned_qsa(ss); ++j)
+        if (owned(ss, j).shared_kv || owned(ss, j).idx_pooled_shared) return false;
+    return !draft || !(draft->shared_kv || draft->idx_pooled_shared);
 }
 
 bool conversation_copy_stream_ready(int device) { return conversation_detail::copy_stream_ready(device); }
@@ -1150,6 +1175,33 @@ ConversationRestore conversation_snapshot_restore(const SavedConversation& image
             return ConversationRestore::transfer_failed;
         }
     }
+    if (!conversation_checkpoint_restore(image.live, ss, g, error)) return ConversationRestore::transfer_failed;
+    return ConversationRestore::restored;
+}
+
+ConversationRestore conversation_snapshot_restore(const SavedConversation& image, SessionStream& file, const std::string& path,
+                                                  const SessionFileIdentity& id, const SessionReadLimits& limits, SessionState& ss,
+                                                  const ModelGeometry& g, const QsaState* draft, std::string& error,
+                                                  SessionStatus* status) {
+    if (status) { *status = {}; status->error = SessionError::invalid; }
+    if (!conversation_snapshot_validate(image, file, ss, g, draft, error)) return ConversationRestore::invalid;
+    if (!sync(error)) return ConversationRestore::transfer_failed;
+    const int64_t upto = (int64_t) image.live.ids.size();
+    const size_t layers = owned_qsa(ss);
+    auto state_of = [&](size_t j) -> const QsaState& { return j < layers ? owned(ss, j) : *draft; };
+    bool wrote = false;
+    std::string why;
+    const SessionStreamSink place = [&](size_t j, size_t part, uint64_t offset, const uint8_t* p, size_t n) {
+        if (j >= image.kv.size()) return fail(why, "invalid K/V layer count");
+        wrote = true;
+        return conversation_kv_write_part(state_of(j), part, offset, p, n, why);
+    };
+    if (!session_file_place_streamed(path, id, file, place, error, limits, status)) {
+        if (!why.empty()) error += " (" + why + ")";
+        return wrote ? ConversationRestore::transfer_failed : ConversationRestore::invalid;
+    }
+    for (size_t j = 0; j < image.kv.size(); ++j)
+        if (!conversation_kv_written(image.kv[j], state_of(j), g, upto, error)) return ConversationRestore::transfer_failed;
     if (!conversation_checkpoint_restore(image.live, ss, g, error)) return ConversationRestore::transfer_failed;
     return ConversationRestore::restored;
 }

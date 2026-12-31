@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -296,6 +297,29 @@ uint64_t session_read_peak_bytes(uint64_t file_bytes);
 bool session_file_read(const std::string& path, const SessionFileIdentity& id, SavedConversation& image,
                        size_t& bytes, std::string& error, const SessionReadLimits& limits = {},
                        SessionStatus* status = nullptr);
+
+// STRATA_SESSION_STREAMED=1 (off by default; read once): RESTORE reads a session file in two passes and never holds its K/V in
+// RAM.  The first pass is the whole read above, with the same checks, except that the K/V is hashed and dropped; the
+// second one hands it over block by block.  Costs a second read of the file.  A layer split and paged (shared) K/V keep
+// the read above.
+bool session_streamed_env();
+struct SessionStream {
+    std::vector<std::array<uint64_t, 5>> kv;    // per K/V layer the bytes of k, v, k_scale, v_scale, pooled
+    uint64_t file_bytes = 0, payload_hash = 0;
+    std::shared_ptr<void> file;                 // the file stays open: the second pass reads the one that was checked
+};
+// `image` as session_file_read gives it, with the K/V layers' headers and empty buffers.  `progress` counts both passes: this one
+// ends at half of the total.  `admit` is asked first for the read block and one state, then for the checkpoints.
+bool session_file_read_streamed(const std::string& path, const SessionFileIdentity& id, SavedConversation& image, SessionStream& stream,
+                                size_t& bytes, std::string& error, const SessionReadLimits& limits = {},
+                                SessionStatus* status = nullptr);
+// Bytes [offset, offset + n) of a K/V layer's part, in the order of the file, at most 16 MiB at a time; false stops the read.
+using SessionStreamSink = std::function<bool(size_t layer, size_t part, uint64_t offset, const uint8_t* p, size_t n)>;
+// The second pass.  A part whose size is another one than in the first pass is refused before the sink sees it; a file whose bytes
+// changed otherwise is found by its hash at the end, after the sink has seen them.
+bool session_file_place_streamed(const std::string& path, const SessionFileIdentity& id, SessionStream& stream,
+                                 const SessionStreamSink& sink, std::string& error, const SessionReadLimits& limits = {},
+                                 SessionStatus* status = nullptr);
 
 // The folder the free-space preflight asks about for `path`, by the rules of Windows or of POSIX (exposed so both can
 // be tested anywhere).  Windows: backslashes and a trailing backslash, as GetDiskFreeSpaceExW requires for a UNC

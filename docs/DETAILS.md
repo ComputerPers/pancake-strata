@@ -1070,6 +1070,10 @@ curl -X POST "http://127.0.0.1:8080/slots/0?action=restore" -H "Content-Type: ap
 - `STRATA_SNAP_STATE_F16_DISK=1` (off by default, lossy) writes the recurrent state of the conversation and of its checkpoints as
   FP16, here and in the conversation cache's SSD tier. Such a file says so in its header, and an engine without this switch in
   its code refuses it; this one reads both kinds whether the switch is set or not.
+- `STRATA_SESSION_STREAMED=1` (off by default) restores without a copy of the K/V in RAM: the file is read once to check all of it and
+  a second time to place the K/V block by block, so a file larger than the free RAM can be restored at the price of a second read.
+  Not with `--layer-split` nor with paged K/V, which are read as before. A file found changed in the second read ends the engine, as a
+  failed transfer does.
 - With `--layer-split` a session file holds one image per stage: stage 0's own state, then the count of later stages and
   each later stage's state, checkpoints and K/V (format v3).  The draft layer's K/V is written once, with the stage that
   owns the draft head (the last stage when the drafter is loaded there, stage 0 otherwise).  Restore needs the identical

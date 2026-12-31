@@ -21874,6 +21874,7 @@ int main(int argc, char** argv) {
         if (ckpt_default_on) ckpt_pool_ready_default().store(park_plan.ckpt_ready);
         ckpt_pool.configure(ckpt_pool_env() || slot_ckpt_move_env() || ckpt_default_on, ckpt_pool_cap_env());
         (void) strata::core::session_state_f16_env();   // STRATA_SNAP_STATE_F16_DISK: its start line
+        (void) strata::core::session_streamed_env();    // STRATA_SESSION_STREAMED: the same
         if (strata::core::session_keep_root_env())
             std::fprintf(stderr, "strata serve: STRATA_SESSION_KEEP_ROOT=1: session files keep the root checkpoint "
                                  "beside the deepest\n");
@@ -31958,12 +31959,15 @@ int main(int argc, char** argv) {
                     std::printf("SAVED %zu %zu %.1f\n", live.size(), bytes, ms());
                 } else {
                     strata::core::SavedConversation image;
+                    strata::core::SessionStream stream;   // STRATA_SESSION_STREAMED: the K/V stays in the file until it is placed
+                    strata::core::SessionReadLimits limits;
+                    const bool streamed = strata::core::session_streamed_env() && n_st == 0 && !any_shared_kv() &&
+                                          strata::core::session_stream_fits(ss, draft0);
                     size_t bytes = 0;
                     try {
                         // bounds this session can ever restore (geometry, layer range, tokens, checkpoints, every
                         // state and K/V part), checked as the file is parsed and before each array is allocated; the
                         // file size follows from them.  The RAM the parse needs at its peak is asked first.
-                        strata::core::SessionReadLimits limits;
                         limits.progress = moving;
                         const uint64_t floor = (uint64_t) o.conversation_cache_min_free_mib << 20;
                         pools_budget.shrink((size_t) -1);   // (the park pools' idle memory goes back before the RAM checks of a session load)
@@ -31999,7 +32003,8 @@ int main(int argc, char** argv) {
                         }
                         if (stage_limit_bad) { refuse(err, strata::core::SessionError::io); continue; }
                         strata::core::SessionStatus st;
-                        if (!strata::core::session_file_read(path, id, image, bytes, err, limits, &st)) {
+                        if (streamed ? !strata::core::session_file_read_streamed(path, id, image, stream, bytes, err, limits, &st)
+                                     : !strata::core::session_file_read(path, id, image, bytes, err, limits, &st)) {
                             refuse(err, st.error);
                             continue;
                         }
@@ -32024,7 +32029,8 @@ int main(int argc, char** argv) {
                                                                          draft_of(k), err)) { stage_bad = true; break; }
                     }
                     if (stage_bad) { refuse(err); continue; }
-                    if (!strata::core::conversation_snapshot_validate(image, ss, g, draft0, err)) {
+                    if (streamed ? !strata::core::conversation_snapshot_validate(image, stream, ss, g, draft0, err)
+                                 : !strata::core::conversation_snapshot_validate(image, ss, g, draft0, err)) {
                         refuse(err);
                         continue;
                     }
@@ -32036,6 +32042,7 @@ int main(int argc, char** argv) {
                         continue;
                     }
                     conversations.take_reuse();   // retained K/V described the outgoing session
+                    const bool was_ok = live_ok;
                     live_ok = false;
                     if (any_shared_kv() && !image.live.ids.empty()) {
                         truncate_main_shared_kv(0, nullptr);
@@ -32055,8 +32062,15 @@ int main(int argc, char** argv) {
                     sample_main_kv_stream(false);
                     const auto kv_post_file_restore = strata::program::kv_stream_telemetry::make_scope_exit(
                         [&] { sample_main_kv_stream(false); });
-                    if (strata::core::conversation_snapshot_restore(image, ss, g, draft0, err) !=
-                        strata::core::ConversationRestore::restored) {
+                    strata::core::SessionStatus placed;
+                    const auto done = streamed ? strata::core::conversation_snapshot_restore(image, stream, path, id, limits, ss, g, draft0, err, &placed)
+                                               : strata::core::conversation_snapshot_restore(image, ss, g, draft0, err);
+                    if (streamed && done == strata::core::ConversationRestore::invalid) {   // the second read stopped before the first write
+                        live_ok = was_ok;
+                        refuse(err, placed.error);
+                        continue;
+                    }
+                    if (done != strata::core::ConversationRestore::restored) {
                         // validated above: a failure here is a transfer failure, after device writes began - never
                         // decode from a partial state; the server starts the engine again
                         std::fprintf(stderr, "strata serve: session restore %s: transfer failed: %s\n", path.c_str(),

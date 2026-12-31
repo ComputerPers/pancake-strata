@@ -194,6 +194,7 @@ SavedConversation two_stage() {
 
 int main() {
     set_env("STRATA_SNAP_STATE_F16_DISK", nullptr);   // (its block sets the option of a write)
+    set_env("STRATA_SESSION_STREAMED", nullptr);
     const fs::path dir = fs::temp_directory_path() / ("strata-session-test-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(dir);
@@ -232,6 +233,111 @@ int main() {
         check(session_file_read(good.string(), id, back, read, error), "read succeeds");
         check(read == written, "read reports the file size");
         check(same(original, back), "round trip is identical");
+    }
+    // STRATA_SESSION_STREAMED (off by default): the first pass gives everything but the K/V's bytes, the second one hands those over in
+    // order, and a file that is not the one that was checked is refused - before a part of another size reaches the sink
+    {
+        check(!session_streamed_env(), "streamed: off by default");
+        const auto parts = [](const ConversationKv& k) { return std::array<const ConversationBuffer*, 5>{&k.k, &k.v, &k.k_scale, &k.v_scale, &k.pooled}; };
+        SessionReadLimits l;
+        std::vector<uint64_t> asked;
+        uint64_t last = 0, total = 0;
+        l.admit = [&](uint64_t need, std::string&) { asked.push_back(need); return true; };
+        l.progress = [&](uint64_t done, uint64_t of) {
+            check(done >= last && done <= of && (total == 0 || of == total), "streamed: the progress of both passes is one count");
+            last = done; total = of;
+        };
+        l.max_tokens = 1000;
+        for (auto& b : l.max_state_bytes) b = 5000;
+        const fs::path p = dir / "streamed.bin";
+        check(session_file_write(p.string(), original, id, written, error), "streamed: written");
+        auto placing = [&](SessionStream& s, std::vector<ConversationKv>& kv, uint64_t& most) {
+            most = 0;
+            return SessionStreamSink([&](size_t layer, size_t part, uint64_t at, const uint8_t* b, size_t n) {
+                check(layer < s.kv.size() && part < 5 && at + n <= s.kv[layer][part], "streamed: a block within its part");
+                most = std::max<uint64_t>(most, n);
+                if (kv.size() <= layer) kv.resize(layer + 1);
+                const ConversationKv& k = kv[layer];
+                ConversationBuffer& to = *const_cast<ConversationBuffer*>(parts(k)[part]);
+                check(to.size() == at, "streamed: the blocks of a part come in order");
+                to.resize(at + n);
+                to.visit(at, n, [&](uint8_t* q, size_t c, size_t from) { std::memcpy(q, b + (from - at), c); return true; });
+                return true;
+            });
+        };
+        SavedConversation back;
+        SessionStream s;
+        size_t read = 0;
+        check(session_file_read_streamed(p.string(), id, back, s, read, error, l) && read == written, "streamed: the first pass");
+        check(total == 2 * written && last == written, "streamed: the first pass is half of the work");
+        check(asked.size() == 2 && asked[0] < session_read_peak_bytes(written) && asked[1] < (2u << 20),
+              "streamed: the RAM asked for is the read block and the states, not the K/V");
+        check(back.kv.size() == original.kv.size() && s.kv.size() == original.kv.size(), "streamed: every layer's header");
+        for (size_t i = 0; i < s.kv.size(); ++i)
+            for (size_t part = 0; part < 5; ++part)
+                check(parts(back.kv[i])[part]->size() == 0 && s.kv[i][part] == parts(original.kv[i])[part]->size(), "streamed: sizes, no bytes");
+        uint64_t most = 0;
+        std::vector<ConversationKv> kv;
+        const fs::path moved = dir / "moved.bin";
+#ifndef _WIN32
+        fs::rename(p, moved);   // another file takes the name in between: the one that was checked is read again
+        spit(p, std::vector<char>(100, 'x'));
+#endif
+        check(session_file_place_streamed(p.string(), id, s, placing(s, kv, most), error, l), "streamed: the second pass");
+        check(last == 2 * written && most <= (16u << 20), "streamed: all of it, at most a block at a time");
+        for (size_t i = 0; i < kv.size(); ++i) {
+            back.kv[i].k = kv[i].k; back.kv[i].v = kv[i].v; back.kv[i].k_scale = kv[i].k_scale;
+            back.kv[i].v_scale = kv[i].v_scale; back.kv[i].pooled = kv[i].pooled;
+        }
+        check(same(original, back), "streamed: together the whole image");
+        check(!session_file_place_streamed(p.string(), id, s, [](size_t, size_t, uint64_t, const uint8_t*, size_t) { return false; }, error, {}) &&
+              error.find("could not be placed") != std::string::npos, "streamed: a sink that fails stops the read");
+        SessionStream none;
+        check(!session_file_place_streamed(p.string(), id, none, placing(none, kv, most), error, {}), "streamed: no second pass without a first");
+#ifndef _WIN32
+        // changed in place between the passes: a byte of the K/V is found by the hash, a state's size before anything is placed
+        auto changed = [&](size_t at, uint8_t x) {
+            std::fstream f(moved, std::ios::in | std::ios::out | std::ios::binary);
+            f.seekg((std::streamoff) at);
+            const char c = char(f.get() ^ x);
+            f.seekp((std::streamoff) at);
+            f.put(c);
+        };
+        size_t placed = 0;
+        const SessionStreamSink counting = [&](size_t, size_t, uint64_t, const uint8_t*, size_t n) { placed += n; return true; };
+        changed(written - 100, 1);
+        check(!session_file_place_streamed(p.string(), id, s, counting, error, {}) && placed > 0 && error.find("checksum") != std::string::npos,
+              "streamed: a changed byte is found in the second pass");
+        changed(written - 100, 1);
+        const size_t first_part = 64 + 21 * 8 + [&] {   // the count of layer 0's first part: after the states and its header
+            size_t n = 8;
+            for (const auto* c : {&original.live, &original.checkpoints[0], &original.checkpoints[1]})
+                n += 8 * 8 + c->ids.size() * 4 + c->imgs.size() * 16 + c->gdn.size() + c->ple.size() + c->tails.size() + c->dead.size() + c->block_pos.size();
+            return n;
+        }() + 8 + 7 * 8;
+        placed = 0;
+        changed(first_part, 1);
+        check(!session_file_place_streamed(p.string(), id, s, counting, error, {}) && placed == 0 && error.find("between its two passes") != std::string::npos,
+              "streamed: a part of another size is refused before the sink sees it");
+        changed(first_part, 1);
+        check(session_file_place_streamed(p.string(), id, s, counting, error, {}), "streamed: and as it was it is good again");
+        fs::remove(moved);
+#endif
+        SessionReadLimits no;
+        no.admit = [&](uint64_t, std::string& why) { why = "no room"; return asked.size() != 2; };
+        check(session_file_write(p.string(), original, id, written, error) &&
+              !session_file_read_streamed(p.string(), id, back, s, read, error, no) && error.find("no room") != std::string::npos, "streamed: refused RAM");
+        const fs::path two = dir / "streamed-stages.bin";
+        check(session_file_write(two.string(), two_stage(), id, written, error) && !session_file_read_streamed(two.string(), id, back, s, read, error) &&
+              error.find("two passes") != std::string::npos, "streamed: a layer split's file refused");
+        SessionWriteOptions f16;
+        f16.state_f16 = true;
+        SavedConversation halves = original;
+        for (auto* c : {&halves.live, &halves.checkpoints[0]}) c->gdn.assign(4000, 0);
+        check(session_file_write(p.string(), halves, id, written, error, f16) && session_file_read_streamed(p.string(), id, back, s, read, error) &&
+              back.live.gdn == halves.live.gdn && session_file_place_streamed(p.string(), id, s, counting, error), "streamed: with FP16 states");
+        for (const auto& f : {p, two}) fs::remove(f);
+        written = (size_t) fs::file_size(good);
     }
     // STRATA_SNAP_STATE_F16_DISK (off by default, lossy): a state that fits is stored as FP16 and read back widened, one that does
     // not stays as it is, everything else is exact, and the reader refuses a file whose states are not what the header says

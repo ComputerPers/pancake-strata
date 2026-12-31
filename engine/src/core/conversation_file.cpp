@@ -230,6 +230,13 @@ public:
     }
     bool is_open() const { return h_ != INVALID_HANDLE_VALUE; }
     bool direct() const { return false; }
+    bool rewind() {
+        LARGE_INTEGER at{};
+        if (SetFilePointerEx(h_, at, nullptr, FILE_BEGIN)) return true;
+        const DWORD c = GetLastError();
+        kind_ = win_kind(c); error_ = last_error(c);
+        return false;
+    }
     bool write_all(const uint8_t* p, size_t n) {
         while (n) {
             DWORD w = 0;
@@ -405,6 +412,11 @@ public:
     }
     bool is_open() const { return fd_ >= 0; }
     bool direct() const { return direct_; }
+    bool rewind() {
+        if (::lseek(fd_, 0, SEEK_SET) == 0) return true;
+        kind_ = errno_kind(errno); error_ = std::strerror(errno);
+        return false;
+    }
     bool write_all(const uint8_t* p, size_t n) {
         while (n) {
             const ssize_t w = ::write(fd_, p, n);
@@ -639,8 +651,15 @@ public:
         }
         return true;
     }
+    // the next bytes where they lie in the block, at least one and at most `most`; nullptr: the read failed
+    const uint8_t* next(uint64_t most, size_t& n) {
+        if (at_ == have_ && !fill()) return nullptr;
+        n = (size_t) std::min<uint64_t>(most, have_ - at_);
+        at_ += n;
+        return buf_.get() + at_ - n;
+    }
     std::optional<Ticker> progress;
-    uint64_t expected = 0;
+    uint64_t expected = 0, base = 0;   // (`base`: what an earlier pass over the file has reported)
 private:
     bool fill() {
         at_ = have_ = 0;
@@ -653,7 +672,7 @@ private:
         }
         const uint64_t before = total_;
         total_ += have_;
-        if (progress && total_ > before) (*progress)(total_, expected);
+        if (progress && total_ > before) (*progress)(base + total_, expected);
         return have_ > 0;
     }
     Aligned buf_;
@@ -786,6 +805,17 @@ void put_payload(Out& o, const SavedConversation& s,
         put_stage(o, s.stage_images[k], kv_stages ? &(*kv_stages)[k + 1] : nullptr);
 }
 
+uint64_t sat_add(uint64_t a, uint64_t b) { return a > UINT64_MAX - b ? UINT64_MAX : a + b; }
+uint64_t sat_mul(uint64_t a, uint64_t b) { return a && b > UINT64_MAX / a ? UINT64_MAX : a * b; }
+
+// STRATA_SESSION_STREAMED: the most RAM that `n` parsed states with their token and image lists take: what the limits let each
+// be, never more than the `bytes` they are read from; and 1 MiB for the small vectors
+uint64_t states_bytes(uint64_t bytes, const SessionReadLimits& l, uint64_t n) {
+    uint64_t each = sat_add(64, sat_mul(l.max_tokens, sizeof(int32_t) + sizeof(ConversationImageKey)));
+    for (uint64_t b : l.max_state_bytes) each = sat_add(each, b);
+    return sat_add(std::min(bytes, sat_mul(n, each)), uint64_t(1) << 20);
+}
+
 // ---- parsing: every count is checked against the bytes left and the caller's limits before anything is allocated
 struct In {
     FileSource* f;
@@ -824,10 +854,32 @@ struct In {
         v.resize((size_t) n);
         return raw(v.data(), (size_t) n * sizeof(T));
     }
+    // STRATA_SESSION_STREAMED: with `stream` the K/V stays in the file and only its sizes are noted; with `sink` too this is the
+    // second pass: the K/V goes to the sink block by block, and the states, which the first pass kept, go by
+    SessionStream* stream = nullptr;
+    const SessionStreamSink* sink = nullptr;
+    // `n` bytes of the payload, hashed, each piece shown to `to` where it lies in the read block
+    template<class To> bool pass(uint64_t n, To to) {
+        for (uint64_t at = 0; at < n;) {
+            size_t c = 0;
+            const uint8_t* p = f->next(n - at, c);
+            if (!p) { kind = f->kind(); return fail("read error: " + f->error()); }
+            hash.update(p, c);
+            left -= c;
+            if (!to(at, p, c)) { kind = SessionError::io; return fail("its K/V could not be placed"); }
+            at += c;
+        }
+        return true;
+    }
+    bool state(std::vector<uint8_t>& v, uint64_t limit) {
+        if (!sink) return vec(v, limit);
+        uint64_t n = 0;
+        return count(n, 1, limit) && pass(n, [](uint64_t, const uint8_t*, size_t) { return true; });
+    }
     bool state_f16 = false;     // the header says that states may be FP16
     uint64_t gained = 0;
     bool gdn(std::vector<uint8_t>& v, uint64_t limit) {
-        if (!state_f16) return vec(v, limit);
+        if (!state_f16) return state(v, limit);
         uint64_t n = 0;
         if (!u64(n)) return false;
         const bool halved = (n & kHalved) != 0;
@@ -836,6 +888,10 @@ struct In {
         if (halved && n % 4) return fail("invalid FP16 state size");
         if (stored > left) return fail("element count exceeds the payload");
         if (n > limit) return fail("element count " + std::to_string(n) + " exceeds this engine's limit " + std::to_string(limit));
+        if (sink) {
+            if (halved) gained += n / 2;
+            return pass(stored, [](uint64_t, const uint8_t*, size_t) { return true; });
+        }
         v.resize((size_t) n);
         uint8_t* const p = v.data();
         const uint8_t* const q = p + (n - stored);
@@ -856,6 +912,15 @@ struct In {
         const uint64_t limit = kv_layer < kvb.size() ? kvb[kv_layer][part] : UINT64_MAX;
         if (!count(n, 1, limit)) return false;
         b = {};
+        if (stream) {
+            if (!sink) {
+                if (stream->kv.size() <= kv_layer) stream->kv.resize(kv_layer + 1);
+                stream->kv[kv_layer][part] = n;
+                return pass(n, [](uint64_t, const uint8_t*, size_t) { return true; });
+            }
+            if (kv_layer >= stream->kv.size() || stream->kv[kv_layer][part] != n) return fail("the file changed between its two passes");
+            return pass(n, [&](uint64_t at, const uint8_t* p, size_t c) { return (*sink)(kv_layer, part, at, p, c); });
+        }
 #if defined(STRATA_Q4_LITE)
         // raw fills each segment before hashing it. A failed read discards the private image.
         b.resize_for_overwrite((size_t) n);
@@ -874,8 +939,8 @@ bool get_checkpoint(In& in, ConversationCheckpoint& c) {
     for (auto& k : c.imgs) if (!in.i64(k.start) || !in.u64(k.hash)) return false;
     const auto& m = in.state_bytes ? *in.state_bytes : in.limits.max_state_bytes;   // byte arrays: element and byte counts are the same
     c.shared_payload.reset();
-    return in.gdn(c.gdn, m[0]) && in.vec(c.ple, m[1]) && in.vec(c.tails, m[2]) && in.vec(c.dead, m[3]) &&
-           in.vec(c.block_pos, m[4]) && in.u64(c.used);
+    return in.gdn(c.gdn, m[0]) && in.state(c.ple, m[1]) && in.state(c.tails, m[2]) && in.state(c.dead, m[3]) &&
+           in.state(c.block_pos, m[4]) && in.u64(c.used);
 }
 
 // Reads one stage block.  The caller has set in.state_bytes / in.kv_bytes to this stage's bounds (null = stage 0's
@@ -897,6 +962,13 @@ bool get_stage(In& in, SavedConversation& s, const std::pair<int64_t, int64_t>* 
     // checkpoint count guard below uses); a K/V layer at least 7 + 5 = 96.  An empty checkpoint is 64, but a saved
     // stage always carries the conversation's ids, so 72 is the bound that holds for every file the writer produces.
     if (!in.count(n, 72, in.limits.max_checkpoints)) return false;
+    if (in.stream && !in.sink && n && in.limits.admit) {   // (a streamed read asks for the checkpoints when it knows how many there are)
+        std::string why;
+        if (!in.limits.admit(states_bytes(in.state_f16 ? sat_mul(2, in.left) : in.left, in.limits, n), why)) {
+            in.kind = SessionError::memory;
+            return in.fail(why);
+        }
+    }
     s.checkpoints.resize((size_t) n);
     for (auto& c : s.checkpoints) if (!get_checkpoint(in, c)) return false;
     if (!in.count(n, 96, kv_layers)) return false;
@@ -928,6 +1000,7 @@ bool get_payload(In& in, SavedConversation& s, uint32_t version) {
     const auto* want0 = in.limits.layer_range ? &*in.limits.layer_range : nullptr;
     if (!get_stage(in, s, want0, in.limits.max_kv_layers)) return false;
     if (version < kVersionStages) return true;   // format v1: no stage section, stage_images stays empty
+    if (in.stream) return in.fail("a layer split's file is not read in two passes");
     uint64_t n = 0;
     // a stage block is at least 18*8 geometry + 3*8 range/cvec + a live checkpoint + 8 empty checkpoint list + 8
     // empty K/V list.  The live checkpoint is 64 bytes empty, +4 per id, +16 per image: a saved stage always carries
@@ -1208,11 +1281,6 @@ bool session_model_fingerprint(const std::vector<SessionModelFile>& files, uint6
     return true;
 }
 
-namespace {
-uint64_t sat_add(uint64_t a, uint64_t b) { return a > UINT64_MAX - b ? UINT64_MAX : a + b; }
-uint64_t sat_mul(uint64_t a, uint64_t b) { return a && b > UINT64_MAX / a ? UINT64_MAX : a * b; }
-} // namespace
-
 uint64_t session_read_max_file_bytes(const SessionReadLimits& l) {
     const uint64_t open = UINT64_MAX;
     if (l.max_tokens == open || l.max_checkpoints == open || l.max_kv_layers == open) return l.max_file_bytes;
@@ -1429,6 +1497,18 @@ bool session_state_f16_env() {
     return on;
 }
 
+bool session_streamed_env() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_SESSION_STREAMED");
+        const bool b = v != nullptr && std::strcmp(v, "1") == 0;
+        if (b)
+            std::fprintf(stderr, "strata serve: STRATA_SESSION_STREAMED=1: a session file is read twice, once to check it and once to "
+                                 "place its K/V block by block; no copy of the K/V is held in RAM\n");
+        return b;
+    }();
+    return on;
+}
+
 bool session_keep_root_env() {
     static const bool on = [] {
         const char* v = std::getenv("STRATA_SESSION_KEEP_ROOT");
@@ -1512,14 +1592,18 @@ bool session_file_write(const std::string& path, const SavedConversation& image,
 }
 
 namespace {
+// `stream`: the K/V is not kept (the first pass).  `sink` too: the second pass over the file that the first one left open
 bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConversation& image,
-               size_t& bytes, std::string& error, const SessionReadLimits& limits, SessionStatus& st) {
+               size_t& bytes, std::string& error, const SessionReadLimits& limits, SessionStatus& st,
+               SessionStream* stream = nullptr, const SessionStreamSink* sink = nullptr) {
     error.clear();
     st = {};
     st.error = SessionError::invalid;   // every refusal below, unless the step says otherwise
-    RawFile raw;
-    uint64_t size = 0;
-    if (!raw.open_session(path, size)) {
+    const std::shared_ptr<RawFile> file = sink ? std::static_pointer_cast<RawFile>(stream->file) : std::make_shared<RawFile>();
+    if (!file) { error = "session file: no first pass read it"; return false; }
+    RawFile& raw = *file;
+    uint64_t size = sink ? stream->file_bytes : 0;
+    if (sink ? !raw.rewind() : !raw.open_session(path, size)) {
         st.error = raw.refused() ? SessionError::invalid : raw.kind();
         error = "session file: " + path + ": " + raw.error();
         return false;
@@ -1535,7 +1619,8 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
     if (!f.ok()) { st.error = SessionError::memory; error = "session file: " + f.error(); return false; }
     // installed before the first block (the header's) is read: every block reports, the first one included
     if (limits.progress) f.progress.emplace(limits.progress);
-    f.expected = size;
+    f.expected = stream ? sat_mul(2, size) : size;
+    f.base = sink ? size : 0;
     uint8_t h[kHeader];
     if (!f.read(h, kHeader)) { st.error = f.kind(); error = "session file: header read error: " + f.error(); return false; }
     uint32_t version = 0, hsize = 0;
@@ -1557,9 +1642,11 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
                 std::to_string(kHeader + payload + kTrailer) + ")";
         return false;
     }
-    if (limits.admit) {
+    if (limits.admit && !sink) {
         std::string why;
-        if (!limits.admit(sat_add(session_read_peak_bytes(size), r1), why)) {
+        // (streamed: the read block and the live state; the checkpoints are asked for when their number is known)
+        const uint64_t need = stream ? sat_add(kBlock, states_bytes(sat_add(size, r1), limits, 1)) : sat_add(session_read_peak_bytes(size), r1);
+        if (!limits.admit(need, why)) {
             st.error = SessionError::memory;
             error = "session file: " + why;
             return false;
@@ -1568,6 +1655,9 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
     SavedConversation parsed;
     In in{&f, SessionHasher(0), payload, error, limits};
     in.state_f16 = r0 == kStateF16;
+    in.stream = stream;
+    in.sink = sink;
+    if (stream && !sink) stream->kv.clear();
     if (!get_payload(in, parsed, version)) { st.error = in.kind; return false; }
     if (in.gained != r1) { error = "session file: the FP16 states do not match the header"; return false; }
     if (in.left) { error = "session file: payload has " + std::to_string(in.left) + " unparsed bytes"; return false; }
@@ -1577,19 +1667,21 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
     std::memcpy(&ph, t, 8);
     if (ph != in.hash.digest()) { error = "session file: payload checksum mismatch"; return false; }
     if (std::memcmp(t + 8, kEnd, 8) != 0) { error = "session file: bad end marker"; return false; }
-    image = std::move(parsed);
+    if (sink && ph != stream->payload_hash) { error = "session file: the file changed between its two passes"; return false; }
+    if (stream && !sink) { stream->file = file; stream->file_bytes = size; stream->payload_hash = ph; }
+    if (!sink) image = std::move(parsed);
     bytes = (size_t) size;
     st.error = SessionError::none;
     return true;
 }
-} // namespace
 
-bool session_file_read(const std::string& path, const SessionFileIdentity& id, SavedConversation& image,
-                       size_t& bytes, std::string& error, const SessionReadLimits& limits, SessionStatus* status) {
+bool read_guarded(const std::string& path, const SessionFileIdentity& id, SavedConversation& image,
+                  size_t& bytes, std::string& error, const SessionReadLimits& limits, SessionStatus* status,
+                  SessionStream* stream = nullptr, const SessionStreamSink* sink = nullptr) {
     SessionStatus st;
     bool ok = false;
     try {
-        ok = read_impl(path, id, image, bytes, error, limits, st);
+        ok = read_impl(path, id, image, bytes, error, limits, st, stream, sink);
     } catch (const std::bad_alloc&) {
         error = "session file: out of memory while reading " + path;
         st.error = SessionError::memory;
@@ -1597,6 +1689,24 @@ bool session_file_read(const std::string& path, const SessionFileIdentity& id, S
     }
     if (status) *status = st;
     return ok;
+}
+} // namespace
+
+bool session_file_read(const std::string& path, const SessionFileIdentity& id, SavedConversation& image,
+                       size_t& bytes, std::string& error, const SessionReadLimits& limits, SessionStatus* status) {
+    return read_guarded(path, id, image, bytes, error, limits, status);
+}
+
+bool session_file_read_streamed(const std::string& path, const SessionFileIdentity& id, SavedConversation& image, SessionStream& stream,
+                                size_t& bytes, std::string& error, const SessionReadLimits& limits, SessionStatus* status) {
+    return read_guarded(path, id, image, bytes, error, limits, status, &stream);
+}
+
+bool session_file_place_streamed(const std::string& path, const SessionFileIdentity& id, SessionStream& stream,
+                                 const SessionStreamSink& sink, std::string& error, const SessionReadLimits& limits, SessionStatus* status) {
+    SavedConversation unused;
+    size_t bytes = 0;
+    return read_guarded(path, id, unused, bytes, error, limits, status, &stream, &sink);
 }
 
 } // namespace strata::core
