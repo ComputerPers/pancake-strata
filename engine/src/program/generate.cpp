@@ -76,6 +76,7 @@
 #include "strata/core/expert_nibble.hpp"
 #include "strata/core/conversation_snapshot.hpp"
 #include "strata/core/lookup_default.hpp"
+#include "strata/core/nan_streak.hpp"
 #include "strata/core/serve_stop_bound.hpp"
 #include "strata/core/conversation_file.hpp"
 #include "strata/core/session_save_reclaim.hpp"
@@ -23284,6 +23285,15 @@ int main(int argc, char** argv) {
         // #879: this request met a window whose head logits were not all finite (nonfinite_hit): it ends with
         // DONE ... nonfinite, emitting none of that window's tokens
         bool nf_hit = false;
+        strata::core::NanStreak nan_streak(strata::core::NanStreak::parse(std::getenv("STRATA_NAN_RESTART")));   // off by default
+        if (nan_streak.on())
+            std::fprintf(stderr, "strata serve: STRATA_NAN_RESTART=%d: after %d request%s in a row with non-finite logits the engine ends, "
+                                 "and the server starts it again\n", nan_streak.limit(), nan_streak.limit(), nan_streak.limit() == 1 ? "" : "s");
+        auto nan_restart = [&] {   // one request, or one slot of a batch, ended on non-finite logits
+            if (!nan_streak.hit()) return;
+            exit_gpu_fatal("non-finite logits in " + std::to_string(nan_streak.streak()) + " requests in a row (STRATA_NAN_RESTART=" +
+                           std::to_string(nan_streak.limit()) + ")");
+        };
         auto nonfinite_hit = [&](const strata::core::Verifier& v, const char* what) -> bool {
             const int row = v.nonfinite_row();
             if (row < 0) return false;
@@ -23291,6 +23301,7 @@ int main(int argc, char** argv) {
                                  "tokens are not emitted, the request ends (DONE nonfinite) and the next request reads "
                                  "its prompt from token 0\n", what, (long long) v.nonfinite_pos(), row);
             std::fflush(stderr);
+            if (!nf_hit) nan_restart();
             nf_hit = true;
             nan_flush = true;
             if (std::strcmp(what, "prompt") == 0) nf_prompt_windows = true;
@@ -29374,6 +29385,7 @@ int main(int argc, char** argv) {
                                  (long long) pos[first[t]]);
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                     std::printf("BDONE %d %lld nonfinite %.1f\n", b, (long long) sl.produced, ms);
+                    nan_restart();
                     sl.active = false;
                     sl.cached = false;
                     sl.checks.clear();
@@ -29442,6 +29454,7 @@ int main(int argc, char** argv) {
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                         char read_time[48] = {};
                         if (sl.rd_ms > 0.0) std::snprintf(read_time, sizeof read_time, " read=%.1f", sl.rd_ms);
+                        nan_streak.clean();
                         std::printf("BDONE %d %lld %s %.1f%s%s%s\n", b, (long long) sl.produced, fin, ms, read_time,
                                     strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str(),
                                     bdone_telemetry_text(sl).c_str());
@@ -30384,6 +30397,7 @@ int main(int argc, char** argv) {
                                          "nonfinite) and the next request reads its prompt from token 0\n", b, (long long) sl.p);
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                     std::printf("BDONE %d %lld nonfinite %.1f\n", b, (long long) sl.produced, ms);
+                    nan_restart();
                     sl.active = false;
                     sl.fly = 0;
                     sl.cached = false;
@@ -30400,6 +30414,7 @@ int main(int argc, char** argv) {
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                     char rd_txt[40] = "";   // (STRATA_SLOT_READ: what the slot's own read of the turn took)
                     if (sl.rd_ms > 0.0) std::snprintf(rd_txt, sizeof rd_txt, " read=%.1f", sl.rd_ms);
+                    nan_streak.clean();
                     std::printf("BDONE %d %lld %s %.1f%s%s%s\n", blk.b, (long long) sl.produced, fin, ms, rd_txt,
                                 strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str(),
                                 bdone_telemetry_text(sl).c_str());
@@ -30639,6 +30654,7 @@ int main(int argc, char** argv) {
                                      b, (long long) sl.p);
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                         std::printf("BDONE %d %lld nonfinite %.1f\n", b, (long long) sl.produced, ms);
+                        nan_restart();
                         sl.active = false;
                         sl.cached = false;
                         sl.checks.clear();
@@ -30661,6 +30677,7 @@ int main(int argc, char** argv) {
                     sl.ids.push_back(sl.x);
                     if (fin != nullptr) {
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
+                        nan_streak.clean();
                         std::printf("BDONE %d %lld %s %.1f%s%s\n", b, (long long) sl.produced, fin, ms,
                                     strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str(),
                                     bdone_telemetry_text(sl).c_str());
@@ -41993,6 +42010,7 @@ int main(int argc, char** argv) {
                 live.swap(consumed);
                 live_imgs = imgs_below(req_imgs, (int64_t) live.size());
                 live_ok = o.prompt_cache > 0 && req_ckpt;   // ckpt=0: nothing to continue or park (#830)
+                if (!nf_hit) nan_streak.clean();
                 if (nf_hit || solo_mtp_oom_skip) live_ok = false;   // #879 / incomplete draft KV after pool pressure
                 if (live_ok) {
                     if (auto* mb = mtp_shared_binding()) {
