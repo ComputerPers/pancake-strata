@@ -68,6 +68,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Splash](https://github.com/incoai/splash), [ninfer](https://github.com/Neroued/ninfer) and
   [HyperQwen](https://github.com/syv-ai/HyperQwen). More in the [details](DETAILS.md#credits-and-licenses).
 - The AMD (HIP) backend: [AMD_HIP.md](AMD_HIP.md) names the contributors and the machines it was validated on.
+- `STRATA_MMVF_ROWS_EXACT`, kernels of the window's own size for verify windows of 5, 6 and 16 tokens: the idea is from
+  [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/834) (MIT), no code taken.
 
 ## License
 
