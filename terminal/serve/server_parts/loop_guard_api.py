@@ -24,7 +24,7 @@ import os
 import sys
 import time
 
-from serve import constrain, grammar as grammar_api, loop_guard
+from serve import constrain, grammar as grammar_api, loop_behaviour, loop_guard
 from serve.frontend import CALL_END
 from serve.server_parts.base import CTX_SLACK, HOLD_KEY, KEEPALIVE_S
 from serve.server_parts.core import Detokenizer
@@ -66,6 +66,8 @@ class LoopGuardService:
         # what it did since the start (/metrics)
         self.loop_guard_counts = {"detected": 0, "penalised": 0, "thinking_closed": 0, "stopped": 0, "tool_repeats": 0,
                                   "tool_blocked": 0, "collapsed": 0, "kept_going": 0}
+        self.loop_behaviour = loop_behaviour.BehaviourSettings()     # STRATA_LOOP_BEHAVIOUR (serve/loop_behaviour.py): off
+        self.loop_behaviour_counts = {"edits_without_check": 0, "reads_without_edit": 0, "notes": 0}
 
     def start_loop_guard(self, cfg: dict) -> None:
         """The server's start: read the setting, and one line on stderr when it is on."""
@@ -76,6 +78,16 @@ class LoopGuardService:
                   "goes on with a short repetition penalty, or ends; repeated tool calls get a note and are then blocked; repeated text "
                   f"is left out of prompts up to {limit} characters, STRATA_LOOP_GUARD_COLLAPSE_MAX"
                   + ("; STRATA_PROMPT_MEMO=0: no memo" if os.environ.get("STRATA_PROMPT_MEMO") == "0" else "") + ")",
+                  file=sys.stderr, flush=True)
+        try:
+            b = self.loop_behaviour = loop_behaviour.behaviour_settings(cfg)
+        except ValueError as e:
+            raise SystemExit(f"[strata] {e}") from None
+        if b.mode != "off":
+            print(f"[strata] STRATA_LOOP_BEHAVIOUR={b.mode}: agent runs that go nowhere are counted ({b.edits} edits without a build, "
+                  f"test or run, {b.reads} reads without an edit)"
+                  + ("; LOSSY: a note after the tool result changes the prompt" if b.mode == "note" else ", the prompts stay as they are")
+                  + ("" if self.loop_guard else "; only for requests with \"loop_guard\": true: STRATA_LOOP_GUARD is off"),
                   file=sys.stderr, flush=True)
 
     @property
@@ -92,15 +104,19 @@ class LoopGuardService:
     def loop_guard_view(self) -> dict:
         """/metrics' "loop_guard" (the caller holds no lock): nothing while the guard is off and did nothing."""
         with self.status_lock:
-            c = dict(self.loop_guard_counts)
-        return {"loop_guard": dict(c, on=bool(self.loop_guard))} if self.loop_guard or any(c.values()) else {}
+            c, b = dict(self.loop_guard_counts), dict(self.loop_behaviour_counts)
+        if not (self.loop_guard or any(c.values()) or any(b.values())):
+            return {}
+        s = self.loop_behaviour
+        return {"loop_guard": dict(c, on=bool(self.loop_guard), **(
+            {} if s.mode == "off" else {"behaviour": {"mode": s.mode, "edits": s.edits, "reads": s.reads, **b}}))}
 
     def loop_guard_rows(self) -> list[tuple]:
         """The /metrics/prometheus rows: none while the guard is off and did nothing."""
         guard = self.loop_guard_view().get("loop_guard")
         if guard is None:
             return []
-        return [
+        rows = [
             ("strata:loop_guard_detected_total", "counter", "Loops the loop guard saw in answers", guard["detected"]),
             ("strata:loop_guard_penalised_total", "counter",
              "Loops broken by dropping the repeats and a short repetition penalty", guard["penalised"]),
@@ -116,6 +132,16 @@ class LoopGuardService:
              "Answers the loop guard kept going in a looping conversation", guard["kept_going"]),
             ("strata:loop_guard_collapsed_total", "counter",
              "Prompts the loop guard left repeated text and tool rounds out of", guard["collapsed"]),
+        ]
+        b = guard.get("behaviour")
+        return rows if b is None else rows + [
+            ("strata:loop_guard_edits_without_check_total", "counter",
+             "Edit streaks without a build, test or run that reached their threshold (loop guard behaviour counters)",
+             b["edits_without_check"]),
+            ("strata:loop_guard_reads_without_edit_total", "counter",
+             "Read streaks without an edit that reached their threshold (loop guard behaviour counters)", b["reads_without_edit"]),
+            ("strata:loop_guard_behaviour_notes_total", "counter",
+             "Notes the behaviour counters wrote after a tool result (note mode)", b["notes"]),
         ]
 
     def _loop_guard_on(self, sampling) -> bool:
@@ -157,6 +183,36 @@ class LoopGuardService:
         with self.status_lock:
             self.loop_guard_counts["tool_repeats"] += 1
         return messages + [{"role": "user", "content": loop_guard.tool_note(rep)}]
+
+    def _behaviour(self, asked, messages):
+        """STRATA_LOOP_BEHAVIOUR (serve/loop_behaviour.py): the request's own messages (`asked`) counted for edits without a
+        build/test/run and reads without an edit.  A streak that reached its threshold in the model's last turn is a
+        line in the server window and a count in /metrics; in "note" mode also a note after the tool result (none
+        when the tool-repeat note is already there: one note at a time).  -> (messages, done["loop_guard"] lines)."""
+        cfg = self.loop_behaviour
+        if cfg.mode == "off":
+            return messages, []
+        try:
+            b = loop_behaviour.behaviour(asked, cfg.edits, cfg.reads, cfg.tools)
+        except Exception as e:                      # (a message shape it does not know: nothing counted)
+            print(f"[strata] loop guard: behaviour counters skipped ({type(e).__name__}: {e})", flush=True)
+            return messages, []
+        if b is None:
+            return messages, []
+        note = cfg.mode == "note" and bool(b.crossed) and bool(messages) and messages[-1].get("role") == "tool"
+        if b.crossed:
+            what = "; ".join(f"{b.edits} edits without a build, test or run" if k == loop_behaviour.EDITS_KIND
+                             else f"{b.reads} reads and searches without an edit" for k in b.crossed)
+            print(f"[strata] loop guard: {what}" + (": a note after it" if note else " (logged only)"), flush=True)
+            with self.status_lock:
+                c = self.loop_behaviour_counts
+                for k in b.crossed:
+                    c[k] += 1
+                c["notes"] += int(note)
+        lines = loop_behaviour.behaviour_lines(b, cfg.edits, cfg.reads, noted=note)
+        if note:
+            messages = messages + [{"role": "user", "content": loop_behaviour.behaviour_note(b)}]
+        return messages, lines
 
     def _collapse(self, messages):
         """A conversation that carries a loop across turns (loop_guard.collapse): its prompt without what the model
@@ -254,9 +310,12 @@ class LoopGuardService:
         """_prepare()'s messages with the guard's steps across turns, and in `req` (also the sampling dict _run reads) what the
         reply needs of them: the prompts that answer a blocked call, and the one that keeps a looping conversation going."""
         messages, blocked, looping, asked = self._guarded_messages(messages)
+        messages, lines = self._behaviour(asked, messages)
         if isinstance(req, dict):
-            for key in ("_loop_blocked", "_loop_keep"):
+            for key in ("_loop_blocked", "_loop_keep", "_loop_behaviour"):
                 req.pop(key, None)
+            if lines:
+                req["_loop_behaviour"] = lines          # (the answer's done["loop_guard"])
             if tools and not force:
                 if blocked:
                     req["_loop_blocked"] = self._block_suffixes(blocked, tools, kwargs)
@@ -293,6 +352,11 @@ class GuardedRun:
         self.seen_before = set(self.keep[2]) if self.keep else set()
         self.said, self.pending, self.tries = [], [], {}
         self.kept_n, self.called, self.server_words = 0, False, 0
+        self.behaviour = (sampling or {}).get("_loop_behaviour") or []
+
+    def lines(self) -> list[str]:
+        """The answer's done["loop_guard"]: what the guard did in it, and the behaviour counters' lines."""
+        return self.guard.summary() + list(self.behaviour)
 
     def _defers(self, act, ids: list[int]) -> bool:
         """One event is handled once: a run of one id is #606's while that is on, a loop in the thinking #728's while that is

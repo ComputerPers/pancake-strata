@@ -10899,8 +10899,8 @@ class Service(LoopGuardService):
                 # #4035: the stop string was found and cut from the answer, so the answer ended at it: "stop", not the token cap that fell on the
                 # same token (the Anthropic route already says stop_sequence)
                 done["finish"] = "stop"
-        if guard is not None and guard.guard.events:
-            done["loop_guard"] = guard.guard.summary()
+        if guard is not None and guard.lines():
+            done["loop_guard"] = guard.lines()
         if prompt_total:
             done["prompt_tokens"] = prompt_total          # (a request with pictures: with their tokens; the other APIs read this)
         if rejected:
