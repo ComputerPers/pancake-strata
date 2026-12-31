@@ -22,7 +22,7 @@ Qwen4 arms ran off / on / on / off, two starts each; repeats agree to about 1 %.
 | Attention look-ahead | `STRATA_ATTN_V3_AHEAD=8` | Qwen4 | prompt -0.1 / +0.6 %, edit +0.2 % | no effect | - |
 | One-pass matrix-vector | `STRATA_MMVQ_ONE_PASS=1,2` | Qwen4 | edit -0.1 / +0.1 % | no effect | - |
 | CPU matrix kernels in AVX2 | E6 | CPU part | 1.13 to 1.15x in the kernel test, 1.5x was the bar | too small to show in a window | a CPU with AVX-512 or AMX |
-| 4-bit KV cache | `--kv k8v4`, `--kv q4_0` | Qwen4 | long prompts -27 to -32 %, edit decode -4.3 / -2.2 % (first of two starts) | slower; only saves VRAM. Already in the do-not-repeat list from an older base, now seen again on 0.2.45 | only when VRAM at very long context is the limit |
+| 4-bit KV cache | `--kv k8v4`, `--kv q4_0` | Qwen4 | long prompts -27 to -32 %, edit decode -4.3 / -2.2 % (two starts, both agree) | slower; only saves VRAM. Already in the do-not-repeat list from an older base, now seen again on 0.2.45 | only when VRAM at very long context is the limit |
 | Larger PCIe staging | `STRATA_PCIE_STAGING=64` | Flash-Next | -13 to -26 % | slower | - |
 | Pool: small calls on half the CPU, grouping | small1, small2, depq2 | Flash-Next | -2.5 to +3.4 % on average | inside the noise | - |
 | Deferred CPU experts | `STRATA_VERIFY_DEFER_CPU` (also with TOP=2) | Flash-Next | +6 / +9 % on average against a base that includes one slow start; nothing on top of ECAP=1 (+22.1 against +22.0 %) | not separated from noise alone, useless beside ECAP | ECAP being rejected for quality |
