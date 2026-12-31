@@ -180,6 +180,20 @@ inline void grid_indices(const uint8_t* q, uint64_t hi, uint16_t* sp) {
                                                       _mm_cvtsi64_si128((long long) hi)));
 }
 
+// STRATA_CPU_GRID_GPR (CMake option, default OFF): the same eight 16-bit grid indices, moved to two general registers (movq, pextrq) and
+// cut out of them with shifts.  The store above followed by eight 16-bit loads can become eight vpextrw, and Zen 3 moves one value a
+// cycle from a vector register to a general one.  Index k is bits 16 * (k & 3) of word k >> 2: the same integers, so the same grids, sums
+// and bits (iq_rows_hash).  The idea is qwertie/Strataq's (b5060a89f5, MIT); its author reports 5-10 % less CPU time per expert on a Zen 3
+// 5600G with GCC 15, not measured by us.
+#if defined(STRATA_CPU_GRID_GPR)
+inline void grid_indices_w(const uint8_t* q, uint64_t hi, uint64_t* w) {
+    const __m128i v = _mm_unpacklo_epi8(_mm_cvtsi64_si128((long long) u64(q)), _mm_cvtsi64_si128((long long) hi));
+    w[0] = (uint64_t) _mm_cvtsi128_si64(v);
+    w[1] = (uint64_t) _mm_extract_epi64(v, 1);
+}
+inline uint16_t grid_index_w(const uint64_t* w, int k) { return (uint16_t) (w[k >> 2] >> (16 * (k & 3))); }
+#endif
+
 inline float hsum8(__m256 v) {
     const __m128 lo = _mm256_castps256_ps128(v), hi = _mm256_extractf128_ps(v, 1);
     __m128 s = _mm_add_ps(lo, hi);
@@ -247,10 +261,17 @@ template <> struct Fmt32<22> {   // IQ2_S: d, qs[64] (32 grid bytes, 32 sign byt
     static constexpr float K = 0.125f;
     static inline void decode(const uint8_t* b, int j, int half, __m256i& g, __m256i& sgn, __m256i& sc) {
         // grid_indices reads 8 index bytes; only the first 4 are this half's (the rest stay inside the block)
+#if defined(STRATA_CPU_GRID_GPR)
+        uint64_t ix[2];
+        grid_indices_w(b + 2 + 8 * j + 4 * half, hi_spread.iq2s[b[66 + 2 * j + half]], ix);
+#define G2(k) (long long) iq2s_grid[grid_index_w(ix, k)]
+#else
         alignas(16) uint16_t sp[8];
         grid_indices(b + 2 + 8 * j + 4 * half, hi_spread.iq2s[b[66 + 2 * j + half]], sp);
-        g = _mm256_set_epi64x((long long) iq2s_grid[sp[3]], (long long) iq2s_grid[sp[2]],
-                              (long long) iq2s_grid[sp[1]], (long long) iq2s_grid[sp[0]]);
+#define G2(k) (long long) iq2s_grid[sp[k]]
+#endif
+        g = _mm256_set_epi64x(G2(3), G2(2), G2(1), G2(0));
+#undef G2
         sgn = sgn_vec_at(b + 2 + 32 + 8 * j + 4 * half);
         sc = scale_vec(scale_vecs.s16[b[74 + 2 * j + half]]);
     }
@@ -276,9 +297,15 @@ template <> struct Fmt32<21> {   // IQ3_S: d, qs[64], qh[8], signs[32], scales[4
     static inline void decode(const uint8_t* b, int j, int half, __m256i& g, __m256i& sgn, __m256i& sc) {
         const uint8_t* q = b + 2 + 16 * j + 8 * half;
         const uint32_t h = b[66 + 2 * j + half];
+#if defined(STRATA_CPU_GRID_GPR)
+        uint64_t ix[2];
+        grid_indices_w(q, hi_spread.iq3s[h], ix);
+#define G3(k) (int) iq3s_grid[grid_index_w(ix, k)]
+#else
         alignas(16) uint16_t sp[8];
         grid_indices(q, hi_spread.iq3s[h], sp);
 #define G3(k) (int) iq3s_grid[sp[k]]
+#endif
         g = _mm256_set_epi32(G3(7), G3(6), G3(5), G3(4), G3(3), G3(2), G3(1), G3(0));
 #undef G3
         sgn = sgn_vec_at(b + 74 + 8 * j + 4 * half);
@@ -546,10 +573,15 @@ void iq256_rows_v(int variant, int type, const uint8_t* w, size_t row_bytes, int
 }
 
 // The build options of this file say once that they are compiled in (the engine's own entries below call it; nothing in a default build).
-#if defined(STRATA_CPU_UNROLL_HINTS)
+#if defined(STRATA_CPU_UNROLL_HINTS) || defined(STRATA_CPU_GRID_GPR)
 static void rows_build_options_line() {
     static const bool said = [] {
+#if defined(STRATA_CPU_UNROLL_HINTS)
         std::fprintf(stderr, "strata: STRATA_CPU_UNROLL_HINTS (build option): the AVX2 i-quant expert rows are built with unroll hints (the same bits)\n");
+#endif
+#if defined(STRATA_CPU_GRID_GPR)
+        std::fprintf(stderr, "strata: STRATA_CPU_GRID_GPR (build option): the AVX2 IQ3_S / IQ2_S expert rows take their grid indices through two general registers (the same bits)\n");
+#endif
         return true;
     }();
     (void) said;

@@ -1,5 +1,5 @@
 // src/kernels/cpu/iq_rows_hash.cpp - the build options of iq_avx2.cpp that must not move a bit (STRATA_CPU_UNROLL_HINTS: unroll hints on the
-// accumulator-indexed loops).  Prints one FNV-1a hash per (function, ggml type, variant, token count, row range) of the AVX2 i-quant rows on
+// accumulator-indexed loops; STRATA_CPU_GRID_GPR: the grid indices through two general registers).  Prints one FNV-1a hash per (function, ggml type, variant, token count, row range) of the AVX2 i-quant rows on
 // seeded random blocks and activations.  CMake builds it twice, with iq_avx2.cpp as the default build has it (iq_rows_hash) and with every
 // such option on (iq_rows_hash_opts); ctest writes the first one's lines to a file and checks the second one's against them.
 //
