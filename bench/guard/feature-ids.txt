@@ -7,6 +7,8 @@ gdn-ab-hip
 q6-packed-min-cols
 adapt-swaps-auto
 adapt-kmiss
+q36-experts-used
+q36-spec-sample
 prompt-tail
 verify-ecap
 nh-q4k

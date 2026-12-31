@@ -18,6 +18,7 @@
 // [--force IDS] [--dump-full-logits F] (tools/qwen35/kl.py's reference interface), --bench-pp N / --bench-tg N.
 #include "strata/artifact/dequant.hpp"
 #include "strata/artifact/gguf_reader.hpp"
+#include "strata/core/experts_used.hpp"
 #include "strata/core/family_layout.hpp"
 #include "strata/kernels/fused_gdn.hpp"
 #include "strata/kernels/iq_kernels.hpp"
@@ -1700,6 +1701,15 @@ bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
         err = "a geometry this driver's kernels do not take (head 256, state 128, conv 4, <= 512 experts, top-k <= 15)";
         return false;
     }
+    // STRATA_Q36_EXPERTS_USED=K (opt-in, lossy; serboox/strata f8fb28ca1f08): K of the file's routed experts per token for every
+    // pass, the MTP block included; read once here.  Unset: m.top_k stays the file's count (no change).
+    const int64_t file_top_k = m.top_k;
+    if (!strata::core::resolve_experts_used(std::getenv("STRATA_Q36_EXPERTS_USED"), file_top_k, m.top_k, err)) return false;
+    if (m.top_k != file_top_k) {
+        m.g.n_expert_used = m.top_k;
+        std::fprintf(stderr, "strata-q36: %s: %lld of the model's %lld routed experts per token\n", strata::core::kExpertsUsedEnv,
+                     (long long) m.top_k, (long long) file_top_k);
+    }
     const std::string p = "qwen35moe.";
     if (const strata::MetaValue* v = gm.meta().get(p + "attention.layer_norm_rms_epsilon")) m.eps = (float) v->num();
     if (const strata::MetaValue* v = gm.meta().get(p + "rope.freq_base")) m.rope_base = (float) v->num();
@@ -2960,13 +2970,14 @@ struct Engine {
     bool route_group(const Layer& L, const int32_t* slot_of, int T, int ld) {
         const int Kp = (int) m->top_k;
         grouped_by_route = false;
-        if (!fast_k || T > 8 || m->g.n_expert != 256 || Kp != 8) return false;
+        // Kp 1..8 (STRATA_Q36_EXPERTS_USED, serboox/strata f8fb28ca1f08): one fused instance per count; Kp == 8 is the old launch
+        if (!fast_k || T > 8 || m->g.n_expert != 256 || !q36k::route_group_supports(Kp)) return false;
         if (slot_of)
-            q36k::k_route_group<true><<<1, dim3(32, 8), 0, st>>>(logits_r, ids, ewts, T, ld, slot_of, L.blobs, L.stride, grp_ptr,
-                                                                 grp_start, n_groups, ent_dst, ent_tok);
+            q36k::route_group_launch<true>(Kp, logits_r, ids, ewts, T, ld, slot_of, L.blobs, L.stride, grp_ptr, grp_start, n_groups,
+                                           ent_dst, ent_tok, st);
         else
-            q36k::k_route_group<false><<<1, dim3(32, 8), 0, st>>>(logits_r, ids, ewts, T, ld, nullptr, L.blobs, L.stride, grp_ptr,
-                                                                  grp_start, n_groups, ent_dst, ent_tok);
+            q36k::route_group_launch<false>(Kp, logits_r, ids, ewts, T, ld, nullptr, L.blobs, L.stride, grp_ptr, grp_start,
+                                            n_groups, ent_dst, ent_tok, st);
         grouped_by_route = true;
         if (verify_k) {
             // the old top-k into scratch, the ids / weights compared, then the old grouping of the new ids
@@ -3266,7 +3277,7 @@ struct Engine {
         const bool one = T == 1;
         // a decode batch of up to 8 rows takes the router and the shared expert's gate in one product too (rows of 257) when the fused
         // router follows; the prompt chunks and the checks keep the separate products
-        const bool ext = one || (fast_k && std::getenv("STRATA_Q36_NO_EXT") == nullptr && !verify_k && T <= kGemmT && g.n_expert == 256 && Kp == 8);
+        const bool ext = one || (fast_k && std::getenv("STRATA_Q36_NO_EXT") == nullptr && !verify_k && T <= kGemmT && g.n_expert == 256 && q36k::route_group_supports(Kp));
         if (ext) f32mm(L.router_ext, h, logits_r, N, (int) g.n_expert + 1, T);
         else f32mm(L.router, h, logits_r, N, (int) g.n_expert, T);
         // the hybrid rows path: a batch of up to hybrid_t rows; when only the MTP block is hybrid, its every batch
@@ -4327,8 +4338,12 @@ struct Engine {
     /// `cancel`: a stop asked for before the state moves keeps only x (the caller then emits no draft), so that a request
     /// stopped mid-answer leaves the state at the tokens it has shown: a conversation that continues from them (the server's
     /// hand-over of a stopped request to a batch slot) reuses it instead of reading them again.
+    /// `judge` (a sampled request, STRATA_Q36_SPEC_SAMPLE=1; storm-ace f74984a171): decides the window from the rows'
+    /// logits instead of the greedy picks - it writes picks 0 .. a and returns a, the drafts it kept (row i's logits:
+    /// host_logits_row(i)).  Null: the greedy rule, as before.
+    using Judge = std::function<int(const std::vector<int32_t>& drafts, int32_t* picks)>;
     int spec_step(int x_tok, const std::vector<int32_t>& fix, int D, std::vector<int32_t>& drafts, int32_t* picks,
-                  const std::atomic<bool>* cancel = nullptr) {
+                  const std::atomic<bool>* cancel = nullptr, const Judge* judge = nullptr) {
         const int N = (int) m->g.n_embd;
         if (main_hybrid) D = std::min<int>(D, (int) (kRebalanceEvery - pos % kRebalanceEvery) - 1);
         const int T0 = (int) fix.size() + 1;   // the redo rows and the row of x
@@ -4378,9 +4393,14 @@ struct Engine {
         CK(cudaMemcpyAsync(hpin + 2, pick, (size_t) T * 4, cudaMemcpyDeviceToHost, st));
         CK(cudaStreamSynchronize(st));
         int a = 0;
-        while (a < D && hpin[2 + a] == drafts[(size_t) a]) ++a;
-        if (cancel != nullptr && cancel->load()) a = 0;
-        for (int i = 0; i <= a; ++i) picks[i] = hpin[2 + i];
+        if (judge != nullptr) {   // STRATA_Q36_SPEC_SAMPLE: the sampled rule writes the picks
+            a = (*judge)(drafts, picks);
+            if (cancel != nullptr && cancel->load()) a = 0;
+        } else {
+            while (a < D && hpin[2 + a] == drafts[(size_t) a]) ++a;
+            if (cancel != nullptr && cancel->load()) a = 0;
+            for (int i = 0; i <= a; ++i) picks[i] = hpin[2 + i];
+        }
         commit(a + 1);
         CK(cudaMemcpyAsync(hlast, hmain + (size_t) a * N, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
         pos += a + 1;
@@ -4941,6 +4961,51 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
 // ------------------------------------------------------------------------------------------------ sampling
 using strata::qwen35::Sampling;
 
+/// STRATA_Q36_SPEC_SAMPLE (storm-ace f74984a171): the sampled token for a row a draft proposed `draft` for (speculative
+/// sampling with a one-token draft): the draft is kept with the probability p(draft) of the distribution `sample` draws
+/// from, else the token is drawn from that distribution without the draft.  The result has exactly `sample`'s
+/// distribution (not its random stream); it returns `draft` when kept.
+int sample_spec(std::vector<float>& lg, const Sampling& s, const std::vector<int32_t>& hist, std::mt19937_64& rng, int draft) {
+    strata::qwen35::apply_penalties(lg, s, hist);
+    if (s.temperature <= 0.f) return (int) (std::max_element(lg.begin(), lg.end()) - lg.begin());
+    const int kk = std::max(1, std::min(s.top_k > 0 ? s.top_k : 64, (int) lg.size()));
+    std::vector<int> idx(lg.size());
+    for (size_t i = 0; i < idx.size(); ++i) idx[i] = (int) i;
+    std::partial_sort(idx.begin(), idx.begin() + kk, idx.end(), [&](int a, int b) { return lg[a] > lg[b]; });
+    idx.resize((size_t) kk);
+    std::vector<double> p(idx.size());
+    const double mx = lg[(size_t) idx[0]];
+    double sum = 0;
+    for (size_t i = 0; i < idx.size(); ++i) sum += (p[i] = std::exp((lg[(size_t) idx[i]] - mx) / s.temperature));
+    size_t keep = idx.size();
+    double cum = 0;
+    for (size_t i = 0; i < idx.size(); ++i) {
+        if (p[i] / sum < s.min_p * (p[0] / sum)) { keep = i; break; }
+        cum += p[i] / sum;
+        if (cum >= s.top_p) { keep = i + 1; break; }
+    }
+    keep = std::max<size_t>(1, keep);
+    double tot = 0, pd = 0;
+    size_t di = keep;
+    for (size_t i = 0; i < keep; ++i) {
+        tot += p[i];
+        if (idx[i] == draft) { pd = p[i]; di = i; }
+    }
+    std::uniform_real_distribution<double> u01(0.0, 1.0);
+    if (di < keep && u01(rng) < pd / tot) return draft;
+    const double rest = tot - pd;   // the rest of the distribution, the draft left out
+    if (rest <= 0) return draft;    // (only the draft has weight: kept above, here for rounding)
+    std::uniform_real_distribution<double> u(0.0, rest);
+    double r = u(rng);
+    for (size_t i = 0; i < keep; ++i) {
+        if (i == di) continue;
+        if ((r -= p[i]) <= 0) return idx[i];
+    }
+    for (size_t i = keep; i-- > 0;)
+        if (i != di) return idx[i];
+    return draft;
+}
+
 int sample(std::vector<float>& lg, const Sampling& s, const std::vector<int32_t>& hist, std::mt19937_64& rng) {
     strata::qwen35::apply_penalties(lg, s, hist);
     if (s.temperature <= 0.f) return (int) (std::max_element(lg.begin(), lg.end()) - lg.begin());
@@ -5202,7 +5267,13 @@ struct Serve {
             bool done = false;
             int y = y0;
             for (int j = 0; j < rows_kept; ++j) {
-                if (j == 1) y = E.rows_pick[r0 + 1];
+                if (j == 1) {
+                    y = E.rows_pick[r0 + 1];
+                    if (sl.smp.needs_logits()) {   // a sampled slot draws its second token too (hist holds the first one by now)
+                        E.host_logits_row(r0 + 1, lg);
+                        y = sample(lg, sl.smp, sl.hist, sl.rng);
+                    }
+                }
                 ss.live.push_back(fed[j]);
                 std::printf("BT %d %d\n", b, y);
                 ++sl.produced;
@@ -5548,10 +5619,33 @@ struct Serve {
         // text); sampled ones, and requests beside others, one token at a time
         // (STRATA_Q36_MTP_SAMPLED=1: opt-in toggle allowing sampled requests to utilize MTP speculative drafting)
         static const bool mtp_sampled = std::getenv("STRATA_Q36_MTP_SAMPLED") != nullptr && std::string(std::getenv("STRATA_Q36_MTP_SAMPLED")) != "0";
-        const bool spec = E.mtp_d > 0 && (!smp.needs_logits() || mtp_sampled) && !adm;
+        // STRATA_Q36_SPEC_SAMPLE=1 (storm-ace f74984a171, opt-in; read once): a sampled request alone with the MTP block takes
+        // speculative steps too - each draft kept with its probability under the request's sampler (sample_spec), so its
+        // tokens have the plain sampler's distribution (not its random stream).  MTP_SAMPLED uses the same rule here: it took the
+        // greedy picks before, so a sampled answer was greedy after its first token.  Both unset: one token a time.
+        static const bool spec_sample = [] {
+            const char* v = std::getenv("STRATA_Q36_SPEC_SAMPLE");
+            const bool on = v != nullptr && v[0] == '1';
+            if (on) std::fprintf(stderr, "strata-q36: STRATA_Q36_SPEC_SAMPLE=1: a sampled request that runs alone verifies drafts under its own sampler\n");
+            return on;
+        }();
+        const bool sampled = smp.needs_logits();
+        const bool spec = E.mtp_d > 0 && (!smp.needs_logits() || mtp_sampled || spec_sample) && !adm;
         std::vector<int32_t> fix, drafts;
         int32_t picks[16];
         int nx = smp.needs_logits() ? -1 : E.greedy();
+        Engine::Judge judge = [&](const std::vector<int32_t>& dr, int32_t* pk) {
+            std::vector<int32_t> h2 = hist;   // hist ends with the window's first token
+            for (int i = 0; i < (int) dr.size(); ++i) {
+                E.host_logits_row(i, lg);
+                pk[i] = sample_spec(lg, smp, h2, rng, dr[(size_t) i]);
+                if (pk[i] != dr[(size_t) i]) return i;
+                h2.push_back(dr[(size_t) i]);
+            }
+            E.host_logits_row((int) dr.size(), lg);
+            pk[dr.size()] = sample(lg, smp, h2, rng);
+            return (int) dr.size();
+        };
         if (adm) {
             if (smp.needs_logits()) {
                 E.host_logits(lg);
@@ -5606,7 +5700,7 @@ struct Serve {
             if (!emit(nx)) break;
             if (n_active > 0) window();
             if (spec && n_active == 0 && E.pos + E.mtp_d + 1 <= E.ctx) {
-                const int a = E.spec_step(nx, fix, E.mtp_d, drafts, picks, &stop);
+                const int a = E.spec_step(nx, fix, E.mtp_d, drafts, picks, &stop, sampled ? &judge : nullptr);
                 offered += E.mtp_d;
                 accepted += a;
                 // the state now holds x and every accepted draft, whether or not the answer ends inside them (an end of

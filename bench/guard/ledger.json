@@ -347,6 +347,54 @@
    ]
   },
   {
+   "id": "q36-experts-used",
+   "what": "Qwen3.6: fewer routed experts per token than the file asks for (lossy)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen36"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_Q36_EXPERTS_USED": null
+   },
+   "where": {
+    "engine/src/qwen35/q36_engine.cu": "of the model's %lld routed experts per token"
+   },
+   "log_proof": "routed experts per token",
+   "gain": null,
+   "gain_note": "v0.2.17 line, 2026-11-18, n=5-6: decode +17.8 / +17.9 % at 6 of 8, +12.3 / +10.8 % at 7 of 8 (T-906). The quality has not been checked; not measured again on v0.2.48",
+   "protected_by": [
+    "code decode_tps",
+    "edit decode_tps"
+   ]
+  },
+  {
+   "id": "q36-spec-sample",
+   "what": "Qwen3.6: a sampled request that runs alone drafts with the MTP block and keeps its sampler's distribution",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen36"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_Q36_SPEC_SAMPLE": null
+   },
+   "where": {
+    "engine/src/qwen35/q36_engine.cu": "verifies drafts under its own sampler"
+   },
+   "log_proof": "STRATA_Q36_SPEC_SAMPLE=1",
+   "gain": null,
+   "gain_note": "Not measured",
+   "protected_by": [
+    "code decode_tps",
+    "edit decode_tps"
+   ]
+  },
+  {
    "id": "adapt-kmiss",
    "what": "an expert enters the tier after k misses in W rounds",
    "status": "carried",
