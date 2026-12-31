@@ -110,6 +110,7 @@
 #include "strata/core/kv_grow_rules.hpp"
 #include "strata/core/slot_gdn_vmm.hpp"
 #include "strata/program/telemetry_format.hpp"
+#include "strata/program/route_prior_guard.hpp"
 
 namespace strata::core {
 bool conversation_kv_restore_prefix_inplace(const ConversationKv& image, const QsaState& st, const ModelGeometry& g,
@@ -20791,6 +20792,11 @@ int main(int argc, char** argv) {
 #endif
         vh.n_slots = xcache.slots();
         vh.leaves = kvg.slot_borrow;
+        // STRATA_ROUTE_PRIOR's guards (opt-in): before any window graph exists
+        if (!strata::program::RoutePriorGuard::get().init(g.n_expert == 512 && g.n_expert_used == 10,
+                                                          o.batch > 0 || o.pipeline_windows > 0
+                                                              ? " (the windows of --batch / --pipeline-windows are routed exactly)" : ""))
+            return 1;
         // Layer split: `ver` runs layers [0, K1) and hands its residual to the next stage's verifier, and so on; the
         // last runs the head.  The hand-offs are mapped pinned memory, portable: a stage on another GPU reads it.
         // (--split-device 0: the second stage on this GPU, sharing its weights, session and cache - the A/B.)
@@ -38191,6 +38197,7 @@ int main(int argc, char** argv) {
             // last token, which joins the window as the fed-back head `x`.
             size_t pen_gen0 = strata::kernels::penalty_window_from(consumed.size(), pen_prompt);
             if (req_pen_from >= 0 && !pen_prompt) pen_gen0 = std::min<size_t>(pen_gen0, (size_t) req_pen_from);   // a continued request: its reply began earlier
+            strata::program::RoutePriorGuard::Request prior_req(strata::program::RoutePriorGuard::get());   // STRATA_ROUTE_PRIOR_SCOPE / _AUTO
             const char* finish = "length";
             // GEN hold=N:ID: on until ID is emitted; meanwhile the request's cap is min(max_new, N)
             bool hold_on = req_hold_n > 0 && req_hold_id >= 0;
@@ -41057,6 +41064,7 @@ int main(int argc, char** argv) {
                     return gen_ticket.id!=0;
                 };
                 if(!reserve_gen()){std::printf("ERR serial draft reservation\n");return 1;}
+                prior_req.open(consumed, srv_round_tree ? srv_tree16.tok : window.data(), T, merged, from_sfx, chain_n);
                 bool run_ok = false;
                 const bool indexed = linear_on ? gen_plan.kernel == exec::Kernel::slot_rows : batch_direct_slot;
                 auto verify_direct = [&] {
@@ -41107,6 +41115,7 @@ int main(int argc, char** argv) {
                     run_ok = linear_on && indexed ? verify_direct()
                                                   : ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err);
                 }
+                prior_req.close();
                 if (!run_ok || drive.d.failed) {
                     if (!drive.d.failed && strata::core::shared_kv_is_pool_oom_error(err) &&
                         cudaPeekAtLastError() == cudaSuccess) {
@@ -43596,6 +43605,9 @@ int main(int argc, char** argv) {
         vh.slot_off = xcache.slot_offsets();   // E-6: the device plan's pointers
 #endif
         vh.n_slots = xcache.slots();
+        if (!strata::program::RoutePriorGuard::get().init(g.n_expert == 512 && g.n_expert_used == 10,
+                                                          " (`strata generate` writes no gate: every window is routed exactly)"))
+            return 1;
         if (pcie_balance()) ver.set_pcie_balance(&drive.d.pcie_model);
 #if defined(STRATA_HAVE_DFLASH2)
         if (use_df2) ver.set_taps(df2.tap_layers(), o.draft_tap_block);

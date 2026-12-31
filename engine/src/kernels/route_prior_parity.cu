@@ -8,6 +8,9 @@
 // never a sentinel id, never a mix of the two selections.  Run it under compute-sanitizer as well: a degenerate row
 // once wrote s[1 << 25] into the thread's local array.
 //
+// The guards (route_prior_configure): the same rows again with protected ranks, a probability floor and the per-window
+// gate, against the same serial reference; after them the kernel without guards has to give its first bytes again.
+//
 // Run: route_prior_parity   (ctest: route_prior_parity; GPU, synthetic, no model)
 #include "strata/kernels/route_prior.hpp"
 
@@ -39,8 +42,10 @@ void check(bool ok, const std::string& what) {
 struct Row { std::string name; std::vector<float> logits; bool rankable; };
 
 // the spec: strictly greater selection score wins, smallest expert id keeps a tie, a candidate needs a score above
-// -FLT_MAX; weights = softmax over the 512 unbiased logits, renormalised over the picks
-bool reference(const std::vector<float>& lg, const std::vector<int32_t>& res, float lambda, int32_t* id, float* w) {
+// -FLT_MAX; weights = softmax over the 512 unbiased logits, renormalised over the picks.  Guards: the router's first
+// `protect` picks and those at least `keep_p` as probable as its top one come first, in the router's order
+bool reference(const std::vector<float>& lg, const std::vector<int32_t>& res, float lambda, int32_t* id, float* w,
+               int protect = 0, float keep_p = 0.0f) {
     float mx = -INFINITY;
     for (float v : lg) mx = std::fmax(mx, v);
     std::vector<float> s(kE);
@@ -48,9 +53,22 @@ bool reference(const std::vector<float>& lg, const std::vector<int32_t>& res, fl
     for (int e = 0; e < kE; ++e) { s[e] = lg[e] + (res[e] >= 0 ? lambda : 0.0f); p[e] = std::exp((double) lg[e] - (double) mx); }
     std::vector<char> used(kE, 0);
     double sum = 0.0;
+    bool own = protect > 0 || keep_p > 0.0f;
     for (int r = 0; r < kK; ++r) {
         int be = -1;
         float best = -FLT_MAX;
+        if (own) {
+            for (int e = 0; e < kE; ++e)
+                if (!used[e] && s[e] > -FLT_MAX && lg[e] > best) { best = lg[e]; be = e; }
+            own = r < protect || (keep_p > 0.0f && be >= 0 && std::exp(lg[be] - mx) >= keep_p);
+            if (own) {
+                if (be < 0) return false;
+                used[be] = 1; id[r] = be; sum += p[be];
+                continue;
+            }
+            be = -1;
+            best = -FLT_MAX;
+        }
         for (int e = 0; e < kE; ++e)
             if (!used[e] && s[e] > best) { best = s[e]; be = e; }
         if (be < 0) return false;
@@ -157,6 +175,55 @@ int main(int argc, char** argv) {
             check(kept, nm + ": the router's row is kept whole (ids and weights)");
         }
     }
+    // the guards, on the same rows
+    float* gate = nullptr;
+    void* d_gate = nullptr;
+    ck(cudaHostAlloc((void**) &gate, 64, cudaHostAllocMapped), "gate");
+    ck(cudaHostGetDevicePointer(&d_gate, gate, 0), "gate address");
+    auto rerun = [&](std::vector<int32_t>& oi, std::vector<float>& ow) {
+        ck(cudaMemcpy(d_ids, router_ids.data(), router_ids.size() * sizeof(int32_t), cudaMemcpyHostToDevice), "ids");
+        ck(cudaMemcpy(d_w, router_w.data(), router_w.size() * sizeof(float), cudaMemcpyHostToDevice), "w");
+        strata::kernels::route_prior_top10(d_logits, d_res, lambda, d_ids, d_w, n, nullptr);
+        ck(cudaDeviceSynchronize(), "guarded kernel");
+        oi.resize(h_ids.size()); ow.resize(h_w.size());
+        ck(cudaMemcpy(oi.data(), d_ids, oi.size() * sizeof(int32_t), cudaMemcpyDeviceToHost), "ids back");
+        ck(cudaMemcpy(ow.data(), d_w, ow.size() * sizeof(float), cudaMemcpyDeviceToHost), "w back");
+    };
+    std::vector<int32_t> gi;
+    std::vector<float> gw;
+    struct Guard { int protect; float keep_p; bool gated; };
+    for (const Guard g : {Guard{2, 0.5f, false}, Guard{0, 0.5f, false}, Guard{3, 0.0f, true}, Guard{10, 0.0f, false}, Guard{0, 1e-6f, true}}) {
+        *gate = 1.0f;
+        strata::kernels::route_prior_configure(g.gated ? (const float*) d_gate : nullptr, g.protect, g.keep_p);
+        rerun(gi, gw);
+        const std::string gn = " [protect " + std::to_string(g.protect) + ", keep_p " + std::to_string(g.keep_p) + "]";
+        for (int t = 0; t < n; ++t) {
+            int32_t rid[kK]; float rw[kK];
+            const int32_t* id = &gi[(size_t) t * kK];
+            const float* w = &gw[(size_t) t * kK];
+            if (reference(rows[t].logits, res, lambda, rid, rw, g.protect, g.keep_p)) {
+                bool ids_eq = true, w_ok = true;
+                for (int r = 0; r < kK; ++r) {
+                    ids_eq = ids_eq && id[r] == rid[r];
+                    w_ok = w_ok && std::isfinite(w[r]) && std::fabs(w[r] - rw[r]) <= 1e-5f * std::max(1.0f, std::fabs(rw[r]));
+                }
+                check(ids_eq, rows[t].name + gn + ": ids");
+                check(w_ok, rows[t].name + gn + ": weights");
+            } else {
+                check(std::memcmp(id, &router_ids[(size_t) t * kK], kK * sizeof(int32_t)) == 0 &&
+                          std::memcmp(w, &router_w[(size_t) t * kK], kK * sizeof(float)) == 0,
+                      rows[t].name + gn + ": the router's row is kept whole");
+            }
+        }
+    }
+    *gate = 0.0f;   // a closed gate: the router's rows stand, all of them
+    strata::kernels::route_prior_configure((const float*) d_gate, 0, 0.0f);
+    rerun(gi, gw);
+    check(gi == router_ids && std::memcmp(gw.data(), router_w.data(), gw.size() * sizeof(float)) == 0, "a closed gate leaves every row alone");
+    strata::kernels::route_prior_configure(nullptr, 0, 0.0f);
+    rerun(gi, gw);
+    check(gi == h_ids && std::memcmp(gw.data(), h_w.data(), gw.size() * sizeof(float)) == 0, "guards off again: the first run's bytes");
+    cudaFreeHost(gate);
     cudaFree(d_logits); cudaFree(d_res); cudaFree(d_ids); cudaFree(d_w);
     std::printf("route_prior_parity: %d rows, rankable-rows hash %016llx\n", n, (unsigned long long) hash);
     std::printf("route_prior_parity: %d checks, %d failed\n", checks, failures);
