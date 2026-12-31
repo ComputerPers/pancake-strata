@@ -54,7 +54,7 @@ Rule taken from this: an arm counts only with a log line or a counter that prove
 
 | idea | first number | what is wrong with it | what settles it |
 |---|---|---|---|
-| ECAP=2 with the route tail skip, Flash-Next (`STRATA_VERIFY_ECAP=2` + `STRATA_ROUTE_TAIL_SKIP=7`) | default DFlash2 drafter: edit +13.8 %, code +17.6 %, explain +13.2 %, list +12.6 %; MTP drafter: +25.2, +27.4, +26.4, +22.1 % (two starts per arm and drafter; every start with the pair beat every base start) | each switch passed quality alone, the pair not yet | quality of the pair, two runs (running) |
+| ECAP=2 with the route tail skip, Flash-Next (`STRATA_VERIFY_ECAP=2` + `STRATA_ROUTE_TAIL_SKIP=7`) | default DFlash2 drafter: edit +13.8 %, code +17.6 %, explain +13.2 %, list +12.6 %; MTP drafter: +25.2, +27.4, +26.4, +22.1 % (two starts per arm and drafter; every start with the pair beat every base start) | quality of the pair: +0.324 points (90 % interval 0.135 to 0.539) INCONCLUSIVE and +0.260 (0.091 to 0.443) PASS with one event; the tail skip alone +0.282 (0.050 to 0.542) INCONCLUSIVE. A small loss is real and close to the 0.5 point limit | one decision, fixed in advance: a new set of 96 items and a task gate with known answers |
 | `STRATA_PCIE_SKIP_EMPTY`, `STRATA_MTP_LOOKUP_HOLD` | edit -2.7 % and +1.7 % | the measurement was disturbed, and SKIP_EMPTY changes the text for an unknown reason | a repeat, and the cause of the text change |
 | `STRATA_GDN_CHUNKED=1` | agent decode +6.9 % | the other cases are mixed | a precise repeat |
 
