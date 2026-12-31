@@ -21912,6 +21912,31 @@ int main(int argc, char** argv) {
             }
         }
         if (conversations.enabled() && (segpool != nullptr || ckpt_pool.on())) conversations.set_pool(&pools_budget);
+        // STRATA_PARK_TTL_S=N (seconds, off by default): the parked conversations of sub-agents leave before the main agent's, those
+        // idle for N seconds first; one whose last reply ended in a tool call is held for STRATA_PARK_TTL_HOLD_S (60).  What makes a
+        // branch: STRATA_PARK_TTL_SHARE shared leading tokens (512) and at most STRATA_PARK_TTL_SUB_RATIO of the longer one's length
+        // (0.5).  Exact: only the eviction order changes (ConversationCache::set_park_ttl).
+        if (const char* ttl_s = std::getenv("STRATA_PARK_TTL_S"); ttl_s != nullptr && std::atof(ttl_s) > 0.0 && conversations.enabled()) {
+            const auto num = [](const char* v, double dflt) { return v != nullptr && v[0] != '\0' ? std::atof(v) : dflt; };
+            strata::core::ConversationCache::ParkTtl pt;
+            pt.ttl_ms = (int64_t) std::max(1.0, std::atof(ttl_s) * 1000.0);
+            pt.hold_ms = (int64_t) std::max(0.0, num(std::getenv("STRATA_PARK_TTL_HOLD_S"), 60.0) * 1000.0);
+            pt.share_min = (int64_t) std::max(1.0, num(std::getenv("STRATA_PARK_TTL_SHARE"), 512.0));
+            pt.sub_ratio = num(std::getenv("STRATA_PARK_TTL_SUB_RATIO"), 0.5);
+            const int64_t turn_id = o.turn_token, tool_id = (int64_t) num(std::getenv("STRATA_TOOL_CALL_TOKEN"), 248058.0);   // <tool_call> (Qwen); -1: no hold
+            conversations.set_park_ttl(pt, [turn_id, tool_id](const strata::core::SavedConversation& c) {
+                if (turn_id < 0 || tool_id < 0) return false;
+                for (size_t i = c.live.ids.size(); i-- > 0;) {   // the newest tool call comes after the newest turn start
+                    if ((int64_t) c.live.ids[i] == tool_id) return true;
+                    if ((int64_t) c.live.ids[i] == turn_id) return false;
+                }
+                return false;
+            });
+            std::fprintf(stderr, "strata serve: conversation cache: STRATA_PARK_TTL_S=%g: a sub-agent's parked conversation (idle ones first) leaves "
+                                 "before the main agent's, one that waits for a tool is held %g s (exact: only the eviction order)%s\n",
+                         pt.ttl_ms / 1000.0, pt.hold_ms / 1000.0,
+                         conversations.gdsf_enabled() ? "; inactive: STRATA_CONV_CACHE_GDSF orders the evictions" : "");
+        }
         if (::strata::program::RuntimeConfig::value("STRATA_PARK_TRACE"))
             std::fprintf(stderr, "strata parktrace: park pools: segment pool %zu MiB, checkpoint pool %s (ready %zu, cap %zu, %zu MiB each), cache %zu MiB, stages %zu\n",
                          segpool != nullptr ? segpool->capacity() >> 20 : (size_t) 0, ckpt_pool.on() ? "on" : "off", ckpt_pool_ready_env(),
