@@ -29,6 +29,9 @@ and commits are in [HOW_IT_WORKS.md](../../docs/HOW_IT_WORKS.md).
 | predicted experts copied into shared slots | `up/foresight-ring` | `STRATA_FS_RING=N` | ideas: Apex, Speculating Experts, radiance |
 | shared expert's quantized input reused on HIP | `up/sh-q8-reuse-hip` | `STRATA_SH_Q8_REUSE=1` | Alon-W/Strata 6a705feba |
 
+The list that ports are checked against is [bench/guard/ledger.json](../guard/ledger.json). A new feature adds its entry there in the same pull
+request; see [bench/guard/README.md](../guard/README.md).
+
 ## Compare against stock
 
 Build the engine twice for the model's geometry (Qwen4-35B: `-DSTRATA_GEOMETRY=q4_lite`): once from a clean upstream

@@ -127,3 +127,7 @@ node_modules/
 
 # scratch folder of local audit scripts (never committed)
 _tmp_audit/
+
+# the performance guard (bench/guard/README.md): the paths of this machine and the raw results; the baselines are tracked
+/bench/guard/local.json
+/bench/guard/results/

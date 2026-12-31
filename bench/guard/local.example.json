@@ -1,0 +1,11 @@
+{
+ "about": "Copy to local.json (not tracked) and fill in the paths of this machine. python: the environment of terminal/setup.py, which can run the server. env: the environment of the server on this machine. no_swap: start it with systemd-run and MemorySwapMax=0. The model names end up in the baseline file names, so keep them; config is an ordinary server config of that model.",
+ "python": "<venv>/bin/python",
+ "port": 11460,
+ "no_swap": true,
+ "env": {"LD_LIBRARY_PATH": "<rocm>/lib"},
+ "models": {
+  "qwen4-35b-iq4xs": {"config": "<configs>/qwen4-35b-iq4xs.json"},
+  "flash-next-iq2xs": {"config": "<configs>/flash-next-iq2xs.json", "env": {"STRATA_RAM_KEEP_GIB": "12"}}
+ }
+}
