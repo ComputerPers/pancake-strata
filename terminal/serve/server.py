@@ -427,6 +427,7 @@ from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
 from serve import tune as tune_api  # noqa: E402  (STRATA_TUNE)
 from serve import conv_router  # noqa: E402  (STRATA_CONV_ROUTE)
 from serve import gen_line  # noqa: E402  (STRATA_GEN_LINE_CACHE)
+from serve import tool_snip  # noqa: E402  (STRATA_TOOL_SNIP)
 from serve import structured  # noqa: E402  (STRATA_RF_TOPLEVEL_SCHEMA)
 from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
 from serve import trailing_reminder  # noqa: E402  (STRATA_TRAILING_REMINDER)
@@ -15312,6 +15313,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if svc.tcp_nodelay:
         print("[strata] STRATA_TCP_NODELAY=1: on: TCP_NODELAY is set on every HTTP connection", flush=True)
     structured.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_RF_TOPLEVEL_SCHEMA (off by default)
+    tool_snip.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TOOL_SNIP (off by default, lossy)
     aux_placement.apply(env=switches)                   # STRATA_SERVER_CPUS (off by default): the server's threads move, its children do not
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned

@@ -1586,6 +1586,7 @@ These are read by the server process, not by the engine. Set one in the server's
 | `STRATA_GEN_LINE_CACHE=1` | the text of the token ids the server sends the engine is taken from an earlier prompt that this one extends, and only the new tail is joined. The engine gets the same bytes. A few milliseconds per turn of a long conversation at most; without parallel slots only. Not measured. |
 | `STRATA_TCP_NODELAY=1` | sets `TCP_NODELAY` on every HTTP connection, so the small writes of a streamed answer are not held until the client acknowledges the one before. The same bytes. Milliseconds of stream latency at most. Not measured. |
 | `STRATA_RF_TOPLEVEL_SCHEMA=1` | a chat request whose `response_format` carries its schema at the top level (`{"type": "json_object", "schema": {...}}`, the shape llama.cpp takes) is held to that schema, as `json_schema` is. Off, the schema is ignored and any JSON object passes. Not measured. |
+| `STRATA_TOOL_SNIP=N` (**changes the prompt: lossy**) | a tool result longer than N characters keeps its first 40 and last 40 lines and up to 200 lines that look like a diagnosis (errors, warnings, `file:line`); each left-out run becomes one marker line. `STRATA_TOOL_SNIP_HEAD`, `_TAIL` and `_KEEP` change the three counts. Token saving not measured. |
 
 ## CPU workers and thread placement
 
