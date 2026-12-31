@@ -424,6 +424,7 @@ from serve import logit_bias as bias_api  # noqa: E402
 from serve import grammar as grammar_api  # noqa: E402  (pancake --grammar on)
 from serve import lifeline  # noqa: E402
 from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
+from serve import tune as tune_api  # noqa: E402  (STRATA_TUNE)
 from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
 from serve import trailing_reminder  # noqa: E402  (STRATA_TRAILING_REMINDER)
 from serve import startup_warm  # noqa: E402
@@ -2151,6 +2152,37 @@ class StrataEngine:
     def vram(self, reserve_mib: int | None, timeout: float = 120.0, device: int | None = None) -> dict:
         with self._exclusive_control():
             return self._vram(reserve_mib, timeout, device)
+
+    def tune(self, settings: dict, timeout: float = 60.0) -> dict:
+        """STRATA_TUNE (serve/tune.py): `TUNE name=value ...` between requests (the caller holds the service's FIFO,
+        as for vram()).  -> the values now in force; ValueError with the engine's reason, EngineDied when it ended."""
+        line_out = tune_api.tune_line(settings)
+        if any(getattr(self, name, False) for name in tune_api.OTHER_ENGINES):
+            raise ValueError("this engine cannot change its settings while it runs")
+        with self._exclusive_control():
+            if not self.alive():
+                raise EngineDied("the engine is not running")
+            try:
+                with (getattr(self, "wlock", None) or contextlib.nullcontext()):
+                    self.proc.stdin.write(line_out + "\n")
+                    self.proc.stdin.flush()
+            except (OSError, ValueError, AttributeError):
+                raise EngineDied("the engine ended before the TUNE command") from None
+            deadline = time.time() + timeout
+            while True:
+                try:
+                    line = self.lines.get(timeout=max(0.1, deadline - time.time()))
+                except queue.Empty:
+                    raise EngineDied("the engine did not answer the TUNE command") from None
+                if line is None:
+                    raise EngineDied("the engine ended")
+                line = line.strip()
+                if line.startswith("ERR"):
+                    raise ValueError(line[4:].strip() or "the engine refused the TUNE command")
+                if line.startswith("TUNED"):
+                    return tune_api.parse_tuned(line)
+                if time.time() > deadline:
+                    raise EngineDied("the engine did not answer the TUNE command")
 
     def _vram(self, reserve_mib: int | None, timeout: float = 120.0, device: int | None = None) -> dict:
         """#533: `VRAM <reserve_mib>` between requests (the caller holds the service's FIFO): the engine shrinks its
@@ -8209,6 +8241,30 @@ class Service:
 
     vram_wait_s = 300.0                                  # #533: how long POST /v1/vram waits for a running request
 
+    def tune(self, settings: dict, wait_s: float = 5.0) -> dict:
+        """STRATA_TUNE (serve/tune.py): change settings of the running engine between requests.  ModelBusy when
+        the FIFO (and on a batch engine its control lines) stay taken for `wait_s`."""
+        tune_api.tune_line(settings)                     # a bad request is refused before it waits for anything
+        if not hasattr(self.engine, "tune"):
+            raise ValueError("this engine cannot change its settings while it runs")
+        if not self.loaded():
+            raise ValueError("the model is not loaded")
+        if not self.fifo.acquire(timeout=wait_s):
+            raise ModelBusy("a request is still running; try again when it has finished")
+        ctl = getattr(self.engine, "ctl", None) if getattr(self.engine, "batch", 0) else None
+        if ctl is not None and not ctl.acquire(timeout=wait_s):
+            self.fifo.release()
+            raise ModelBusy("a request is still running; try again when it has finished")
+        if ctl is not None:
+            self.engine._ctl_held = True                 # engine.tune() must not wait for the lines this call holds
+        try:
+            return self.engine.tune(settings)
+        finally:
+            if ctl is not None:
+                self.engine._ctl_held = False
+                ctl.release()
+            self.fifo.release()
+
     def vram(self, reserve_mib: int | None, device: int | None = None) -> dict:
         """#533, POST /v1/vram: keep `reserve_mib` of VRAM free for other programs (None: the reserve the engine
         started with), applied between requests - a request that is running finishes first (up to wait_s).  Only an
@@ -12243,6 +12299,14 @@ def make_handler(svc: Service):
                     except EngineDied as e:
                         self._json(503, {"error": {"type": "server_error", "message": str(e)}})
                     return
+                if path == "/v1/tune" and tune_api.TUNE_ON:   # STRATA_TUNE: else the 404 below, as before
+                    if not self._own_page("the engine settings can be changed"):
+                        return
+                    try:
+                        self._json(200, {"status": "ok", "applied": svc.tune(req.get("settings"))})
+                    except EngineDied as e:
+                        self._json(503, {"error": {"type": "server_error", "message": str(e)}})
+                    return
                 if path in ("/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses"):
                     check_model = getattr(svc, "check_model", None)
                     if callable(check_model):
@@ -15199,6 +15263,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         switches, say=lambda m: print(m, flush=True),
         applies=bool(svc.effort_end and not (svc.hy4 or svc.inkling or getattr(svc, "ling32", False) or getattr(svc, "nemochonk", False)
                                              or getattr(svc, "family", None) in ("qwen4", "hy4-flash"))))
+    tune_api.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TUNE (off by default)
     aux_placement.apply(env=switches)                   # STRATA_SERVER_CPUS (off by default): the server's threads move, its children do not
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned
