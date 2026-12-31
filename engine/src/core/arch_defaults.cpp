@@ -6,6 +6,7 @@
 #include "strata/core/gfx11_extra.hpp"
 #include "strata/core/gfx12_extra.hpp"
 #include "strata/core/halo_q4.hpp"
+#include "strata/core/oldarm_restore.hpp"
 
 #include "strata/kernels/gfx_arch.hpp"
 
@@ -487,6 +488,21 @@ std::vector<std::string> apply_arch_defaults(const char* gcn_arch, bool integrat
                 std::fprintf(stderr, "\n");
             }
         }
+    }
+    {   // STRATA_OLDARM_RESTORE=1|2 (off by default, oldarm_restore.hpp): the switches of an older tuned run on a discrete RDNA3 card
+        const int lvl = oldarm_restore_level(std::getenv("STRATA_OLDARM_RESTORE"));
+        const auto items = oldarm_restore_env(integrated ? nullptr : gcn_arch, lvl);
+        std::string on, kept;
+        for (const auto& kv : items) {
+            if (std::getenv(kv.first.c_str()) != nullptr) { kept += " " + kv.first.substr(7); continue; }
+            set_default(kv);
+            on += " " + kv.first.substr(7) + "=" + kv.second;
+        }
+        if (!items.empty())
+            std::fprintf(stderr, "strata: STRATA_OLDARM_RESTORE=%d (%s): switches set:%s%s%s%s\n", lvl, gcn_arch, on.empty() ? " none" : on.c_str(),
+                         kept.empty() ? "" : "; kept as you set them:", kept.c_str(), lvl >= 2 ? " (LOSSY: the prompt math and the expert placement change)" : "");
+        else if (lvl > 0)
+            std::fprintf(stderr, "strata: STRATA_OLDARM_RESTORE=%d ignored: %s is not a discrete RDNA3 card\n", lvl, gcn_arch ? gcn_arch : "?");
     }
     {   // gfx12 extras kept apart from the table (gfx12_extra.hpp); not counted in the returned list
         std::vector<std::string> extra;

@@ -19,6 +19,7 @@
 
 #include "strata/core/session.hpp"
 #include "strata/kernels/dflash2.hpp"
+#include "strata/kernels/sampler.hpp"
 #include "strata/kernels/window_limits.hpp"
 
 #include <cuda_runtime.h>
@@ -260,6 +261,15 @@ public:
     /// many rows only: the first `n` drafts and probabilities are bitwise the ones a full block makes (every row is its own column, the walk goes left to right);
     /// draft() returns token 0 with probability 0 for the rest.  Before prepare() / the first draft(); a later change drops the captured graphs.
     void set_max_drafts(int n);
+    /// Opt-in STRATA_DF2_COUPLED=1: the request's sampling for the selector walk (acts when `sp` samples with sp.gumbel set; else the argmax).
+    /// The values are read on the device, so the captured graphs stay.  Returns whether the walk now draws.
+#if defined(STRATA_GPU_METAL)
+    bool coupled_ready() const { return false; }
+    bool set_sampling(const strata::kernels::SamplerParams&) { return false; }
+#else
+    bool coupled_ready() const { return d_coupled_ != nullptr; }
+    bool set_sampling(const strata::kernels::SamplerParams& sp);
+#endif
     /// Spec S2 (STRATA_UBTREE): enable zero-retrain compact T<=8 UBTree selection inside the draft graph.
     void set_tree_mode(bool on, bool tail_sink = true);
     bool tree_mode() const { return tree_mode_; }
@@ -403,6 +413,9 @@ private:
     int32_t* d_meta_ = nullptr;     ///< [0..7] context positions, [8..15] block positions, [16] anchor token, [17] anchor position, [24..31] block tokens
     int32_t* h_meta_ = nullptr;     ///< host staging of d_meta_ (mapped; m_meta_ is its device alias)
     int32_t* m_meta_ = nullptr;
+    int32_t* d_coupled_ = nullptr;  ///< STRATA_DF2_COUPLED: the sampling values of the selector walk (coupled_draft.hpp, kDf2CoupledMeta ints), or null
+    int32_t* h_coupled_ = nullptr;  ///< their mapped staging (m_coupled_: its device alias)
+    int32_t* m_coupled_ = nullptr;
     int32_t* h_out_ = nullptr;      ///< pinned: 7 draft tokens then 7 probabilities
     float* hp_out_ = nullptr;
     void *kring_[kMaxLayers] = {}, *vring_[kMaxLayers] = {};

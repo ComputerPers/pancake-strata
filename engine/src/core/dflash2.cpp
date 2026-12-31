@@ -5,6 +5,7 @@
 #if defined(STRATA_Q4_LITE)
 #include "strata/core/defaults_026.hpp"
 #endif
+#include "strata/core/coupled_draft.hpp"
 #include "strata/core/geometry.hpp"
 #include "strata/core/kqp_amd.hpp"
 #include "strata/core/r9700_q4_draft.hpp"
@@ -99,6 +100,31 @@ bool df2_fork_2nd_on() {
         return e != nullptr && e[0] == '1' && e[1] == '\0';
     }();
     return on;
+}
+
+// Opt-in STRATA_DF2_COUPLED=1 (AlligatorDan, MIT): for a request that samples, the selector walk draws each draft with the target's
+// sampler chain and the Gumbel-max noise of the verify row that checks it (kernels::df2_select_coupled), instead of its argmax.
+bool df2_coupled_on() {
+    static const bool on = [] {
+        const char* e = std::getenv("STRATA_DF2_COUPLED");
+        const bool f = e != nullptr && e[0] != '\0' && e[0] != '0';
+        if (f)
+            std::fprintf(stderr, "strata dflash2: STRATA_DF2_COUPLED=1: sampled requests: the drafts are drawn with the verifier's Gumbel-max noise "
+                                 "(LOSSY: the verifier's pick becomes Gumbel-max too, so the sampled text for a seed differs from the default; greedy requests do not change)%s\n",
+                         df2_fork_2nd_on() ? "; inactive: STRATA_DF2_FORK_2ND is on" : "");
+        return f && !df2_fork_2nd_on();
+    }();
+    return on;
+}
+
+/// df2_select, or the coupled walk with a drafter's sampling (`coupled` != nullptr, its set_sampling() values; `pos0`: block row 0's position).
+void select_drafts(const int32_t* coupled, const int32_t* pos0, const float* hp, const float* unary, const int32_t* tok, const uint16_t* pred_cb,
+                   const uint16_t* succ_cb, int rank, int rows, const int32_t* anchor_tok, int32_t* out_tok, float* out_prob, void* stream,
+                   bool cb_q4, float* pair_scratch) {
+    if (coupled != nullptr)
+        kernels::df2_select_coupled(hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok, pos0, coupled, out_tok, out_prob, stream, cb_q4, pair_scratch);
+    else
+        kernels::df2_select(hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok, out_tok, out_prob, stream, cb_q4, pair_scratch);
 }
 
 #ifdef STRATA_RTX30_CUDA
@@ -236,6 +262,8 @@ Dflash2Drafter::~Dflash2Drafter() {
         if (e) cudaGraphExecDestroy(e);
     auto fr = [](void* p) { if (p) cudaFree(p); };
     fr(d_kv_desc_); fr(kc_all_); fr(vc_all_);
+    fr(d_coupled_);
+    if (h_coupled_) cudaFreeHost(h_coupled_);
     for (int l = 0; l < kMaxLayers; ++l) { fr(kpool_[l]); fr(vpool_[l]); fr(kdraft_[l]); fr(vdraft_[l]); }
     fr(pos_to_slot_); fr(d_sparse_slots_); fr(d_nlong_); fr(d_long_slots_tmp_); fr(ksparse_all_); fr(vsparse_all_); fr(fn_save_); fr(eagle_feat_); fr(fn_2br_);
     if (h_logq_) cudaFreeHost(h_logq_);
@@ -761,6 +789,13 @@ bool Dflash2Drafter::alloc(std::string& err) {
     h_out_ = (int32_t*) hd;
     out_tok_ = (int32_t*) dd;            // the select kernel writes the 7 picks here (host-visible) ...
     out_prob_ = (float*) dd + 16;        // ... and their probabilities at +16 ints
+    if (df2_coupled_on()) {              // STRATA_DF2_COUPLED: off (zeros) until set_sampling()
+        if (!mapped(kDf2CoupledMeta * 4, &hd, &dd)) { err = "dflash2: mapped sampling values"; return false; }
+        h_coupled_ = (int32_t*) hd;
+        m_coupled_ = (int32_t*) dd;
+        if (!dev(&d_coupled_, kDf2CoupledMeta)) { err = "dflash2: the sampling values"; return false; }
+        cudaMemset(d_coupled_, 0, kDf2CoupledMeta * 4);
+    }
     rt_blk_ = rt_ctx_ + B * 128;
     cudaMemset(rt_ctx_, 0, (B_ctx + B_blk) * 128 * 4);
     kernels::df2_rope_inv(theta_, rope_inv_, nullptr);
@@ -1583,11 +1618,11 @@ bool Dflash2Drafter::record_block(cudaStream_t cs, std::string& err, bool rope) 
                             rank_, ndraft_, d_meta_ + 16, out_tok_, out_prob_, cs, cb_q4,
                             reinterpret_cast<float*>(topscratch_), out_tok_ + 96);
         } else {
-            df2_select(hsel_, topval_, toptok_,
-                       reinterpret_cast<const uint16_t*>(blob_ + pred_t.off),
-                       reinterpret_cast<const uint16_t*>(blob_ + succ_t.off),
-                       rank_, ndraft_, d_meta_ + 16, out_tok_, out_prob_, cs, cb_q4,
-                       reinterpret_cast<float*>(topscratch_));
+            select_drafts(d_coupled_, d_meta_ + 8, hsel_, topval_, toptok_,
+                          reinterpret_cast<const uint16_t*>(blob_ + pred_t.off),
+                          reinterpret_cast<const uint16_t*>(blob_ + succ_t.off),
+                          rank_, ndraft_, d_meta_ + 16, out_tok_, out_prob_, cs, cb_q4,
+                          reinterpret_cast<float*>(topscratch_));
         }
         if (tree_mode_) {
             cudaStream_t tcs = tree_fork ? cs2_ : cs;
@@ -1938,6 +1973,29 @@ void Dflash2Drafter::set_max_drafts(int n) {
         if (e) { cudaGraphExecDestroy(e); e = nullptr; }
     graph_taps_ = nullptr;
     ndraft_ = n;
+}
+
+bool Dflash2Drafter::set_sampling(const strata::kernels::SamplerParams& sp) {
+    if (d_coupled_ == nullptr) return false;
+    const bool on = sp.gumbel && !strata::kernels::sampler_temperature_greedy(sp.temperature) && !sp.greedy;
+    int32_t v[kDf2CoupledMeta] = {};
+    if (on) {
+        v[0] = (int32_t) (uint32_t) (sp.seed & 0xffffffffull);
+        v[1] = (int32_t) (uint32_t) (sp.seed >> 32);
+        v[2] = df2_coupled_bits(sp.temperature);
+        v[3] = df2_coupled_bits(sp.top_p);
+        v[4] = df2_coupled_bits(sp.min_p);
+        v[5] = sp.top_k;
+        v[6] = 1;
+    }
+    if (std::memcmp(v, h_coupled_, sizeof(v)) == 0) return on;
+    const OnDevice on_device(device_);
+    cudaStreamSynchronize(cs_);   // no round reads the old values any more
+    std::memcpy(h_coupled_, v, sizeof(v));
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    kernels::copy_i32_from_mapped(d_coupled_, m_coupled_, kDf2CoupledMeta, cs_);
+    cudaStreamSynchronize(cs_);   // the slots of a batch are drafted on another drafter's stream
+    return on;
 }
 
 void Dflash2Drafter::set_tree_mode(bool on, bool tail_sink) {
@@ -3521,7 +3579,7 @@ bool Dflash2Drafter::joint_block(Dflash2Drafter** slots, std::string& err) {
             for (int index = 0; index < 3; ++index) {
                 auto& slot = *slots[index];
                 const int start = index * 2 * kDf2TopK;
-                df2_select(slot.hsel_, topval_ + start, toptok_ + start, reinterpret_cast<const uint16_t*>(blob_ + pred.off),
+                select_drafts(slot.d_coupled_, slot.d_meta_ + 8, slot.hsel_, topval_ + start, toptok_ + start, reinterpret_cast<const uint16_t*>(blob_ + pred.off),
                     reinterpret_cast<const uint16_t*>(blob_ + succ.off), rank_, 2, slot.d_meta_ + 16,
                     slot.out_tok_, slot.out_prob_, cs_, pred.dtype == "q4_0", reinterpret_cast<float*>(slot.topscratch_));
             }
@@ -3554,7 +3612,7 @@ void Dflash2Drafter::select_head(const float* logits, int count, cudaStream_t st
     const auto& pred = find("candidate_selector.predecessor_codebook");
     const auto& succ = find("candidate_selector.successor_codebook");
     kernels::df2_topk(logits, (int)n_dvocab_, dvocab_, count, topscratch_, topval_, toptok_, stream);
-    kernels::df2_select(hsel_, topval_, toptok_, reinterpret_cast<const uint16_t*>(blob_ + pred.off),
+    select_drafts(d_coupled_, d_meta_ + 8, hsel_, topval_, toptok_, reinterpret_cast<const uint16_t*>(blob_ + pred.off),
         reinterpret_cast<const uint16_t*>(blob_ + succ.off), rank_, count, d_meta_ + 16,
         out_tok_, out_prob_, stream, pred.dtype == "q4_0", reinterpret_cast<float*>(topscratch_));
     head_done_ = count;
@@ -4443,13 +4501,14 @@ bool Dflash2Drafter::draft_slots(const BatchSlotItem* items, int n_items, int ma
             const auto* pred_cb = reinterpret_cast<const uint16_t*>(blob_ + pred_t.off);
             const auto* succ_cb = reinterpret_cast<const uint16_t*>(blob_ + succ_t.off);
             for (int i = 0; i < n_items; ++i) {
-                df2_select(bw->hsel + (size_t) i * (size_t) nd * (size_t) rank_,
-                           bw->topval + (size_t) i * (size_t) nd * (size_t) kernels::kDf2TopK,
-                           bw->toptok + (size_t) i * (size_t) nd * (size_t) kernels::kDf2TopK,
-                           pred_cb, succ_cb, rank_, nd, bw->d_meta + 192 + i,
-                           bw->out_tok + (size_t) i * BatchSlotsWork::kOutStride,
-                           bw->out_prob + (size_t) i * BatchSlotsWork::kOutStride,
-                           cs, cb_q4, reinterpret_cast<float*>(bw->topscratch));
+                select_drafts(items[i].slot->d_coupled_, bw->d_meta + 200 + i,
+                              bw->hsel + (size_t) i * (size_t) nd * (size_t) rank_,
+                              bw->topval + (size_t) i * (size_t) nd * (size_t) kernels::kDf2TopK,
+                              bw->toptok + (size_t) i * (size_t) nd * (size_t) kernels::kDf2TopK,
+                              pred_cb, succ_cb, rank_, nd, bw->d_meta + 192 + i,
+                              bw->out_tok + (size_t) i * BatchSlotsWork::kOutStride,
+                              bw->out_prob + (size_t) i * BatchSlotsWork::kOutStride,
+                              cs, cb_q4, reinterpret_cast<float*>(bw->topscratch));
             }
         } catch (const std::exception& e) {
             err = std::string("dflash2 draft_slots block: ") + e.what();

@@ -42,6 +42,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <math.h>
 
 #if defined(__CUDACC__) || defined(__HIPCC__)
 #define STRATA_COUPLED_HD __host__ __device__
@@ -101,6 +102,91 @@ STRATA_COUPLED_HD inline int coupled_hist_start(int cap, int j, int h) { return 
 inline void coupled_hist_base(const int32_t* tail, int64_t n_tail, int32_t next, int h, int32_t* out) {
     if (h <= 0) return;
     strata::kernels::penalty_rows(tail, n_tail, &next, 1, h, out);
+}
+
+/// Gumbel-max noise: E ~ Exp(1) keyed by (seed, counter, token id) through SplitMix64.  The same arithmetic as `gumbel_exp` in
+/// sampler.cu (STRATA_SPEC_GUMBEL), which the verifier's pick uses, so the DFlash-2 selector's draft and the verifier's pick get the
+/// same noise for the same (seed, counter, token).  coupled_draft_test checks it against a transcription of that function.
+STRATA_COUPLED_HD inline double gumbel_exp(uint64_t seed, uint64_t counter, uint32_t token) {
+    uint64_t z = seed ^ (counter * 0x9E3779B97F4A7C15ull) ^ ((uint64_t) token * 0xD1B54A32D192ED03ull);
+    z += 0x9E3779B97F4A7C15ull;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+    const double u = ((double) (z >> 11) + 0.5) * (1.0 / 9007199254740992.0);   // (0, 1), never 0 or 1
+    return -log(u);
+}
+
+// ---- STRATA_DF2_COUPLED: the DFlash-2 selector walk's own pick among its 16 candidates (AlligatorDan).  Host and device.
+
+inline constexpr int kDf2CoupledCands = 16;   ///< kernels::kDf2TopK
+inline constexpr int kDf2CoupledMeta = 8;     ///< [0] seed low, [1] seed high, [2] temperature, [3] top_p, [4] min_p (float bits), [5] top_k, [6] on, [7] 0
+
+STRATA_COUPLED_HD inline float df2_coupled_f32(int32_t bits) { union { int32_t i; float f; } u; u.i = bits; return u.f; }
+STRATA_COUPLED_HD inline int32_t df2_coupled_bits(float f) { union { int32_t i; float f; } u; u.f = f; return u.i; }
+/// By the exponent bits: a fast-math compile may drop isfinite().
+STRATA_COUPLED_HD inline bool df2_coupled_finite(float f) { return (df2_coupled_bits(f) & 0x7f800000) != 0x7f800000; }
+
+/// The pick among the candidates `tok` with scores `sc`: the sampler chain of sampler.cu in its order (top_k -> top_p over the raw
+/// probabilities -> min_p over the raw ones -> temperature -> Gumbel-max pick keyed by (seed, counter, token id)).  Returns the
+/// index 0..15 and the pick's probability under the tempered, truncated distribution, or -1: take the plain argmax (switched off,
+/// no usable temperature, no finite score).  `ord` and `w` are scratch of 16.
+STRATA_COUPLED_HD inline int df2_coupled_pick(const float* sc, const int32_t* tok, const int32_t* meta, uint64_t counter,
+                                              int* ord, double* w, float* prob) {
+    if (meta[6] == 0) return -1;
+    const float tau = df2_coupled_f32(meta[2]);
+    if (!df2_coupled_finite(tau) || !(tau > 0.0f)) return -1;
+    for (int a = 0; a < kDf2CoupledCands; ++a) {   // descending by score, ties to the lower token id (sampler.cu), non-finite scores last
+        const float va = sc[a];
+        const bool fa = df2_coupled_finite(va);
+        int b = a - 1;
+        while (b >= 0) {
+            const float vb = sc[ord[b]];
+            const bool fb = df2_coupled_finite(vb);
+            const bool before = fa != fb ? fa : (fa && va != vb) ? va > vb : tok[a] < tok[ord[b]];
+            if (!before) break;
+            ord[b + 1] = ord[b];
+            --b;
+        }
+        ord[b + 1] = a;
+    }
+    const float mx = sc[ord[0]];
+    if (!df2_coupled_finite(mx)) return -1;
+    int n_fin = 0;
+    while (n_fin < kDf2CoupledCands && df2_coupled_finite(sc[ord[n_fin]])) ++n_fin;
+    const float top_p = df2_coupled_f32(meta[3]);
+    const float min_p = df2_coupled_f32(meta[4]);
+    const int top_k = meta[5];
+    int n_keep = (top_k > 0 && top_k < n_fin) ? top_k : n_fin;
+    if (top_p < 1.0f) {
+        double sum = 0.0;
+        for (int k = 0; k < n_keep; ++k) { w[k] = exp((double) sc[ord[k]] - (double) mx); sum += w[k]; }
+        double cum = 0.0;
+        for (int k = 0; k < n_keep; ++k) {
+            cum += w[k] / sum;
+            if (cum >= (double) top_p) { n_keep = k + 1; break; }
+        }
+    }
+    if (min_p > 0.0f) {
+        const float thresh = mx + logf(min_p);
+        int nk = 0;
+        while (nk < n_keep && sc[ord[nk]] >= thresh) ++nk;
+        n_keep = nk > 0 ? nk : 1;
+    }
+    double kept = 0.0;
+    for (int k = 0; k < n_keep; ++k) {   // centred before the division: a tiny temperature gives 1 for the best and 0 for the rest
+        w[k] = exp(((double) sc[ord[k]] - (double) mx) / (double) tau);
+        kept += w[k];
+    }
+    const uint64_t seed = (uint64_t) (uint32_t) meta[0] | ((uint64_t) (uint32_t) meta[1] << 32);
+    int best = 0;
+    double best_r = -1.0;
+    for (int k = 0; k < n_keep; ++k) {
+        const double r = (w[k] / kept) / gumbel_exp(seed, counter, (uint32_t) tok[ord[k]]);
+        if (r > best_r) { best_r = r; best = k; }
+    }
+    *prob = (float) (w[best] / kept);
+    return ord[best];
 }
 
 }  // namespace strata::core

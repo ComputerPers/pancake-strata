@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -251,6 +252,7 @@ struct SavedConversation {
 #ifdef STRATA_WITH_LOOP
     uint64_t loop_key = 0; // looped adapter execution mode key (0 = stock, 1 = T=1 bypass, >=2 = looped config hash)
 #endif
+    int64_t parked_ms = 0;   // STRATA_PARK_TTL_S: when it was parked (0 while that is off)
     // STRATA_CONV_CACHE_GDSF metadata (only read/updated when GDSF is enabled; placed before pending/live_pending).
     uint64_t gdsf_touched = 0;
     uint32_t gdsf_hits = 0;
@@ -447,6 +449,35 @@ public:
     /// instead of being destroyed (its RAM is freed when the sink returns).  Not for the copies drop_superseded() drops (the
     /// outgoing chain holds them) or for clear() (#879: after non-finite logits nothing is kept).  Empty: as before.
     void set_evict_sink(std::function<void(SavedConversation&&)> sink) { sink_ = std::move(sink); }
+    /// STRATA_PARK_TTL_S (off by default; the idea is Continuum's, arXiv 2511.02230): which parked conversation leaves first when
+    /// the cache needs room, for an agent with sub-agents.  Only the order changes: what an entry holds and what a restore reads do
+    /// not.  Among the entries that hold no pinned shared prefix (and are not the guarded donor) the lowest rank goes first, the
+    /// oldest within a rank:
+    ///   0  a sub-agent branch, parked `ttl_ms` ago or longer;
+    ///   1  a sub-agent branch parked more recently;
+    ///   2  any other conversation (the main agent's);
+    ///   3  a conversation whose last reply ended in a tool call (`tool_pending`), parked less than `hold_ms` ago: the client
+    ///      comes back with the tool's result.
+    /// A branch shares at least min(`share_min`, half its length) leading tokens with a longer parked entry and is at most
+    /// `sub_ratio` times as long.  `clock`: milliseconds on a monotonic scale (default: steady_clock).  ttl_ms <= 0: off.  With
+    /// STRATA_CONV_CACHE_GDSF=1 that policy orders the evictions and this one does nothing.
+    struct ParkTtl {
+        int64_t ttl_ms = 0, hold_ms = 0, share_min = 512;
+        double sub_ratio = 0.5;
+        bool enabled() const { return ttl_ms > 0; }
+    };
+    void set_park_ttl(ParkTtl ttl, std::function<bool(const SavedConversation&)> tool_pending = {},
+                      std::function<int64_t()> clock = {}) {
+        ttl.hold_ms = std::max<int64_t>(0, ttl.hold_ms);
+        ttl.share_min = std::max<int64_t>(1, ttl.share_min);
+        ttl.sub_ratio = ttl.sub_ratio > 0.0 && ttl.sub_ratio <= 1.0 ? ttl.sub_ratio : 0.5;
+        park_ttl_ = ttl;
+        tool_pending_ = std::move(tool_pending);
+        clock_ = std::move(clock);
+        for (auto& e : entries_) stamp_parked(e);   // entries parked before: idle from now
+    }
+    const ParkTtl& park_ttl() const { return park_ttl_; }
+    size_t ttl_evictions() const { return ttl_evictions_; }   // idle sub-agent branches (rank 0) evicted
     size_t pool_idle_bytes() const { return pool_ != nullptr ? pool_->idle_bytes() : 0; }
     /// What the cache holds in RAM: its images, the retained K/V and the pool's idle bytes
     size_t resident_bytes() const { return bytes() + pool_idle_bytes(); }
@@ -926,6 +957,7 @@ public:
         ++next_serial_;
         bytes_ += n;
         if (gdsf_) stamp_gdsf(entries_.back(), had_sup, sup_hits);
+        stamp_parked(entries_.back());
         return true;
     }
 
@@ -958,6 +990,7 @@ public:
                              &had_sup, &sup_hits);
 #endif
         if (gdsf_) stamp_gdsf(staged, had_sup, sup_hits);
+        stamp_parked(staged);
         entries_.back() = std::move(staged);
         ++next_serial_;
         bytes_ += n;
@@ -1104,7 +1137,46 @@ private:
         return score;
     }
 
+    // STRATA_PARK_TTL_S (see set_park_ttl)
+    int64_t now_ms() const {
+        if (clock_) return clock_();
+        return (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    void stamp_parked(SavedConversation& e) const { if (park_ttl_.enabled()) e.parked_ms = now_ms(); }
+    bool is_branch(size_t i) const noexcept {
+        const auto& e = entries_[i];
+        const size_t n = e.live.ids.size();
+        if (n == 0) return false;
+        const size_t need = std::min((size_t) park_ttl_.share_min, std::max<size_t>(1, n / 2));
+        for (size_t j = 0; j < entries_.size(); ++j) {
+            const auto& o = entries_[j];
+            if (j == i || o.cvec != e.cvec || o.live.ids.size() <= n || (double) n > park_ttl_.sub_ratio * (double) o.live.ids.size()) continue;
+#ifdef STRATA_WITH_LOOP
+            if (o.loop_key != e.loop_key) continue;
+#endif
+            if (std::equal(e.live.ids.begin(), e.live.ids.begin() + (std::ptrdiff_t) need, o.live.ids.begin())) return true;
+        }
+        return false;
+    }
+    int ttl_rank(size_t i, int64_t now) const {
+        const int64_t idle = now - entries_[i].parked_ms;
+        if (idle < park_ttl_.hold_ms && tool_pending_ && tool_pending_(entries_[i])) return 3;
+        return !is_branch(i) ? 2 : idle >= park_ttl_.ttl_ms ? 0 : 1;
+    }
+    size_t pick_victim_ttl() const {
+        const int64_t now = now_ms();
+        size_t best = SIZE_MAX;
+        int best_rank = 4;
+        for (size_t i = 0; i < entries_.size() && best_rank > 0; ++i) {
+            if (entries_[i].pinned() || sticky(i)) continue;
+            if (const int rank = ttl_rank(i, now); rank < best_rank) { best_rank = rank; best = i; }   // (the oldest within a rank)
+        }
+        return best;
+    }
+
     size_t pick_victim(bool by_bytes) const noexcept {
+        if (park_ttl_.enabled() && !gdsf_)
+            if (const size_t i = pick_victim_ttl(); i != SIZE_MAX) return i;
         size_t best_idx = SIZE_MAX;
         double best_score = 0.0;
         uint64_t best_touched = 0;
@@ -1197,6 +1269,7 @@ private:
         // one nor the donor (#2255)
         const size_t i = pick_victim(by_bytes);
         if (i == SIZE_MAX) return false;
+        if (park_ttl_.enabled() && !gdsf_ && !entries_[i].pinned() && ttl_rank(i, now_ms()) == 0) ++ttl_evictions_;
         bytes_ -= entries_[i].bytes();
         SavedConversation victim = sink_ ? std::move(entries_[i]) : SavedConversation{};
         erase(i);
@@ -1233,6 +1306,10 @@ private:
     ConversationKvReuse reuse_;
     SegmentPoolBudget* pool_ = nullptr;   // STRATA_PARK_SEGPOOL_MIB (not owned)
     std::function<void(SavedConversation&&)> sink_;   // P2: where an evicted conversation goes (set_evict_sink)
+    ParkTtl park_ttl_;                    // STRATA_PARK_TTL_S (off by default)
+    size_t ttl_evictions_ = 0;
+    std::function<bool(const SavedConversation&)> tool_pending_;
+    std::function<int64_t()> clock_;
 };
 
 #if defined(STRATA_Q4_LITE)

@@ -22000,6 +22000,31 @@ int main(int argc, char** argv) {
             }
         }
         if (conversations.enabled() && (segpool != nullptr || ckpt_pool.on())) conversations.set_pool(&pools_budget);
+        // STRATA_PARK_TTL_S=N (seconds, off by default): the parked conversations of sub-agents leave before the main agent's, those
+        // idle for N seconds first; one whose last reply ended in a tool call is held for STRATA_PARK_TTL_HOLD_S (60).  What makes a
+        // branch: STRATA_PARK_TTL_SHARE shared leading tokens (512) and at most STRATA_PARK_TTL_SUB_RATIO of the longer one's length
+        // (0.5).  Exact: only the eviction order changes (ConversationCache::set_park_ttl).
+        if (const char* ttl_s = std::getenv("STRATA_PARK_TTL_S"); ttl_s != nullptr && std::atof(ttl_s) > 0.0 && conversations.enabled()) {
+            const auto num = [](const char* v, double dflt) { return v != nullptr && v[0] != '\0' ? std::atof(v) : dflt; };
+            strata::core::ConversationCache::ParkTtl pt;
+            pt.ttl_ms = (int64_t) std::max(1.0, std::atof(ttl_s) * 1000.0);
+            pt.hold_ms = (int64_t) std::max(0.0, num(std::getenv("STRATA_PARK_TTL_HOLD_S"), 60.0) * 1000.0);
+            pt.share_min = (int64_t) std::max(1.0, num(std::getenv("STRATA_PARK_TTL_SHARE"), 512.0));
+            pt.sub_ratio = num(std::getenv("STRATA_PARK_TTL_SUB_RATIO"), 0.5);
+            const int64_t turn_id = o.turn_token, tool_id = (int64_t) num(std::getenv("STRATA_TOOL_CALL_TOKEN"), 248058.0);   // <tool_call> (Qwen); -1: no hold
+            conversations.set_park_ttl(pt, [turn_id, tool_id](const strata::core::SavedConversation& c) {
+                if (turn_id < 0 || tool_id < 0) return false;
+                for (size_t i = c.live.ids.size(); i-- > 0;) {   // the newest tool call comes after the newest turn start
+                    if ((int64_t) c.live.ids[i] == tool_id) return true;
+                    if ((int64_t) c.live.ids[i] == turn_id) return false;
+                }
+                return false;
+            });
+            std::fprintf(stderr, "strata serve: conversation cache: STRATA_PARK_TTL_S=%g: a sub-agent's parked conversation (idle ones first) leaves "
+                                 "before the main agent's, one that waits for a tool is held %g s (exact: only the eviction order)%s\n",
+                         pt.ttl_ms / 1000.0, pt.hold_ms / 1000.0,
+                         conversations.gdsf_enabled() ? "; inactive: STRATA_CONV_CACHE_GDSF orders the evictions" : "");
+        }
         if (::strata::program::RuntimeConfig::value("STRATA_PARK_TRACE"))
             std::fprintf(stderr, "strata parktrace: park pools: segment pool %zu MiB, checkpoint pool %s (ready %zu, cap %zu, %zu MiB each), cache %zu MiB, stages %zu\n",
                          segpool != nullptr ? segpool->capacity() >> 20 : (size_t) 0, ckpt_pool.on() ? "on" : "off", ckpt_pool_ready_env(),
@@ -27178,6 +27203,7 @@ int main(int argc, char** argv) {
         std::vector<int> df2_lease_owner(slot_df2.size(), -1);
         std::vector<uint64_t> df2_lease_gen(slot_df2.size(), 0);
         std::vector<int> df2_slot_ws(bs.size(), -1);
+        std::vector<strata::kernels::SamplerParams> df2_slot_sp(df2.coupled_ready() ? bs.size() : 0);   // STRATA_DF2_COUPLED: each slot's request sampling
         auto df2_for_slot = [&](int b) -> strata::core::Dflash2Drafter* {
             if (!batch_df2 || b < 0) return nullptr;
             if (df2_lease_cap <= 0) return ((size_t) b < slot_df2.size()) ? slot_df2[(size_t) b].get() : nullptr;
@@ -27212,7 +27238,14 @@ int main(int argc, char** argv) {
             df2_lease_owner[(size_t) pick] = b;
             df2_lease_gen[(size_t) pick] = bs[(size_t) b].req_gen;
             df2_slot_ws[(size_t) b] = pick;
+            if ((size_t) b < df2_slot_sp.size()) (void) d.set_sampling(df2_slot_sp[(size_t) b]);   // STRATA_DF2_COUPLED (a no-op otherwise)
             return &d;
+        };
+        // a slot's request sampling, for the slot's drafter (STRATA_DF2_COUPLED; else nothing), whichever it leases later
+        auto df2_slot_sampling = [&](int b, const strata::kernels::SamplerParams& sp) {
+            if (!batch_df2 || b < 0 || (size_t) b >= df2_slot_sp.size()) return;
+            df2_slot_sp[(size_t) b] = sp;
+            if (auto* d = df2_for_slot(b)) (void) d->set_sampling(sp);
         };
         auto df2_release_lease = [&](int b) {
             if (df2_lease_cap <= 0 || b < 0 || (size_t) b >= df2_slot_ws.size()) return;
@@ -32635,6 +32668,10 @@ int main(int argc, char** argv) {
                 s.penalty_freq = req_penalty_freq;
                 s.penalty_present = req_penalty_present;
                 s.counter = 0;
+#if defined(STRATA_HAVE_DFLASH2)
+                // STRATA_DF2_COUPLED=1: DFlash2 draws this request's drafts, so the target's pick is Gumbel-max as well
+                if (df2.coupled_ready() && (req_df2 || (batch_df2 && admit_slot >= 0)) && !s.greedy && s.temperature > 0.0f) s.gumbel = true;
+#endif
                 return s;
             };
             std::string emb_path;
@@ -33304,6 +33341,9 @@ int main(int argc, char** argv) {
                     const strata::kernels::SamplerParams rd_sp = request_sampling();
                     bs[(size_t) b].pad_ready = false;
                     ver.set_slot_sampling(b, rd_sp);   // the request's own sampling, row by row
+#if defined(STRATA_HAVE_DFLASH2)
+                    df2_slot_sampling(b, rd_sp);
+#endif
                     if (!ver.set_slot_logit_bias(b, req_bias, err)) {   // and its own logit bias
                         std::printf("ERR %s\n", err.c_str());
                         return 1;
@@ -33413,6 +33453,9 @@ int main(int argc, char** argv) {
                     const strata::kernels::SamplerParams rd_sp = request_sampling();
                     sl.pad_ready = false;
                     ver.set_slot_sampling(b, rd_sp);
+#if defined(STRATA_HAVE_DFLASH2)
+                    df2_slot_sampling(b, rd_sp);
+#endif
                     if (!ver.set_slot_logit_bias(b, req_bias, err)) {
                         std::printf("ERR %s\n", err.c_str());
                         return 1;
@@ -37390,6 +37433,20 @@ int main(int argc, char** argv) {
             }
             ver.set_sampling(req_sp);
             if (pipe) ver_b.set_sampling(req_sp);   // (reaches the later stage's odd verifier)
+#if defined(STRATA_HAVE_DFLASH2)
+            if (use_df2 && df2.set_sampling(req_sp)) {   // STRATA_DF2_COUPLED=1: sampled drafts (a no-op otherwise)
+                // STRATA_DF2_COUPLED_MIN_P=<0..1>: this request's spec_min_p when it names none (a draft's probability is now the drawn token's own)
+                static const double coupled_min_p = [] {
+                    const char* v = std::getenv("STRATA_DF2_COUPLED_MIN_P");
+                    char* end = nullptr;
+                    const double p = v != nullptr && v[0] != '\0' ? std::strtod(v, &end) : -1.0;
+                    if (end == nullptr || end == v || !(p >= 0.0 && p <= 1.0)) return -1.0;
+                    std::fprintf(stderr, "strata serve: STRATA_DF2_COUPLED_MIN_P=%g: a coupled DFlash2 request without its own spec_min_p stops its draft at a token below this probability\n", p);
+                    return p;
+                }();
+                if (coupled_min_p >= 0.0 && !req_min_p_set) req_spec_min_p = coupled_min_p;
+            }
+#endif
             struct DirectSlotDraftSamplingGuard {
                 strata::core::MtpDrafter* d = nullptr;
                 ~DirectSlotDraftSamplingGuard() {
@@ -37636,6 +37693,9 @@ int main(int argc, char** argv) {
                             const int b = cohort[(size_t) i].slot;
                             bs[(size_t) b].pad_ready = false;
                             ver.set_slot_sampling(b, req_sp);
+#if defined(STRATA_HAVE_DFLASH2)
+                            df2_slot_sampling(b, req_sp);
+#endif
                             if (!ver.set_slot_logit_bias(b, {}, err)) {
                                 std::printf("ERR %s\n", err.c_str());
                                 std::fflush(stdout);
@@ -40555,6 +40615,9 @@ int main(int argc, char** argv) {
                 bs[(size_t) direct_slot].pad_ready = false;
                 bs[(size_t) direct_slot].pad_bias_free = req_bias.empty();
                 ver.set_slot_sampling(direct_slot, req_sp);
+#if defined(STRATA_HAVE_DFLASH2)
+                df2_slot_sampling(direct_slot, req_sp);
+#endif
                 if (!ver.set_slot_logit_bias(direct_slot, req_bias, err)) {
                     std::printf("ERR %s\n", err.c_str());
                     return 1;
@@ -42696,6 +42759,9 @@ int main(int argc, char** argv) {
                 if (cont) {
                     bs[(size_t) admit_slot].pad_ready = false;
                     ver.set_slot_sampling(admit_slot, req_sp);   // the request's own sampling, row by row
+#if defined(STRATA_HAVE_DFLASH2)
+                    df2_slot_sampling(admit_slot, req_sp);
+#endif
                     if (!ver.set_slot_logit_bias(admit_slot, req_bias, err)) {   // and its own logit bias
                         std::printf("ERR %s\n", err.c_str());
                         return 1;
@@ -44215,6 +44281,12 @@ int main(int argc, char** argv) {
         const bool draft_on = use_mtp || use_df2;   // some drafter proposes (--draft-fallback none: DFlash2 alone, use_mtp false)
         mem_mark("the verifier and the drafter's binding");
         if (df2_tree16_cal_cli && !sp.greedy && sp.temperature > 0.0f) sp.gumbel = true;
+#if defined(STRATA_HAVE_DFLASH2)
+        if (use_df2 && df2.coupled_ready()) {   // STRATA_DF2_COUPLED=1: sampled drafts, and the target's pick is Gumbel-max as well
+            if (!sp.greedy && sp.temperature > 0.0f) sp.gumbel = true;
+            (void) df2.set_sampling(sp);
+        }
+#endif
         ver.set_sampling(sp);   // the CLI's own sampling (until 0.1.19 this loop was always greedy); no penalties here
         if (use_mtp) mtp.set_draft_sampling(sp);   // STRATA_SPEC_COUPLED=1: sampled drafts (a no-op otherwise)
         ver.set_split(o.spec_split);

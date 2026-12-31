@@ -7,9 +7,14 @@
 //   2. the MTP cell of each draft predicts exactly the position that draft occupies in the next window;
 //   3. the penalty window each draft sees in the device ring (the staged base, then the chain's earlier drafts) is
 //      token for token the history row `penalty_rows` gives the verify row that checks it;
-//   4. the penalty window length matches the target's (serve caps the history at 4,096).
+//   4. the penalty window length matches the target's (serve caps the history at 4,096);
+//   5. the DFlash-2 selector's noise (gumbel_exp, STRATA_DF2_COUPLED) is the verifier's, bit for bit;
+//   6. its pick (df2_coupled_pick) is the sampler chain's over the 16 candidates, switched off it is -1 (the argmax walk).
 #include "strata/core/coupled_draft.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <cstdio>
 #include <random>
 #include <vector>
@@ -69,6 +74,114 @@ void check_history(std::mt19937& rng, int cap, int h, int n_consumed, int n_draf
         ring[(size_t) (cap + j)] = drafts[(size_t) j];   // coupled_merge_kernel appends the draft after sampling it
     }
 }
+// sampler.cu's `gumbel_exp`, written out again here (the verifier's noise): gumbel_exp() of coupled_draft.hpp (the DFlash-2 selector's)
+// must give the same value for the same (seed, counter, token), or the draft and the verifier stop sharing their noise.
+double sampler_cu_gumbel_exp(uint64_t seed, uint64_t counter, uint32_t token) {
+    uint64_t z = seed ^ (counter * 0x9E3779B97F4A7C15ull) ^ ((uint64_t) token * 0xD1B54A32D192ED03ull);
+    z += 0x9E3779B97F4A7C15ull;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+    const double u = ((double) (z >> 11) + 0.5) * (1.0 / 9007199254740992.0);
+    return -std::log(u);
+}
+
+void check_gumbel(std::mt19937_64& rng) {
+    double sum = 0.0;
+    int64_t above_one = 0;
+    const int64_t n = 2000000;
+    for (int64_t i = 0; i < n; ++i) {
+        const uint64_t seed = rng(), counter = rng() >> 20;
+        const uint32_t token = (uint32_t) (rng() % 262144);
+        const double e = gumbel_exp(seed, counter, token);
+        check(e == sampler_cu_gumbel_exp(seed, counter, token), "gumbel_exp = sampler.cu's formula, bit for bit");
+        check(e == gumbel_exp(seed, counter, token), "gumbel_exp is a function of its arguments");
+        check(std::isfinite(e) && e > 0.0, "gumbel_exp is finite and positive");
+        sum += e;
+        if (e > 1.0) ++above_one;
+    }
+    // E ~ Exp(1): mean 1 (standard error 0.0007 over 2e6 draws), P(E > 1) = e^-1 = 0.3679 (standard error 0.0003)
+    check(std::fabs(sum / (double) n - 1.0) < 0.005, "gumbel_exp: mean of Exp(1) (x1000)", (long long) (sum / (double) n * 1000), 1000);
+    check(std::fabs((double) above_one / (double) n - std::exp(-1.0)) < 0.002, "gumbel_exp: P(E > 1) = 1/e (x10000)", (long long) (above_one * 10000 / n), 3679);
+    check(gumbel_exp(1, 2, 3) != gumbel_exp(1, 2, 4), "different tokens, different noise");
+    check(gumbel_exp(1, 2, 3) != gumbel_exp(1, 3, 3), "different counters, different noise");
+}
+
+// The target's chain over the 16 candidates, written the long way (sampler.cu: top_k -> top_p -> min_p -> temperature -> Gumbel-max).
+int ref_pick(const float* sc, const int32_t* tok, float tau, float top_p, float min_p, int top_k, uint64_t seed, uint64_t ctr, double& prob) {
+    std::vector<int> o;
+    for (int j = 0; j < kDf2CoupledCands; ++j) if (std::isfinite(sc[j])) o.push_back(j);
+    if (o.empty()) return -1;
+    std::sort(o.begin(), o.end(), [&](int a, int b) { return sc[a] != sc[b] ? sc[a] > sc[b] : tok[a] < tok[b]; });
+    if (top_k > 0 && top_k < (int) o.size()) o.resize((size_t) top_k);
+    const double mx = sc[o[0]];
+    if (top_p < 1.0f) {
+        double sum = 0.0, cum = 0.0;
+        for (int j : o) sum += std::exp(sc[j] - mx);
+        size_t n = 0;
+        while (n < o.size()) { cum += std::exp(sc[o[n]] - mx) / sum; ++n; if (cum >= (double) top_p) break; }
+        o.resize(n);
+    }
+    if (min_p > 0.0f) {
+        const float th = (float) mx + std::log(min_p);
+        size_t n = 1;
+        while (n < o.size() && sc[o[n]] >= th) ++n;
+        o.resize(n);
+    }
+    double sum = 0.0, best = -1.0;
+    for (int j : o) sum += std::exp((sc[j] - mx) / (double) tau);
+    int pick = -1;
+    for (int j : o) {
+        const double p = std::exp((sc[j] - mx) / (double) tau) / sum;
+        const double r = p / sampler_cu_gumbel_exp(seed, ctr, (uint32_t) tok[j]);
+        if (r > best) { best = r; pick = j; prob = p; }
+    }
+    return pick;
+}
+
+void check_df2_pick(std::mt19937_64& rng) {
+    auto unit = [&] { return (double) (rng() >> 11) * (1.0 / 9007199254740992.0); };
+    const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+    int ord[kDf2CoupledCands];
+    double w[kDf2CoupledCands];
+    float sc[kDf2CoupledCands], prob = 0.0f;
+    int32_t tok[kDf2CoupledCands], meta[kDf2CoupledMeta] = {};
+    auto set = [&](uint64_t seed, float tau, float top_p, float min_p, int top_k, int on) {
+        meta[0] = (int32_t) (uint32_t) seed; meta[1] = (int32_t) (uint32_t) (seed >> 32);
+        meta[2] = df2_coupled_bits(tau); meta[3] = df2_coupled_bits(top_p); meta[4] = df2_coupled_bits(min_p); meta[5] = top_k; meta[6] = on;
+    };
+    for (int it = 0; it < 200000; ++it) {
+        for (int j = 0; j < kDf2CoupledCands; ++j) {
+            sc[j] = (float) (unit() * 12.0 - 4.0);
+            if (rng() % 8 == 0 && j > 0) sc[j] = sc[j - 1];          // ties
+            if (rng() % 40 == 0) sc[j] = rng() % 2 ? -inf : nan;     // unusable scores
+            tok[j] = (int32_t) ((rng() % 15000) * 16 + (uint64_t) j);   // distinct
+        }
+        const float tau = (float) (0.05 + unit() * 1.6), top_p = rng() % 3 ? (float) (0.2 + unit() * 0.79) : 1.0f, min_p = rng() % 2 ? (float) (unit() * 0.3) : 0.0f;
+        const int top_k = (int) (rng() % 24);
+        const uint64_t seed = rng(), ctr = rng() % 200000;
+        set(seed, tau, top_p, min_p, top_k, 1);
+        double rp = 0.0;
+        const int want = ref_pick(sc, tok, tau, top_p, min_p, top_k, seed, ctr, rp);
+        const int got = df2_coupled_pick(sc, tok, meta, ctr, ord, w, &prob);
+        check(got == want, "df2_coupled_pick = the reference chain", got, want);
+        if (want >= 0) check(std::fabs((double) prob - rp) < 1e-6, "df2_coupled_pick's probability (x1e6)", (long long) (prob * 1e6), (long long) (rp * 1e6));
+        meta[6] = 0;
+        check(df2_coupled_pick(sc, tok, meta, ctr, ord, w, &prob) == -1, "switched off: the argmax walk");
+    }
+    for (int j = 0; j < kDf2CoupledCands; ++j) { sc[j] = (float) (j % 5); tok[j] = 100 + j; }
+    set(7, nan, 1.0f, 0.0f, 0, 1);  check(df2_coupled_pick(sc, tok, meta, 1, ord, w, &prob) == -1, "NaN temperature: the argmax walk");
+    set(7, 0.0f, 1.0f, 0.0f, 0, 1); check(df2_coupled_pick(sc, tok, meta, 1, ord, w, &prob) == -1, "zero temperature: the argmax walk");
+    set(7, 1e-30f, 1.0f, 0.0f, 0, 1);
+    for (uint64_t c = 0; c < 64; ++c) { const int g = df2_coupled_pick(sc, tok, meta, c, ord, w, &prob); check(g >= 0 && sc[g] == 4.0f, "a tiny temperature keeps the best score", g, 4); }
+    // the pick follows the softmax: two candidates 3 : 1
+    for (int j = 0; j < kDf2CoupledCands; ++j) sc[j] = -inf;
+    sc[3] = std::log(3.0f); sc[9] = 0.0f;
+    int first = 0;
+    set(123, 1.0f, 1.0f, 0.0f, 0, 1);
+    for (uint64_t c = 0; c < 200000; ++c) first += df2_coupled_pick(sc, tok, meta, c, ord, w, &prob) == 3;
+    check(std::fabs(first / 200000.0 - 0.75) < 0.005, "the pick's frequency is its probability (x1e4)", first / 20, 7500);
+}
 }  // namespace
 
 int main() {
@@ -109,6 +222,8 @@ int main() {
         check(coupled_hist_len(pln, kCoupledHistCap) == target, "penalty window length = the target's",
               coupled_hist_len(pln, kCoupledHistCap), target);
     }
+    // ---- 5: the Gumbel-max noise of the DFlash-2 selector (STRATA_DF2_COUPLED)
+    { std::mt19937_64 grng(20261212); check_gumbel(grng); check_df2_pick(grng); }
     std::printf("  %lld checks, %d failed\n", (long long) g_checks, g_fail);
     std::printf("%s\n", g_fail == 0 ? "PASS" : "FAIL");
     return g_fail == 0 ? 0 : 1;
