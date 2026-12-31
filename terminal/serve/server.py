@@ -6477,6 +6477,8 @@ def child_env(cfg: dict, *, offline: bool = False) -> dict:
             _install_tiers.runtime_env(cfg, env, os.environ, say=_tier_say_once)
         except ImportError:
             pass
+    if inkling_kind.is_inkling(cfg):
+        inkling_kind.with_dspark_env(cfg, env)      # STRATA_INK_DSPARK (off by default): the drafter engine_args named is asked for by name
     qwen4_kind.with_exact_default_env(cfg, env)     # a .strata build on a matched Strix Halo / a gfx1100: the engine's EXACT switches (a name of the person's in the environment or the config wins, =0 too)
     hip_graph_env.with_gfx103_graph_env(cfg, env)    # 0.2.34: an engine on an RX 6000 card (gfx103x): the HIP runtime's graph segment scheduling off (a name of the person's wins)
     if qwen4_kind.is_qwen4(cfg):                     # #8413: a Windows start of the GGUF build keeps RAM free for the system (STRATA_RAM_KEEP_GIB; a value of the person's stays)
