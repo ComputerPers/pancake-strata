@@ -30,6 +30,8 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_AD102_RESIDENT_SLAB` | on / off | NVIDIA and AMD | - |
 | `STRATA_AD102_SHARED_HEAD` | on / off | NVIDIA and AMD | - |
 | `STRATA_AD102_TRUNK` | on / off | NVIDIA and AMD | - |
+| `STRATA_ADAPT_COST_GUARD` | text | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
+| `STRATA_ADAPT_COST_SHARE` | text | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_ADAPT_FETCH_DMA` | number | NVIDIA and AMD | - |
 | `STRATA_ADAPT_FETCH_MIN` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_ADAPT_KMISS` | on / off | NVIDIA and AMD | - |
