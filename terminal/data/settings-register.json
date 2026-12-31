@@ -122860,6 +122860,17 @@
    "where": {
     "terminal/strata_control/install_tiers.py": "BUILD_OPTS_VAR = \"STRATA_TIER_BUILD_OPTS\""
    }
+  },
+  {
+   "name": "STRATA_TOOL_GUARD",
+   "kind": "env",
+   "family": "qwen4-35b-a3b",
+   "status": "opt-in",
+   "default": "0",
+   "note": "1 holds a tool call to the request's tools (tool and parameter names, required parameters): the engine draws a token that leaves them again from those that stay. Serial path of a CUDA or HIP engine; docs/DETAILS.md",
+   "where": {
+    "terminal/serve/tool_guard.py": "STRATA_TOOL_GUARD"
+   }
   }
  ]
 }

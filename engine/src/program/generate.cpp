@@ -638,6 +638,7 @@ void dense_take_back();
 #include <cstring>
 #include <filesystem>
 #include "strata/core/token_mask.hpp"
+#include "strata/program/tool_guard.hpp"
 #include <fstream>
 #include <sstream>
 #include <exception>
@@ -26343,7 +26344,7 @@ int main(int argc, char** argv) {
                         "mtp_max=%d lookup=%d vram_free_mib=%lld cvec=%s arena_mib=%lld pool_workers=%d pcie_frac=%.2f "
                         "spec_min_p=%.2f conversation_cache_mib=%lld conversation_cache_slots=%d "
                         "conversation_cache_min_free_mib=%lld conversation_cache_min_tokens=%lld "
-                        "tail_role_token=%lld vram_elastic=%d token_mask=2%s "
+                        "tail_role_token=%lld vram_elastic=%d token_mask=2 tool_guard=%d%s "
 #ifdef STRATA_WITH_LOOP
                         "prefill_cap=%lld prefill_stages=%d stream_all_min=%lld prefill_pipe=%g%s%s engine=" STRATA_VERSION "\n",
 #else
@@ -26360,7 +26361,13 @@ int main(int argc, char** argv) {
                         pool.workers(), o.pcie_frac,
                         o.spec_min_p, (long long) o.conversation_cache_mib, o.conversation_cache_slots,
                         (long long) o.conversation_cache_min_free_mib, (long long) o.conversation_cache_min_tokens,
-                        (long long) o.tail_role_token, xcache.segmented() ? 1 : 0, draft_file_on ? " draft_file=1" : "",
+                        (long long) o.tail_role_token, xcache.segmented() ? 1 : 0,
+#if defined(STRATA_GPU_METAL)
+                        0,   // (Verifier::redraw_row is the CUDA / HIP path)
+#else
+                        o.batch > 0 || linear_on ? 0 : 1,   // the serial loop checks its windows; a batch slot's are not
+#endif
+                        draft_file_on ? " draft_file=1" : "",
                         // the prompt path: its chunk cap (the VRAM command's relend can lower it later), the stages a
                         // prompt flows through, the chunk size from which a chunk streams every expert, --prefill-pipe
                         (long long) o.prefill_chunk, sp.stage_count(),
@@ -32603,6 +32610,7 @@ int main(int argc, char** argv) {
             // a parked conversation holding it stays parked) and a later request that resumes from it does not park the
             // branch it leaves: N queries cost one prefix, not N.  Absent = as before.
             int64_t req_pin = 0;
+            std::string req_guard;   // tool_guard=<spec>: the request's tool calls are held to it (tool_guard.hpp)
             bool req_mask = false;   // mask=1: serve/constrain.py answers MQ before every window (token_mask.hpp)
             // hold=N:ID (the server's thinking budget, GEN only): end the request after N emitted tokens unless token ID
             // (</think>) came first, with the session at exactly what was emitted (serve_hold_remaining); DONE says "hold".
@@ -32686,6 +32694,7 @@ int main(int argc, char** argv) {
                     else if (key == "pcie_frac") { req_pcie_frac = std::clamp((double) fv, 0.0, 1.0); req_pcie_set = true; }
                     else if (key == "spec_min_p") { req_spec_min_p = std::clamp((double) fv, 0.0, 1.0); req_min_p_set = true; }
                     else if (key == "draft") req_draft = tok.substr(eq + 1);
+                    else if (key == "tool_guard") req_guard = tok.substr(eq + 1);
                     else if (key == "mask") req_mask = std::atoi(tok.c_str() + eq + 1) != 0;
                     else if (key == "pipe") req_pipe = std::max(0.0, (double) fv);
                     else if (key == "aux_cpus") req_aux_cpus = std::atoi(tok.c_str() + eq + 1) != 0 ? 1 : 0;
@@ -32808,6 +32817,23 @@ int main(int argc, char** argv) {
             }
             std::vector<float> grammar_bias;
             int64_t grammar_resamples = 0;
+            // tool_guard= (serve/tool_guard.py): a guard that cannot be built leaves the request as it is without one
+            std::unique_ptr<strata::program::ToolGuard> tguard;
+            std::vector<uint32_t> tguard_words;
+            if (!req_guard.empty() && o.batch == 0 && !linear_on) {
+                static std::vector<std::string> pieces;   // every token's bytes, read at the first guarded request
+                std::string why;
+                if (pieces.empty()) {
+                    strata::spec::PackBpeCodec codec;
+                    if (codec.load(o.pack, why)) pieces.resize(std::min(codec.vocab_size(), (size_t) n_vocab));
+                    for (int32_t id = 0; id < (int32_t) pieces.size(); ++id) codec.decode(&id, 1, pieces[(size_t) id]);
+                }
+                if (!pieces.empty()) {
+                    tguard = std::make_unique<strata::program::ToolGuard>();
+                    if (!tguard->begin(req_guard, o.eos_ids, pieces, why)) tguard.reset();
+                }
+                if (tguard == nullptr) std::fprintf(stderr, "strata tool guard: off for this request: %s\n", why.c_str());
+            }
             // --draft auto: this request's drafter.  Without the DFlash2 drafter loaded every request uses the MTP, as before.
             uint64_t bandit_key = 0;
             if (use_df2 && o.draft_auto) {
@@ -38876,6 +38902,7 @@ int main(int argc, char** argv) {
             const char* pl_serial = !pl_want ? nullptr
                                   : hist_n > 0 ? "repetition penalties (penalty_last_n)"
                                   : mtp.coupled() ? "coupled draft sampling"
+                                  : tguard != nullptr ? "a tool guard"
                                   : req_mask ? "a JSON response format (token mask)"
                                   : gguard != nullptr ? "a grammar (pancake --grammar on)" : nullptr;
             if (pl_serial != nullptr) {   // said once per reason
@@ -39839,11 +39866,11 @@ int main(int argc, char** argv) {
 #endif
             strata::spec::TreePlan16 srv_tree16{};
             bool srv_have_tree = false;
-            const bool srv_mtp_tree = gguard == nullptr && serve_ubtree_ready && !req_df2 && use_mtp && req_sp.greedy && req_sp.temperature <= 0.0f &&
+            const bool srv_mtp_tree = gguard == nullptr && tguard == nullptr && serve_ubtree_ready && !req_df2 && use_mtp && req_sp.greedy && req_sp.temperature <= 0.0f &&
                                       hist_n == 0 && !req_sp.logit_bias && req_logprobs < 0 && fol == nullptr &&
                                       strata::core::r9700_q4_draft_part("STRATA_R9700_Q4_MTP_TREE", false);
 #if defined(STRATA_Q4_LITE) && defined(STRATA_RTX30_CUDA)
-            const bool srv_df2_cal_tree = gguard == nullptr && df2_tree16_cal && req_df2 && df2.tree16_calibrated() && !batch_direct_slot &&
+            const bool srv_df2_cal_tree = gguard == nullptr && tguard == nullptr && df2_tree16_cal && req_df2 && df2.tree16_calibrated() && !batch_direct_slot &&
                                           serve_ubtree_ready && !req_sp.logit_bias && req_logprobs < 0 && fol == nullptr;
             if (srv_df2_cal_tree && !req_sp.greedy && req_sp.temperature > 0.0f) {
                 req_sp.gumbel = true;
@@ -39854,7 +39881,7 @@ int main(int argc, char** argv) {
             const bool srv_df2_cal_tree = false;
 #endif  // STRATA_Q4_LITE && STRATA_RTX30_CUDA
             const bool srv_ubtree_req = srv_df2_cal_tree ||
-                                        (gguard == nullptr && !batch_direct_slot && serve_ubtree_ready && (req_df2 || srv_mtp_tree) && req_sp.greedy && req_sp.temperature <= 0.0f &&
+                                        (gguard == nullptr && tguard == nullptr && !batch_direct_slot && serve_ubtree_ready && (req_df2 || srv_mtp_tree) && req_sp.greedy && req_sp.temperature <= 0.0f &&
                                          hist_n == 0 && !req_sp.logit_bias && req_logprobs < 0 && fol == nullptr);
             const bool srv_hybrid_mtp = srv_ubtree_req && req_df2 && use_mtp && df2.tree16_mode() &&
                                         strata::core::r9700_q4_draft_part("STRATA_R9700_Q4_HYBRID_MTP", false);
@@ -41863,6 +41890,20 @@ int main(int argc, char** argv) {
                         ++grammar_resamples;
                     }
                 }
+                if (tguard != nullptr) {   // the first kept token the tools' schemas refuse is drawn again and ends the window
+                    const int g0 = merged ? T - 1 : 0;   // (a merged window's rows before the last answer prompt tokens)
+                    const int miss = tguard->scan(outv.data() + g0, a + 1 - g0);
+                    std::string why = "no token to draw instead";
+                    // (never under the server's own mask, which frees the turn at <tool_call>)
+                    if (miss >= 0 && !gm_on && tguard->mask(tguard_words) &&
+                        ver.redraw_row(g0 + miss, p, tguard_words.data(), (int64_t) tguard_words.size(), outv[(size_t) (g0 + miss)], why) &&
+                        tguard->take(outv[(size_t) (g0 + miss)])) {
+                        a = g0 + miss;
+                    } else if (miss >= 0) {
+                        std::fprintf(stderr, "strata tool guard: off for the rest of this request: %s\n", why.c_str());
+                        tguard.reset();
+                    }
+                }
                 if (fol != nullptr && fol_lp != nullptr) {   // rows 0..a have valid logits (their inputs are the accepted tokens)
                     std::vector<int32_t> fol_tg((size_t) a + 1, -1);
                     for (int i = 0; i <= a; ++i) {
@@ -42187,7 +42228,7 @@ int main(int argc, char** argv) {
                 // STRATA_COPY_FAST: only in the plain case of one chat on one card with the MTP drafter, away from every limit
                 const int64_t next_p = p + a + 1;
                 const bool plain_next = srv_copy_fast && use_mtp && draft_on && !solo_mtp_oom_skip && !req_df2 && !gated_proposal && !linear_on && !batch_direct_slot && !spans &&
-                    !srv_mtp_tree && !req_mask && !multi_gpu && n_stages == 1 && o.batch == 0 && o.lookup_chain <= 0 && !dc_learning && !dc_calib && fol == nullptr && hist_n == 0 && !merged && !eos &&
+                    !srv_mtp_tree && !req_mask && tguard == nullptr && !multi_gpu && n_stages == 1 && o.batch == 0 && o.lookup_chain <= 0 && !dc_learning && !dc_calib && fol == nullptr && hist_n == 0 && !merged && !eos &&
                     produced_n < cap_now() && S_mtp >= 2 && !active_mtp().prob() && !active_mtp().coupled() && active_mtp().device() == ver.device() && !any_shared_kv() && next_p + S + 64 <= o.max_context &&
                     !(kvg.on && next_p + S + 64 > kvg.cells) && !(strata::core::qsa_kv_host_lazy() && next_p + S + 64 > strata::core::qsa_kv_host_pinned_cells());
                 auto sfx_offer_len = [&](int k) {   // as the round's own offer below caps it
@@ -42602,6 +42643,9 @@ int main(int argc, char** argv) {
                 }
             }
             if (drive.d.fs) std::fprintf(stderr, "strata serve: %s\n", drive.d.fs->report().c_str());
+            if (tguard != nullptr && tguard->calls > 0)
+                std::fprintf(stderr, "strata tool guard: %lld calls checked, %lld tokens drawn again\n",
+                             (long long) tguard->calls, (long long) tguard->redraws);
             if (mask_stats && mk_exch > 0) {   // 3-4: one line per request, STRATA_MASK_STATS=1
                 const double w = (double) mk_exch;
                 std::fprintf(stderr, "strata mask stats: %lld MQ exchanges, avg rows asked %.2f, avg rows back %.2f, "
