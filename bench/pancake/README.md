@@ -29,6 +29,21 @@ and commits are in [HOW_IT_WORKS.md](../../docs/HOW_IT_WORKS.md).
 | predicted experts copied into shared slots | `up/foresight-ring` | `STRATA_FS_RING=N` | ideas: Apex, Speculating Experts, radiance |
 | shared expert's quantized input reused on HIP | `up/sh-q8-reuse-hip` | `STRATA_SH_Q8_REUSE=1` | Alon-W/Strata 6a705feba |
 
+## Carried over on the v0.2.48 base (2027-01-01)
+
+Options of the earlier fork that were missing here. All off by default. The figures are from the earlier fork (RX 7900 XT); none was measured again on this base.
+
+| what it does | switch | earlier figure | output | source |
+|---|---|---|---|---|
+| Qwen3.6: fewer routed experts per token | `STRATA_Q36_EXPERTS_USED=K` | decode +18 % (K=6), +11 to +12 % (K=7) | lossy, quality not checked | serboox/strata f8fb28ca1f08, 0f040ef5e8c8 |
+| Qwen3.6: a sampled request drafts too | `STRATA_Q36_SPEC_SAMPLE=1` | none | same distribution | storm-ace fork f74984a171 |
+| Ornith: files with a Q4_K down tensor keep the fast prompt path | `STRATA_Q36_PF_GROUPED=1` | 16K prompt x14, decode after it x0.92 | small difference (KL 0.0082) | pancake |
+| Ornith: those down rows are rewritten at load | `STRATA_Q36_REQUANT_DOWN=1` | 16K prompt x19 with flash attention, decode after it x0.88 | small difference (KL 0.0058) | idea: ILG2021 3f2818332f |
+| Qwen3.6: fused int8 prompt experts on RDNA3 | `STRATA_Q36_FUSED_W11=1` | prompt +7.3 % at 32K, +4.4 % at 64K | small difference (KL 0.0018) | pancake, on upstream's gfx12 kernels |
+| Inkling 2: 8-bit dense attention weights in decode | `STRATA_INK_Q8_TRUNK=1` | plain decode +8.6 / +6.5 / +4.9 % at 4K / 32K / 64K | lossy, quality not checked | upstream's Strix Halo kernels; idea: pengin0503 87e51ded2 |
+| a long branch past a shared prefix is parked | `STRATA_PIN_PARK_TOKENS=N` | none | exact | pancake |
+| saved sessions keep the system prompt's checkpoint | `STRATA_SESSION_KEEP_ROOT=1` | none | exact | pancake |
+
 The list that ports are checked against is [bench/guard/ledger.json](../guard/ledger.json). A new feature adds its entry there in the same pull
 request; see [bench/guard/README.md](../guard/README.md).
 
