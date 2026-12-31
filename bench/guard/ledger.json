@@ -1939,6 +1939,1118 @@
    "gain": null,
    "gain_note": "Not measured.",
    "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "arena-lock-first",
+   "what": "Linux: the expert arena is locked in RAM before it is registered with the GPU, if 8 GiB stay free. Same bits",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_ARENA_LOCK_FIRST": null
+   },
+   "where": {
+    "engine/src/core/pinned.cu": "STRATA_ARENA_LOCK_FIRST"
+   },
+   "gain": null,
+   "gain_note": "Older figures: not measured.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "arena-pin-slice-mib",
+   "what": "Linux: the arena is registered in slices of about N MiB, cut between experts. Same bits",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_ARENA_PIN_SLICE_MIB": null
+   },
+   "where": {
+    "engine/src/core/pinned.cu": "STRATA_ARENA_PIN_SLICE_MIB"
+   },
+   "gain": null,
+   "gain_note": "Older figures: not measured.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "capture-beat",
+   "what": "Exact: every captured window graph counts as progress for the request watchdog, so a first request with many captures is not taken for a stall",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_CAPTURE_BEAT": null
+   },
+   "where": {
+    "engine/include/strata/core/capture_beat.hpp": "STRATA_CAPTURE_BEAT"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-654: host test only; no stall of this kind was ever seen here.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "class-policy",
+   "what": "Exact: 1 = conversations of a prompt family that never came back are not parked; 2 = a full cache also gives up the lowest class first (adds nothing with the GDSF eviction on)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_CLASS_POLICY": null
+   },
+   "where": {
+    "engine/include/strata/core/conversation_cache.hpp": "STRATA_CLASS_POLICY"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-1701; T-1729 inert; T-1916 never run; T-1633 estimate 0.3 %.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "copy-lane",
+   "what": "A preset for copied text: MTP_LOOKUP_SKIP=8, MTP_LOOKUP_SKIP_FULL=24, DRAFT_VFILE=1, DRAFT_VFILE_CURSOR=1, SUFFIX_KEEP=4; a part set by hand wins",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_COPY_LANE": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_COPY_LANE"
+   },
+   "gain": null,
+   "gain_note": "Older figures: the skip parts +2.5 / +4.1 % edit (hybrids-2026-12-30.md); the whole never measured; drop-tail left out (T-2476 flat).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "copy-prompt-count",
+   "what": "=N (64 to 512): counts how often the next N tokens of a long copy would have held if they had been read as one prompt chunk, and the decode time of those stretches; one line per request. Only a count, nothing else changes. CUDA / HIP engine, serve loop, needs the prompt lookup. Unset or 0: off",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_COPY_PROMPT_COUNT": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_COPY_PROMPT_COUNT"
+   },
+   "gain": null,
+   "gain_note": "Not measured",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "cpu-iq3s-multirow",
+   "what": "Exact: IQ3_S / IQ3_XXS gate/up rows in RAM are decoded once for all tokens of an expert call; 2 serves a lone token too",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_CPU_IQ3S_MULTIROW": null
+   },
+   "where": {
+    "engine/src/kernels/cpu/iq_avx2.cpp": "STRATA_CPU_IQ3S_MULTIROW"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-2165: ceiling 1 to 2 % of decode. Now, its own test's timing: 1.35x at 2 tokens, 0.85x at 3, 1.22x at 4, 0.82x at 1 (so 2 looks worse than 1).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "df2-coupled",
+   "what": "LOSSY: in sampled requests the draft is drawn with the verifier's own Gumbel noise, so that more drafts should be accepted (never measured); a seed gives another text than before, greedy requests do not change",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_DF2_COUPLED": null,
+    "STRATA_DF2_COUPLED_MIN_P": null
+   },
+   "where": {
+    "engine/src/core/dflash2.cpp": "STRATA_DF2_COUPLED",
+    "engine/src/program/generate.cpp": "STRATA_DF2_COUPLED_MIN_P"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-2464: greedy only, neutral (muddy); sampling was never measured.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "df2-gemm-wmma",
+   "what": "LOSSY: the DFlash2 drafter's Q8_0 / Q4_0 GEMMs run on the FP16 matrix cores; only drafts change, the verifier still checks each one",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_DF2_GEMM_WMMA": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/dflash2.cu": "STRATA_DF2_GEMM_WMMA"
+   },
+   "gain": null,
+   "gain_note": "Older figures: none of ours.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "df2-selq-reuse",
+   "what": "Exact: the DFlash2 selector reads the rows the last layer has already quantized, one launch fewer a block",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_DF2_SELQ_REUSE": null
+   },
+   "where": {
+    "engine/src/core/dflash2.cpp": "STRATA_DF2_SELQ_REUSE"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-1901: syntax checks only, the saving is one launch (about 3 us) a block by estimate; T-1758: the engine run was cut before a result.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "df2-topk-reg",
+   "what": "Exact: the DFlash2 draft's top-16 keeps its candidates in registers",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_DF2_TOPK_REG": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/dflash2.cu": "STRATA_DF2_TOPK_REG"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-1901: the same bits, but SLOWER on a GTX 1660 Ti (161 against 123.5 us); never timed on the RX 7900 XT.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "domain-profiles",
+   "what": "Placement only: a new conversation seeds the adaptive expert tier from the profile of its kind of text",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_DOMAIN_PROFILES": null,
+    "STRATA_SEED_HOLD": null,
+    "STRATA_SEED_SCALE": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_DOMAIN_PROFILES"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-398 replay: hits 81.2 -> 82.9 %; T-215 build check; never live.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "draft-ufac",
+   "what": "A window size not measured yet is priced by a + b t + c u(t) instead of the built-in shape; u = CPU experts a window of t rows reads (from STRATA_ROUTE_DUMP)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_DRAFT_UFAC": null
+   },
+   "where": {
+    "engine/src/spec/draft_policy.cpp": "STRATA_DRAFT_UFAC"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-763: spec 156 never run.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "draft-vfile",
+   "what": "=1: prompt lookup can also copy from the conversation's files as they are now. The engine says draft_file=1 in its INFO line; the server (serve/draft_vfile.py) then replays the conversation's read, write and edit calls into each file's current text and sends it as draft-only tokens (GEN / BGEN key draft_file=, at most 32,768). The model does not read them and the verifier checks every draft. Needs the prompt lookup (--suffix-draft above 0). CUDA / HIP engine. Unset or 0: off. Not measured yet",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_DRAFT_VFILE": null,
+    "STRATA_DRAFT_VFILE_CURSOR": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_DRAFT_VFILE",
+    "engine/src/spec/suffix_drafter.cpp": "STRATA_DRAFT_VFILE_CURSOR"
+   },
+   "gain": null,
+   "gain_note": "Not measured",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "fs-affinity",
+   "what": "Up to P more predicted experts a layer, from a count table of which experts followed the layer before; copies only, same output",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_FS_AFFINITY": null
+   },
+   "where": {
+    "engine/src/core/expert_source.cpp": "STRATA_FS_AFFINITY"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-814: +2.5 +-2.2 % short, but inert (no slots were on), so noise; the slots alone flat (T-1703).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "gdn-rec-xor",
+   "what": "OTHER LAST BITS. HIP: the prompt's two-column GDN recurrence adds its row groups by XOR shuffles",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_GDN_REC_XOR": null
+   },
+   "where": {
+    "engine/src/prefill/kernels.cu": "STRATA_GDN_REC_XOR"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-2469 VOID: STRATA_GDN_CHUNKED=2 took every chunk of 64 tokens or more first.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "gr-down-hip",
+   "what": "LOSSY (not proven bitwise): the Q8_0 hyper-connection down kernel in a low-VGPR HIP form; 1 takes its rows a wave from STRATA_GR_DOWN_RPW",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_GR_DOWN_HIP": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/fused_gr.cu": "STRATA_GR_DOWN_HIP"
+   },
+   "gain": null,
+   "gain_note": "Older figures: author: -91 us a window at 4 tokens, -294 us at 8, 128 of 128 runs the same bits; ours: flat (2026-12-24, no ledger row).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "gr-up-hip",
+   "what": "LOSSY (not proven bitwise): the same for the up kernel, with another thread count per value",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_GR_UP_HIP": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/fused_gr.cu": "STRATA_GR_UP_HIP"
+   },
+   "gain": null,
+   "gain_note": "Not measured",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "idle-adapt-drain",
+   "what": "Exact: the adaptive tier's round in flight lands while the engine is idle, not at the start of the next request",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_IDLE_ADAPT_DRAIN": null
+   },
+   "where": {
+    "engine/include/strata/program/idle_drain.hpp": "STRATA_IDLE_ADAPT_DRAIN"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-1830: host tests only; spec 750 never ran.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "iq256-gemm",
+   "what": "CPU experts, AVX2: IQ4_XS / IQ2_XS rows as a packed GEMM from N tokens on. Same bits",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_IQ256_GEMM": null
+   },
+   "where": {
+    "engine/src/kernels/cpu/native_expert.cpp": "STRATA_IQ256_GEMM"
+   },
+   "gain": null,
+   "gain_note": "Older figures: 1.13 to 1.15x in the old kernel test, below the bar of 1.5x (E6). New bench, one thread of a 5950X: IQ4_XS gate/up x0.93 / 1.06 / 1.14 / 1.27 at 1 / 4 / 8 / 32 tokens, IQ2_XS gate/up x0.57 / 0.98 / 1.49 / 2.02, IQ4_XS down x1.13 / 1.68 / 2.22 at 2 / 4 / 8. So 8 is a sensible value, 1 is a loss.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "iq-lut-dup",
+   "what": "Exact: the IQ2_XXS gate/up decode kernel reads its codebook from 8 or 16 copies in LDS",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_IQ_LUT_DUP": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/iq_kernels.cu": "STRATA_IQ_LUT_DUP"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-035, T-046, T-060: ceiling 0.15 to 0.55 % of kernel time; dropped then without a GPU run.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "miss-budget",
+   "what": "LOSSY: per token the missed experts with the smallest routing weights are neither copied nor computed, up to the share",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_MISS_BUDGET": null
+   },
+   "where": {
+    "engine/src/core/verify.cpp": "STRATA_MISS_BUDGET"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-732 rule test only; the old wiring read weights the window did not publish (repaired here).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "mmvq-wave-rows",
+   "what": "Exact: rows a wavefront by matrix shape in the wave64 GEMV kernel. NO EFFECT on the RX 7900 XT: only gfx906 builds have that kernel",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_MMVQ_WAVE_ROWS": null
+   },
+   "where": {
+    "engine/include/strata/kernels/mmvq_wave_rows.hpp": "STRATA_MMVQ_WAVE_ROWS"
+   },
+   "gain": null,
+   "gain_note": "Older figures: author: +4.0 % decode on an MI50; not ours.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "mtp-proxy",
+   "what": "NVIDIA builds only, NOT COMPILED FOR CUDA. The MTP draft's pick comes from a 2-bit copy of the draft head, the best rows scored again exactly; every draft is still checked",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_MTP_PROXY": null
+   },
+   "where": {
+    "engine/src/core/mtp.cpp": "STRATA_MTP_PROXY"
+   },
+   "gain": null,
+   "gain_note": "Older figures: RTX 3060, T-547: 0.113 instead of 0.179 ms a pick (IQ4_XS), 2.31x (Q6_K), 200 of 200 picks exact; engine runs within the noise.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "nan-restart",
+   "what": "After n requests in a row with non-finite logits the engine ends and the server starts it again",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_NAN_RESTART": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_NAN_RESTART"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-2227: host test only; motive T-2153.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "nh-tile",
+   "what": "Exact: the prompt's FP16 WMMA expert kernel takes 3 or 4 tiles of 64 tokens a work item instead of 2",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_NH_TILE": null
+   },
+   "where": {
+    "engine/src/prefill/moe_fused_iq.cu": "STRATA_NH_TILE"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-2165: ceiling 0.7 to 1.6 % of prompt speed.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "oldarm-restore",
+   "what": "A bundle that sets other switches: 1 = EXCHANGE_ROTATE, VERIFY_QDEDUP, FUSE_CONVAB; 2 also GDN_CHUNKED, PREFILL_CPU_SHARE=0.6 (_MAX=4096), STAGER_RING=64, ADAPT_OVERLAP (LOSSY). Your own values stay",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_OLDARM_RESTORE": null
+   },
+   "where": {
+    "engine/src/core/arch_defaults.cpp": "STRATA_OLDARM_RESTORE"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-1886, level 2, one pair, muddy: edit +5.8 %, warm edit +5.5 %, longdec32k +1.8 %; T-1871: host test only.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "park-ttl-s",
+   "what": "Exact: when the conversation cache needs room, a sub-agent's conversation leaves before the main agent's, the ones idle this long first",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_PARK_TTL_HOLD_S": null,
+    "STRATA_PARK_TTL_S": null,
+    "STRATA_PARK_TTL_SHARE": null,
+    "STRATA_PARK_TTL_SUB_RATIO": null,
+    "STRATA_TOOL_CALL_TOKEN": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_PARK_TTL_HOLD_S"
+   },
+   "gain": null,
+   "gain_note": "Older figures: simulator only: T-422 133.7 to 87.6 s with a shared prefix; T-423 a synthetic trace +19.3 s WORSE in total; engine T-638, T-909: no decode cost, the rule never acted.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "pcie-recalib",
+   "what": "The CPU / PCIe share is calibrated again when the CPU's time per expert leaves the settled one by more than x1.25; the last bits can change with the share",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_PCIE_RECALIB": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_PCIE_RECALIB"
+   },
+   "gain": null,
+   "gain_note": "Older figures: not measured.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "pcie-skip-empty",
+   "what": "With a PCIe share fixed at 0 every decode window leaves out the empty PCIe part of each layer; equal bits for equal windows (see below)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_PCIE_SKIP_EMPTY": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_PCIE_SKIP_EMPTY"
+   },
+   "gain": null,
+   "gain_note": "Older figures: one disturbed run: edit -2.7 %, code and explain mixed.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "pf-cvec-fuse-tok",
+   "what": "OTHER LAST BITS. A steered layer's write also takes the MoE combine and the next inject. Needs a loaded control vector, STRATA_CVEC_FUSE=1 and STRATA_PF_FUSE_COMBINE_WRITE=1 or STRATA_PF_FUSE_INJECT=1",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_PF_CVEC_FUSE_TOK": null
+   },
+   "where": {
+    "engine/src/prefill/prefill.cpp": "STRATA_PF_CVEC_FUSE_TOK"
+   },
+   "gain": null,
+   "gain_note": "Older figures: never measured.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "pf-tilesel",
+   "what": "Exact: dense WMMA prompt products take 128 x 128 tiles where the last wave of the 128 x 256 launch would be mostly empty",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_PF_TILESEL": null
+   },
+   "where": {
+    "engine/src/prefill/wmma_gemm.cu": "STRATA_PF_TILESEL"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-2430, on an old slow base: prompt 3K +9.0 %, 10K +7.8 %; T-2468: a related switch gave nothing on 0.2.45.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "prefill-standin",
+   "what": "LOSSY: STRATA_ROUTE_RESIDENT's rule on every prompt chunk's picks, so the prompt reads fewer experts from RAM; needs STRATA_ROUTE_RESIDENT=<margin> > 0 (and uses its _RANKS)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_PREFILL_STANDIN": null
+   },
+   "where": {
+    "engine/src/prefill/prefill.cpp": "STRATA_PREFILL_STANDIN"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-814 inert (STRATA_ROUTE_RESIDENT was not set); the author's claim: +35 to 45 % on 76-118 token prompts.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "psi-park-pct",
+   "what": "Exact: no conversation is parked in RAM while Linux memory pressure (some avg10, the worse of the machine's and the cgroup's) is at or above it",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_PSI_PARK_PCT": null
+   },
+   "where": {
+    "engine/include/strata/platform/mem_pressure.hpp": "STRATA_PSI_PARK_PCT"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-593, T-595: host tests only; no speed claim.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "psi-shed",
+   "what": "Exact: a request that starts under that much memory pressure first drops the oldest parked conversation (one per request)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_PSI_SHED": null
+   },
+   "where": {
+    "engine/include/strata/platform/mem_pressure.hpp": "STRATA_PSI_SHED"
+   },
+   "gain": null,
+   "gain_note": "Not measured",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "q4-gu-iq4xs",
+   "what": "Exact: IQ4_XS gate/up experts of 2048 x 512 run on the V2K kernel",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_Q4_GU_IQ4XS": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/iq_kernels.cu": "STRATA_Q4_GU_IQ4XS"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-2370: inert then, because the PR takes only a Q5_K down; the port adds the Q4_K down that UD-IQ4_XS files carry.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "q4-gu-rpw",
+   "what": "Exact: the gate/up kernel of 2048 x 512 experts takes 1 or 2 rows a wave instead of 4",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen36",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_Q4_GU_RPW": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/iq_kernels.cu": "STRATA_Q4_GU_RPW"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-2370: inert on the Qwen4 UD-IQ4_XS pack (the branch it changes was not reached); never timed where it acts.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "q4-swiglu-noh",
+   "what": "Exact: the SwiGLU kernel of 2048 x 512 experts leaves out a store that nothing reads",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen36",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_Q4_SWIGLU_NOH": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/iq_kernels.cu": "STRATA_Q4_SWIGLU_NOH"
+   },
+   "gain": null,
+   "gain_note": "Not measured",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "q5k-head",
+   "what": "NVIDIA builds only, NOT COMPILED FOR CUDA. Exact against native_mmvq's one-column kernel: the output head on a kernel of its format, one warp a row",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_Q5K_HEAD": null
+   },
+   "where": {
+    "engine/src/core/verify.cpp": "STRATA_Q5K_HEAD"
+   },
+   "gain": null,
+   "gain_note": "Older figures: RTX 3060, T-546, T-547: IQ4_XS head 1.07 / 1.27 / 1.24 times as fast at 1 / 2 / 5 columns; engine runs T-111, T-113 within the noise.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "route-mem",
+   "what": "Placement only: remembers the experts of the prompt's positions; a window that copies text forecasts its experts from them. Needs a running STRATA_FS_RING",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_FS_RING_ROUTER": null,
+    "STRATA_ROUTE_MEM": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_FS_RING_ROUTER"
+   },
+   "gain": null,
+   "gain_note": "Older figures: never measured.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "route-prior-protect",
+   "what": "LOSSY through the bonus: the router's first N picks are never displaced by STRATA_ROUTE_PRIOR",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_ROUTE_PRIOR_AUTO": null,
+    "STRATA_ROUTE_PRIOR_AUTO_MIN_T": null,
+    "STRATA_ROUTE_PRIOR_KEEP_P": null,
+    "STRATA_ROUTE_PRIOR_MARKS": null,
+    "STRATA_ROUTE_PRIOR_PROTECT": null,
+    "STRATA_ROUTE_PRIOR_SCOPE": null,
+    "STRATA_ROUTE_PRIOR_STATS": null
+   },
+   "where": {
+    "engine/include/strata/program/route_prior_guard.hpp": "STRATA_ROUTE_PRIOR_AUTO"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-911 (n=6), prior 0.7 + PROTECT=2 + KEEP_P=0.5 + SCOPE=answer: short +4.5 % +-4.3, edit +3.3 % +-2.0; quality gates never run (the plain prior failed token forcing, T-294, T-295).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "session-streamed",
+   "what": "Exact: a session file is read twice, once to check all of it and once to place the K/V block by block, so a restore holds no copy of the K/V in RAM",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_SESSION_STREAMED": null
+   },
+   "where": {
+    "engine/src/core/conversation_file.cpp": "STRATA_SESSION_STREAMED"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-818: flat, but the arm could not act (its restores came from the RAM cache); the author's own figure: 198K tokens in 3.4 s.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "session-two-pass",
+   "what": "Exact: a save is also written straight from the running state and from the checkpoints themselves, and a restore places the running state from the file, without a copy in RAM",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_SESSION_TWO_PASS": null
+   },
+   "where": {
+    "engine/src/core/conversation_file.cpp": "STRATA_SESSION_TWO_PASS"
+   },
+   "gain": null,
+   "gain_note": "Older figures: never run (spec 986).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "snap-state-f16-disk",
+   "what": "LOSSY: session files and the cache's SSD tier keep the recurrent state as FP16, half its size; a conversation read back can answer differently",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_SNAP_STATE_F16_DISK": null
+   },
+   "where": {
+    "engine/src/core/conversation_file.cpp": "STRATA_SNAP_STATE_F16_DISK"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-1709, T-1731 inert; T-1921 never run; computed: about 55 to 59 MiB less a state (of 111 to 118).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "standin-learn",
+   "what": "Computes every n-th expert that STRATA_ROUTE_RESIDENT replaced beside its stand-in on a CPU thread and reports how far apart they are; output as with STRATA_ROUTE_RESIDENT alone",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_STANDIN_APPLY": null,
+    "STRATA_STANDIN_LEARN": null
+   },
+   "where": {
+    "engine/src/core/verify.cpp": "STRATA_STANDIN_APPLY"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-772 not measured; the sibling that looked at every move halved decode (T-632), so use 64 or more.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "tier-miss-budget",
+   "what": "Placement only: the experts with the least gate weight, together the given share of it, stay out of the GPU cache; needs STRATA_TIER_MISS_FILE",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_TIER_MISS_BUDGET": null,
+    "STRATA_TIER_MISS_FILE": null
+   },
+   "where": {
+    "engine/src/core/verify.cpp": "STRATA_TIER_MISS_BUDGET"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-666 rule tests; T-967 modelled, not measured: 0.4 / 0.9 / 1.3 / 2.6 % at 1 / 3 / 5 / 10 %.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "tune",
+   "what": "POST /v1/tune changes a fixed list of running-engine settings; no endpoint and no engine line without it",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_TUNE": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_TUNE"
+   },
+   "gain": null,
+   "gain_note": "Older figures: none (author: -42 % single-shot TTFT with cache off, not ours).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "vram-limit-mib",
+   "what": "HIP on Linux: free VRAM is counted as at most N MiB less what HIP has in use",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_VRAM_LIMIT_MIB": null
+   },
+   "where": {
+    "engine/include/strata/hip_compat/cuda_runtime.h": "STRATA_VRAM_LIMIT_MIB"
+   },
+   "gain": null,
+   "gain_note": "Older figures: author, 7900 XT, ROCm 7: HIP said 20,428 MiB, the kernel 17,933.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "warm-join",
+   "what": "main() waits for the library warm-up thread before it returns. Flash-Next build only: the Qwen4 build does it by default (generate.cpp, warmup_thread.hpp)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_WARM_JOIN": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_WARM_JOIN"
+   },
+   "gain": null,
+   "gain_note": "Older figures: the hang was not reproduced.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "window-policy",
+   "what": "LOSSY: the draft rows past the mean accepted of the last N windows (+ margin) have their CPU experts capped, as STRATA_VERIFY_ECAP does for all draft rows",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_WINDOW_POLICY": null
+   },
+   "where": {
+    "engine/src/core/verify.cpp": "STRATA_WINDOW_POLICY"
+   },
+   "gain": null,
+   "gain_note": "Older figures: never run; the plain cap measured negative (T-916).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "wmma-small-t",
+   "what": "OTHER LAST BITS. HIP gfx11 / gfx12: prompt products of 9 to 14 tokens on the matrix cores",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_WMMA_SMALL_T": null
+   },
+   "where": {
+    "engine/src/prefill/gemm.cu": "STRATA_WMMA_SMALL_T"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-2469 VOID: pieces of up to --short-read tokens (64) are read by the verify windows, so no product was that short.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "xattn",
+   "what": "LOSSY, changes the output: long Qwen3.6 prompts attend only to the key blocks that hold most of the attention",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen36"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_XATTN": null,
+    "STRATA_XATTN_MIN": null,
+    "STRATA_XATTN_STRIDE": null,
+    "STRATA_XATTN_TAU": null
+   },
+   "where": {
+    "engine/include/strata/kernels/xattn.hpp": "STRATA_XATTN"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-631: never acted (64K is below its threshold), +-0 %; no speed or quality figure above 65,536 positions exists.",
+   "unprotected": "off by default and in no guarded config"
   }
  ]
 }

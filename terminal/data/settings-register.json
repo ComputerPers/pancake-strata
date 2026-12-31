@@ -2251,6 +2251,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_ARENA_LOCK_FIRST",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/pinned.cu",
+     "line": 1112,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1441",
+    "docs/HOW_IT_WORKS.md:110"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Linux: the expert arena is locked in RAM before it is registered with the GPU, if 8 GiB stay free. Same bits. Older figures: not measured. Default: 0.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_ARENA_MMAP",
    "backends": [
     "cuda-hip",
@@ -2432,6 +2463,36 @@
    "status": "opt-in",
    "owner": "core",
    "note": "[auto] documented for users (docs/AMD_HIP.md:477), 8 more",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ARENA_PIN_SLICE_MIB",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/pinned.cu",
+     "line": 710,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1442"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Linux: the arena is registered in slices of about N MiB, cut between experts. Same bits. Older figures: not measured. Default: 0 (one piece).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -6579,6 +6640,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_CAPTURE_BEAT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/capture_beat.hpp",
+     "line": 20,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Exact: every captured window graph counts as progress for the request watchdog, so a first request with many captures is not taken for a stall. Older figures: T-654: host test only; no stall of this kind was ever seen here. Default: off. From 0FL01/Strata d3a7502d, MIT; written anew.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_CHATS",
    "backends": [
     "cuda-hip"
@@ -7116,6 +7205,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_CLASS_POLICY",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/conversation_cache.hpp",
+     "line": 418,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Exact: 1 = conversations of a prompt family that never came back are not parked; 2 = a full cache also gives up the lowest class first (adds nothing with the GDSF eviction on). Older figures: T-1701; T-1729 inert; T-1916 never run; T-1633 estimate 0.3 %. Default: off. From TwoAnts/Strata ab6e6edfe8, MIT (old port 2ff2d629b).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_COALESCE_COLD_DF2",
    "backends": [
     "cuda-hip"
@@ -7587,6 +7704,36 @@
    "status": "opt-in",
    "owner": "core",
    "note": "[reviewed] Review states the dma copy priority switch stays opt-in. [phaseA-tests/review-144.md:350]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_COPY_LANE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 5004,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1440"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "A preset for copied text: MTP_LOOKUP_SKIP=8, MTP_LOOKUP_SKIP_FULL=24, DRAFT_VFILE=1, DRAFT_VFILE_CURSOR=1, SUFFIX_KEEP=4; a part set by hand wins. Older figures: the skip parts +2.5 / +4.1 % edit (hybrids-2026-12-30.md); the whole never measured; drop-tail left out (T-2476 flat). Default: off.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -8088,6 +8235,34 @@
    "status": "opt-in",
    "owner": "",
    "note": "Low-priority CPU pool and sleeping stager governor (#9087)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_CPU_IQ3S_MULTIROW",
+   "backends": [
+    "cpu"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cpu/iq_avx2.cpp",
+     "line": 566,
+     "backend": "cpu",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Exact: IQ3_S / IQ3_XXS gate/up rows in RAM are decoded once for all tokens of an expert call; 2 serves a lone token too. Older figures: T-2165: ceiling 1 to 2 % of decode. Now, its own test's timing: 1.35x at 2 tokens, 0.85x at 3, 1.22x at 4, 0.82x at 1 (so 2 looks worse than 1). Default: 0 (off).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -10798,6 +10973,66 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_DF2_COUPLED",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/dflash2.cpp",
+     "line": 109,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:90"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY: in sampled requests the draft is drawn with the verifier's own Gumbel noise, so that more drafts should be accepted (never measured); a seed gives another text than before, greedy requests do not change. Older figures: T-2464: greedy only, neutral (muddy); sampling was never measured. Default: off. From AlligatorDan 7f141d17a, e9eb8256f (in our old tree via 46612e6510), MIT.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_DF2_COUPLED_MIN_P",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 37440,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": "-1.0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:90"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Part of STRATA_DF2_COUPLED: a draft stops at a token below this probability when the request has no spec_min_p of its own; one request at a time, not in a batch. Default: unset.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_DF2_CTX_BATCH",
    "backends": [
     "cuda-hip"
@@ -11189,6 +11424,36 @@
    "status": "opt-in",
    "owner": "kernels/cuda",
    "note": "opt-in DFlash2 tensor-core GEMM path in engine/src/kernels/cuda/dflash2.cu:1838",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_DF2_GEMM_WMMA",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/dflash2.cu",
+     "line": 2208,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:88"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY: the DFlash2 drafter's Q8_0 / Q4_0 GEMMs run on the FP16 matrix cores; only drafts change, the verifier still checks each one. Older figures: none of ours. Default: 0 (off). From AlligatorDan ec5ae7951, dd0b97614 (in our old tree via d92e283f33), MIT.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -11919,6 +12184,34 @@
    "retired_in": "0.2.13"
   },
   {
+   "name": "STRATA_DF2_SELQ_REUSE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/dflash2.cpp",
+     "line": 87,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Exact: the DFlash2 selector reads the rows the last layer has already quantized, one launch fewer a block. Older figures: T-1901: syntax checks only, the saving is one launch (about 3 us) a block by estimate; T-1758: the engine run was cut before a result. Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_DF2_SHADOW_SKIP",
    "backends": [
     "cuda-hip"
@@ -12358,6 +12651,34 @@
    "status": "research",
    "owner": "core",
    "note": "[reviewed] Timing/diagnostic switch for DFlash2 screens. [blackwell/RESULTS-DF2NV.md:100]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_DF2_TOPK_REG",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/dflash2.cu",
+     "line": 4661,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Exact: the DFlash2 draft's top-16 keeps its candidates in registers. Older figures: T-1901: the same bits, but SLOWER on a GTX 1660 Ti (161 against 123.5 us); never timed on the RX 7900 XT. Default: off.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -12986,6 +13307,34 @@
    "status": "opt-in",
    "owner": "core",
    "note": "[reviewed] Documented \"--pcie-mode dma, STRATA_DMA_BATCH=1\" user option. [docs/BATCHED_DMA.md:3]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_DOMAIN_PROFILES",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 24720,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Placement only: a new conversation seeds the adaptive expert tier from the profile of its kind of text. Older figures: T-398 replay: hits 81.2 -> 82.9 %; T-215 build check; never live. Default: off.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -13955,6 +14304,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_DRAFT_UFAC",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/spec/draft_policy.cpp",
+     "line": 465,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "A window size not measured yet is priced by a + b t + c u(t) instead of the built-in shape; u = CPU experts a window of t rows reads (from STRATA_ROUTE_DUMP). Older figures: T-763: spec 156 never run. Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_DRAFT_VFILE",
    "backends": [
     "cuda-hip"
@@ -13986,6 +14363,37 @@
    "status": "opt-in",
    "owner": "spec",
    "note": "=1: prompt lookup can also copy from the conversation's files as they are now. The engine says draft_file=1 in its INFO line; the server (serve/draft_vfile.py) then replays the conversation's read, write and edit calls into each file's current text and sends it as draft-only tokens (GEN / BGEN key draft_file=, at most 32,768). The model does not read them and the verifier checks every draft. Needs the prompt lookup (--suffix-draft above 0). CUDA / HIP engine. Unset or 0: off. Not measured yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_DRAFT_VFILE_CURSOR",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/spec/suffix_drafter.cpp",
+     "line": 2110,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1439",
+    "docs/DETAILS.md:1440"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "A copy that an edit breaks goes on near the place where it stopped; drafts only, needs STRATA_DRAFT_VFILE=1 and the prompt lookup. Older figures: never measured. Default: 0.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -18259,6 +18667,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_FS_AFFINITY",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/expert_source.cpp",
+     "line": 8794,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Up to P more predicted experts a layer, from a count table of which experts followed the layer before; copies only, same output. Older figures: T-814: +2.5 +-2.2 % short, but inert (no slots were on), so noise; the slots alone flat (T-1703). Default: 0 (off).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_FS_AHEAD",
    "backends": [
     "cuda-hip"
@@ -18452,6 +18888,42 @@
    "status": "research",
    "owner": "core",
    "note": "Used share, in percent, a class of predictions must reach before STRATA_FS_RING copies it (default 40; 101 copies nothing and only counts).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_FS_RING_ROUTER",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 21253,
+     "backend": "cuda-hip",
+     "fn": "value"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 23882,
+     "backend": "cuda-hip",
+     "fn": "route_env"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1423"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "0 takes the router look-ahead out, so STRATA_ROUTE_MEM forecasts alone (for a comparison). Older figures: never measured. Default: 1.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -20241,6 +20713,37 @@
    "status": "research",
    "owner": "prefill",
    "note": "[reviewed] Warp recurrence is the measured-fast Volta path; chunk variant opt-in; arch tuning switch. [src comment v100/gdn-chunk]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_GDN_REC_XOR",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/kernels.cu",
+     "line": 7322,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:361",
+    "docs/HOW_IT_WORKS.md:120"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "OTHER LAST BITS. HIP: the prompt's two-column GDN recurrence adds its row groups by XOR shuffles. Older figures: T-2469 VOID: STRATA_GDN_CHUNKED=2 took every chunk of 64 tokens or more first. Default: off. From Alon-W/Strata f27fbe690, MIT.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -22976,6 +23479,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_GR_DOWN_HIP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/fused_gr.cu",
+     "line": 6234,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:86"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY (not proven bitwise): the Q8_0 hyper-connection down kernel in a low-VGPR HIP form; 1 takes its rows a wave from STRATA_GR_DOWN_RPW. Older figures: author: -91 us a window at 4 tokens, -294 us at 8, 128 of 128 runs the same bits; ours: flat (2026-12-24, no ledger row). Default: 0 (off). From AlligatorDan (Patrick) b0c441354, f8b777da63 (upstream PR #9516), MIT.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_GR_DOWN_MAX4",
    "backends": [
     "cuda-hip",
@@ -24125,6 +24658,36 @@
    "status": "research",
    "owner": "sycl/kernels",
    "note": "[auto] not documented for users; code default not readable from the call",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_GR_UP_HIP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/fused_gr.cu",
+     "line": 6244,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:86"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY (not proven bitwise): the same for the up kernel, with another thread count per value. Default: 0 (off).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -39552,6 +40115,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_IDLE_ADAPT_DRAIN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/program/idle_drain.hpp",
+     "line": 20,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Exact: the adaptive tier's round in flight lands while the engine is idle, not at the start of the next request. Older figures: T-1830: host tests only; spec 750 never ran. Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_IDX_FP16_CHECK",
    "backends": [
     "cuda",
@@ -51056,6 +51647,44 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_IQ256_GEMM",
+   "backends": [
+    "cpu",
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cpu/native_expert.cpp",
+     "line": 290,
+     "backend": "cpu",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 8024,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1444",
+    "docs/HOW_IT_WORKS.md:118"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "CPU experts, AVX2: IQ4_XS / IQ2_XS rows as a packed GEMM from N tokens on. Same bits. Older figures: 1.13 to 1.15x in the old kernel test, below the bar of 1.5x (E6). New bench, one thread of a 5950X: IQ4_XS gate/up x0.93 / 1.06 / 1.14 / 1.27 at 1 / 4 / 8 / 32 tokens, IQ2_XS gate/up x0.57 / 0.98 / 1.49 / 2.02, IQ4_XS down x1.13 / 1.68 / 2.22 at 2 / 4 / 8. So 8 is a sensible value, 1 is a loss. Default: 0 (never).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_IQ3S_GATHER",
    "backends": [
     "cuda-hip"
@@ -51528,6 +52157,34 @@
    "status": "research",
    "owner": "kernels/cpu",
    "note": "[reviewed] CPU gather switch left off because Zen 4 gathers are microcoded; hardware tuning. [phaseA-tests/notes-143-cpupool.md:47]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_IQ_LUT_DUP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/iq_kernels.cu",
+     "line": 5443,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Exact: the IQ2_XXS gate/up decode kernel reads its codebook from 8 or 16 copies in LDS. Older figures: T-035, T-046, T-060: ceiling 0.15 to 0.55 % of kernel time; dropped then without a GPU run. Default: 0 (off).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -65180,6 +65837,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_MISS_BUDGET",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/verify.cpp",
+     "line": 2384,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "LOSSY: per token the missed experts with the smallest routing weights are neither copied nor computed, up to the share. Older figures: T-732 rule test only; the old wiring read weights the window did not publish (repaired here). Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_MLA_FORCE",
    "backends": [
     "cuda-hip"
@@ -66543,6 +67228,34 @@
    "status": "opt-in",
    "owner": "",
    "note": "Multi-row wave64 GEMV on gfx906 (#7274)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_MMVQ_WAVE_ROWS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/kernels/mmvq_wave_rows.hpp",
+     "line": 90,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Exact: rows a wavefront by matrix shape in the wave64 GEMV kernel. NO EFFECT on the RX 7900 XT: only gfx906 builds have that kernel. Older figures: author: +4.0 % decode on an MI50; not ours. Default: off. From table phoenixclyde/Strata 5a76830ebd (MIT); old commits 1fd72ffe7, 0c02ad547.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -67949,6 +68662,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_MTP_PROXY",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/mtp.cpp",
+     "line": 157,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "NVIDIA builds only, NOT COMPILED FOR CUDA. The MTP draft's pick comes from a 2-bit copy of the draft head, the best rows scored again exactly; every draft is still checked. Older figures: RTX 3060, T-547: 0.113 instead of 0.179 ms a pick (IQ4_XS), 2.31x (Q6_K), 200 of 200 picks exact; engine runs within the noise. Default: off (old tree: on unless 0). From as STRATA_Q5K_HEAD.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_MTP_Q8_SM60",
    "backends": [
     "cuda-hip"
@@ -68414,6 +69155,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_NAN_RESTART",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 23398,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "After n requests in a row with non-finite logits the engine ends and the server starts it again. Older figures: T-2227: host test only; motive T-2153. Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_NATIVE_DENSE_ARENA",
    "backends": [
     "cuda-hip"
@@ -68581,6 +69350,34 @@
    "status": "opt-in",
    "owner": "core",
    "note": "STRATA_NH_Q4K=1: a Q4_K down takes the gfx11 F16 expert kernel (needs STRATA_PF_F16=2). Faster prompt read, but it failed the quality check (KL 0.158, top-1 83.3% against the same build with it off). Unset: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_NH_TILE",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/moe_fused_iq.cu",
+     "line": 4665,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Exact: the prompt's FP16 WMMA expert kernel takes 3 or 4 tiles of 64 tokens a work item instead of 2. Older figures: T-2165: ceiling 0.7 to 1.6 % of prompt speed. Default: 128 (off).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -70754,6 +71551,34 @@
    "retired_in": "0.2.45"
   },
   {
+   "name": "STRATA_OLDARM_RESTORE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/arch_defaults.cpp",
+     "line": 493,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "A bundle that sets other switches: 1 = EXCHANGE_ROTATE, VERIFY_QDEDUP, FUSE_CONVAB; 2 also GDN_CHUNKED, PREFILL_CPU_SHARE=0.6 (_MAX=4096), STAGER_RING=64, ADAPT_OVERLAP (LOSSY). Your own values stay. Older figures: T-1886, level 2, one pair, muddy: edit +5.8 %, warm edit +5.5 %, longdec32k +1.8 %; T-1871: host test only. Default: 0 (off).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_OLD_GROUPED",
    "backends": [
     "cuda-hip",
@@ -71472,6 +72297,118 @@
    "status": "opt-in",
    "owner": "core",
    "note": "[auto] documented for users (docs/DETAILS.md:1610)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PARK_TTL_HOLD_S",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 22011,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Part of it: how long a conversation that waits for a tool result is held. Default: 60.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PARK_TTL_S",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 22007,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Exact: when the conversation cache needs room, a sub-agent's conversation leaves before the main agent's, the ones idle this long first. Older figures: simulator only: T-422 133.7 to 87.6 s with a shared prefix; T-423 a synthetic trace +19.3 s WORSE in total; engine T-638, T-909: no decode cost, the rule never acted. Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PARK_TTL_SHARE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 22012,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Part of it: leading tokens a sub-agent must share with a longer conversation. Default: 512.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PARK_TTL_SUB_RATIO",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 22013,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Part of it: a sub-agent's conversation has at most this share of the longer one's length. Default: 0.5.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -72530,6 +73467,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_PCIE_RECALIB",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 24118,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1443",
+    "docs/HOW_IT_WORKS.md:112"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "The CPU / PCIe share is calibrated again when the CPU's time per expert leaves the settled one by more than x1.25; the last bits can change with the share. Older figures: not measured. Default: 0.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_PCIE_SHARE_MAX",
    "backends": [
     "cuda-hip"
@@ -72594,6 +73562,36 @@
    "status": "opt-in",
    "owner": "",
    "note": "Verify side stream for PCIe transfers (#10461)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PCIE_SKIP_EMPTY",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 3958,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1445"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "With a PCIe share fixed at 0 every decode window leaves out the empty PCIe part of each layer; equal bits for equal windows (see below). Older figures: one disturbed run: edit -2.7 %, code and explain mixed. Default: 0.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -73369,6 +74367,37 @@
    "status": "opt-in",
    "owner": "",
    "note": "Opt-in tuning / feature switch added in 0.2.45.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PF_CVEC_FUSE_TOK",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/prefill.cpp",
+     "line": 1444,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1446",
+    "docs/HOW_IT_WORKS.md:124"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "OTHER LAST BITS. A steered layer's write also takes the MoE combine and the next inject. Needs a loaded control vector, STRATA_CVEC_FUSE=1 and STRATA_PF_FUSE_COMBINE_WRITE=1 or STRATA_PF_FUSE_INJECT=1. Older figures: never measured. Default: off. From Alon-W/Strata 8d9635474, MIT.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -77696,6 +78725,34 @@
    "status": "research",
    "owner": "prefill",
    "note": "Opt-in (=1, off by default): extends terminal-layer prefill pruning to wide batches.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PF_TILESEL",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/wmma_gemm.cu",
+     "line": 709,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Exact: dense WMMA prompt products take 128 x 128 tiles where the last wave of the 128 x 256 launch would be mostly empty. Older figures: T-2430, on an old slow base: prompt 3K +9.0 %, 10K +7.8 %; T-2468: a related switch gave nothing on 0.2.45. Default: off.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -83028,6 +84085,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_PREFILL_STANDIN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/prefill.cpp",
+     "line": 2051,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY: STRATA_ROUTE_RESIDENT's rule on every prompt chunk's picks, so the prompt reads fewer experts from RAM; needs STRATA_ROUTE_RESIDENT=<margin> > 0 (and uses its _RANKS). Older figures: T-814 inert (STRATA_ROUTE_RESIDENT was not set); the author's claim: +35 to 45 % on 76-118 token prompts. Default: off. From sangharshadhyeta/Strata-HotRod, MIT (old port 9861e8419); written anew on the present decode kernel.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_PREFILL_STREAM_AHEAD",
    "backends": [
     "cuda-hip"
@@ -85632,6 +86717,62 @@
    "status": "rollback",
    "owner": "",
    "note": "Metal prompt tile override (`0` to roll back, or a tile pair).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PSI_PARK_PCT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/platform/mem_pressure.hpp",
+     "line": 88,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Exact: no conversation is parked in RAM while Linux memory pressure (some avg10, the worse of the machine's and the cgroup's) is at or above it. Older figures: T-593, T-595: host tests only; no speed claim. Default: off (old tree: 20, on).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PSI_SHED",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/platform/mem_pressure.hpp",
+     "line": 88,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Exact: a request that starts under that much memory pressure first drops the oldest parked conversation (one per request). Default: off.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -88881,6 +90022,62 @@
    "retired_in": "0.2.45"
   },
   {
+   "name": "STRATA_Q4_GU_IQ4XS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/iq_kernels.cu",
+     "line": 11540,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Exact: IQ4_XS gate/up experts of 2048 x 512 run on the V2K kernel. Older figures: T-2370: inert then, because the PR takes only a Q5_K down; the port adds the Q4_K down that UD-IQ4_XS files carry. Default: off. From as above; the Q4_K down is ours.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_Q4_GU_RPW",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/iq_kernels.cu",
+     "line": 11542,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "4",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Exact: the gate/up kernel of 2048 x 512 experts takes 1 or 2 rows a wave instead of 4. Older figures: T-2370: inert on the Qwen4 UD-IQ4_XS pack (the branch it changes was not reached); never timed where it acts. Default: 4 (off). From MoFaye, upstream Strata PR #8603 (open, not merged; MIT as the project), via old e548a0d94 / a156e3d30.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_Q4_HC_BF16",
    "backends": [
     "cuda-hip"
@@ -91048,6 +92245,34 @@
    "retired_in": "0.2.45"
   },
   {
+   "name": "STRATA_Q4_SWIGLU_NOH",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/iq_kernels.cu",
+     "line": 11541,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Exact: the SwiGLU kernel of 2048 x 512 experts leaves out a store that nothing reads. Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_Q4_TC_MIN_N",
    "backends": [
     "cuda-hip",
@@ -91313,6 +92538,34 @@
    "status": "default",
    "owner": "kernels/cpu",
    "note": "[auto] tunable with a built-in default 2 (src/kernels/cpu/native_expert.cpp:658)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_Q5K_HEAD",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/verify.cpp",
+     "line": 351,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "NVIDIA builds only, NOT COMPILED FOR CUDA. Exact against native_mmvq's one-column kernel: the output head on a kernel of its format, one warp a row. Older figures: RTX 3060, T-546, T-547: IQ4_XS head 1.07 / 1.27 / 1.24 times as fast at 1 / 2 / 5 columns; engine runs T-111, T-113 within the noise. Default: off (old tree: on unless 0). From basalt, https://github.com/jesdga95/basalt a9468e5c, Copyright (c) 2026 Jesus Gulfo, MIT (notices/BASALT-MIT.txt); old 281b727e6, 18b2626a3.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -101946,6 +103199,48 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_ROUTE_MEM",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 21248,
+     "backend": "cuda-hip",
+     "fn": "value"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 23880,
+     "backend": "cuda-hip",
+     "fn": "route_env"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 23880,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1423"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Placement only: remembers the experts of the prompt's positions; a window that copies text forecasts its experts from them. Needs a running STRATA_FS_RING. Older figures: never measured. Default: 0.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_ROUTE_PER_TOKEN",
    "backends": [
     "cuda-hip",
@@ -102064,6 +103359,202 @@
    "status": "opt-in",
    "owner": "core",
    "note": "[auto] offered as a user switch (strata_control/speed_switches.py:43)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ROUTE_PRIOR_AUTO",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/program/route_prior_guard.hpp",
+     "line": 45,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "LOSSY through the bonus: the bonus only in lookup windows. Older figures: never measured. Default: 0.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ROUTE_PRIOR_AUTO_MIN_T",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/program/route_prior_guard.hpp",
+     "line": 75,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "_AUTO: only windows of at least N rows. Default: 0 (any lookup window).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ROUTE_PRIOR_KEEP_P",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/program/route_prior_guard.hpp",
+     "line": 43,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY through the bonus: picks at least x as probable as the top one are never displaced. Default: 0 (off). From zsariboga/Strata 8d7042ad97, MIT.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ROUTE_PRIOR_MARKS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/program/route_prior_guard.hpp",
+     "line": 69,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "The marker tokens _SCOPE follows; a bad list stops the start. Default: Qwen 3.8 / Flash-Next ids.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ROUTE_PRIOR_PROTECT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/program/route_prior_guard.hpp",
+     "line": 42,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY through the bonus: the router's first N picks are never displaced by STRATA_ROUTE_PRIOR. Older figures: T-911 (n=6), prior 0.7 + PROTECT=2 + KEEP_P=0.5 + SCOPE=answer: short +4.5 % +-4.3, edit +3.3 % +-2.0; quality gates never run (the plain prior failed token forcing, T-294, T-295). Default: 0 (off). From mandoof1/Strata 3e0489e118, MIT.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ROUTE_PRIOR_SCOPE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/program/route_prior_guard.hpp",
+     "line": 44,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY through the bonus: no bonus in tool calls and code fences (answer) or outside the thinking (think), nor in the prompt. Default: none. From zsariboga/Strata 8d7042ad97, MIT.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_ROUTE_PRIOR_STATS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/program/route_prior_guard.hpp",
+     "line": 117,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "One line a request: in how many windows the bonus was on. Default: off.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -103864,6 +105355,62 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_SEED_HOLD",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 24722,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Weight of the seed and how long it is held. Default: 2 / 16.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_SEED_SCALE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 24721,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Weight of the seed and how long it is held. Default: 2 / 16.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_SELECT_ALT_MIN_TOKENS",
    "backends": [
     "cuda-hip",
@@ -105161,6 +106708,67 @@
    "status": "opt-in",
    "owner": "core",
    "note": "1: a saved session (SAVE, a conversation streamed to the SSD tier under memory pressure) keeps the root checkpoint beside the deepest, so that a new chat with the same system prompt reuses it after a restore. Exact: the same tokens. Costs one more checkpoint in the file and in RAM during the save. Not measured.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_SESSION_STREAMED",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/conversation_file.cpp",
+     "line": 1540,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1073",
+    "docs/DETAILS.md:1079"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Exact: a session file is read twice, once to check all of it and once to place the K/V block by block, so a restore holds no copy of the K/V in RAM. Older figures: T-818: flat, but the arm could not act (its restores came from the RAM cache); the author's own figure: 198K tokens in 3.4 s. Default: off. From ElXreno/Strata 9c18aed118, e7d05ec08, MIT; written anew.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_SESSION_TWO_PASS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/conversation_file.cpp",
+     "line": 1552,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1077"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Exact: a save is also written straight from the running state and from the checkpoints themselves, and a restore places the running state from the file, without a copy in RAM. Older figures: never run (spec 986). Default: off. From ElXreno/Strata 7efef35d0d, c56e9138e, MIT; written anew.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -107301,6 +108909,41 @@
    "status": "research",
    "owner": "program",
    "note": "[auto] off unless set, not documented for users",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_SNAP_STATE_F16_DISK",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/conversation_file.cpp",
+     "line": 1528,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [
+    {
+     "file": "engine/src/core/conversation_file_test.cpp",
+     "line": 196
+    }
+   ],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1070"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "LOSSY: session files and the cache's SSD tier keep the recurrent state as FP16, half its size; a conversation read back can answer differently. Older figures: T-1709, T-1731 inert; T-1921 never run; computed: about 55 to 59 MiB less a state (of 111 to 118). Default: off.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -110378,6 +112021,62 @@
    "status": "research",
    "owner": "program",
    "note": "[reviewed] Stall stack diagnostic, off unless set. [phaseA-tests/gh-sweep-1031/INT-TRIAL2.md:95]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_STANDIN_APPLY",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/verify.cpp",
+     "line": 2618,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY: a stand-in's routing weight is multiplied by the learned scale; alone it learns from every 64th move. Older figures: never run; the stand-in family failed the quality gate (T-961). Default: 0.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_STANDIN_LEARN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/verify.cpp",
+     "line": 2617,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Computes every n-th expert that STRATA_ROUTE_RESIDENT replaced beside its stand-in on a CPU thread and reports how far apart they are; output as with STRATA_ROUTE_RESIDENT alone. Older figures: T-772 not measured; the sibling that looked at every move halved decode (T-632), so use 64 or more. Default: 0 (off). From sangharshadhyeta/Strata-HotRod 4e0b5d18dd, 7cf5e8d715, MIT (the estimate); worker and wiring own.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -114512,6 +116211,74 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_TIER_MISS_BUDGET",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/verify.cpp",
+     "line": 2399,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 24770,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Placement only: the experts with the least gate weight, together the given share of it, stay out of the GPU cache; needs STRATA_TIER_MISS_FILE. Older figures: T-666 rule tests; T-967 modelled, not measured: 0.4 / 0.9 / 1.3 / 2.6 % at 1 / 3 / 5 / 10 %. Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_TIER_MISS_FILE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/verify.cpp",
+     "line": 2398,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 24771,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "The table (bench/corpus/tools/pancake/trace: gate_importance.py --dump-routing FILE --emit-importance TABLE); with STRATA_MISS_BUDGET it names the candidates. Older figures: one real table exists: winW2-importance.txt, 48 x 512, it loads. Default: none.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_TILECERT_QSA",
    "backends": [
     "cuda"
@@ -114588,6 +116355,34 @@
    "status": "opt-in",
    "owner": "program",
    "note": "[reviewed] Track 6A tiny-cache rules (adaptive swaps 96 -> 16 and the top quarter of the profile pinned below 15% of the experts in VRAM) were on in 0.1.66 and cost 13-22% decode on an RTX 5080 with a 12% cache; on only with STRATA_TINY_CACHE=1 since 0.2.21 (#6782, #6799). [rel0221/RESULTS-0221-PERF.md]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_TOOL_CALL_TOKEN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 22014,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Part of it: the token that starts a tool call (Qwen's <tool_call>); other models need their own. Default: 248058.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -115906,6 +117701,37 @@
    "status": "default",
    "owner": "core",
    "note": "[auto] on by default for some GPU architectures only (gfx12 src/core/arch_defaults.cpp:53=1; gfx1151 src/core/arch_defaults.cpp:83=1); opt-in elsewhere; the variable overrides it",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_TUNE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 31722,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1603",
+    "docs/DETAILS.md:1604"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "POST /v1/tune changes a fixed list of running-engine settings; no endpoint and no engine line without it. Older figures: none (author: -42 % single-shot TTFT with cache off, not ours). Default: off. From Strata PR #5516, rwkeyes, e929c26411, MIT (engine handler re-written with range rules).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -118453,6 +120279,37 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_VRAM_LIMIT_MIB",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/hip_compat/cuda_runtime.h",
+     "line": 155,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:158",
+    "docs/HOW_IT_WORKS.md:114"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "HIP on Linux: free VRAM is counted as at most N MiB less what HIP has in use. Older figures: author, 7900 XT, ROCm 7: HIP said 20,428 MiB, the kernel 17,933. Default: none. From carrotciallo/strata-gfx1100 2e4feca98, MIT.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_W2_B70",
    "backends": [
     "sycl"
@@ -118547,6 +120404,37 @@
    "status": "default",
    "owner": "sycl/program",
    "note": "[auto] on unless set to 0 (sycl/src/program/generate.cpp:13304)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_WARM_JOIN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 13210,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:166",
+    "docs/HOW_IT_WORKS.md:116"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "main() waits for the library warm-up thread before it returns. Flash-Next build only: the Qwen4 build does it by default (generate.cpp, warmup_thread.hpp). Older figures: the hang was not reproduced. Default: off. From android-imdad/Carnelian 5bdd64306, MIT.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -118787,6 +120675,34 @@
    "status": "research",
    "owner": "core",
    "note": "Opt-in (=1, off by default): 16-wide layer fusion path for wide verify windows.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_WINDOW_POLICY",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/verify.cpp",
+     "line": 1666,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "LOSSY: the draft rows past the mean accepted of the last N windows (+ margin) have their CPU experts capped, as STRATA_VERIFY_ECAP does for all draft rows. Older figures: never run; the plain cap measured negative (T-916). Default: off.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -119071,6 +120987,43 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_WMMA_SMALL_T",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/gemm.cu",
+     "line": 1895,
+     "backend": "hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 21854,
+     "backend": "hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:362",
+    "docs/HOW_IT_WORKS.md:122"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "OTHER LAST BITS. HIP gfx11 / gfx12: prompt products of 9 to 14 tokens on the matrix cores. Older figures: T-2469 VOID: pieces of up to --short-read tokens (64) are read by the verify windows, so no product was that short. Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_WORKLOAD_TRACE_DECODE_ONLY",
    "backends": [
     "sycl"
@@ -119203,6 +121156,118 @@
    "note": "Retired in 0.2.16 (own-stack step 10): read only in llama.cpp's MMQ build path, which left the tree; the setting is no longer read. [auto] documented for users (docs/OLDER_GPUS.md:197)",
    "retire_after": "",
    "retired_in": "0.2.16"
+  },
+  {
+   "name": "STRATA_XATTN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/kernels/xattn.hpp",
+     "line": 47,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY, changes the output: long Qwen3.6 prompts attend only to the key blocks that hold most of the attention. Older figures: T-631: never acted (64K is below its threshold), +-0 %; no speed or quality figure above 65,536 positions exists. Default: off. From method: Xu, Xiao, Huang, Guo, Han, arXiv 2503.16428; own code (old c9e80b241).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_XATTN_MIN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/kernels/xattn.hpp",
+     "line": 49,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY part of STRATA_XATTN: from which position on it acts. Default: 65536.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_XATTN_STRIDE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/kernels/xattn.hpp",
+     "line": 51,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "8",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY part of STRATA_XATTN: the step at which each block's antidiagonals are sampled to rate it (larger: cheaper and coarser). Default: 8.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_XATTN_TAU",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/kernels/xattn.hpp",
+     "line": 50,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "float",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "LOSSY part of STRATA_XATTN: the share of the attention the kept blocks must hold. Default: 0.9.",
+   "retire_after": "",
+   "retired_in": ""
   },
   {
    "name": "STRATA_XMXG_SMALL_BELOW",

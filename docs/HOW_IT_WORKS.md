@@ -123,6 +123,28 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [llama.cpp PR 34229](https://github.com/ggml-org/llama.cpp/pull/34229) (MIT). No code was taken; the kernel is Strata's.
 - `STRATA_PF_CVEC_FUSE_TOK` (off by default): the control vector inside the one-program hyper-connection write is from
   [Alon-W/Strata](https://github.com/Alon-W/Strata) (commit `8d9635474`, MIT).
+- Options carried over from pancake's older branches, all off by default. Code of others, MIT unless stated:
+  - `STRATA_ROUTE_PRIOR_PROTECT`: [mandoof1/Strata](https://github.com/mandoof1/Strata), commit 3e0489e118. `STRATA_ROUTE_PRIOR_KEEP_P` and
+    `STRATA_ROUTE_PRIOR_SCOPE`: [zsariboga/Strata](https://github.com/zsariboga/Strata), commit 8d7042ad97.
+  - `STRATA_PREFILL_STANDIN` and the estimate of `STRATA_STANDIN_LEARN`:
+    [sangharshadhyeta/Strata-HotRod](https://github.com/sangharshadhyeta/Strata-HotRod), commits 4e0b5d18dd and 7cf5e8d715.
+  - `STRATA_CAPTURE_BEAT`: [0FL01/Strata](https://github.com/0FL01/Strata), commit d3a7502d. `STRATA_CLASS_POLICY`:
+    [TwoAnts/Strata](https://github.com/TwoAnts/Strata), commit ab6e6edfe8. `STRATA_SESSION_STREAMED` and `STRATA_SESSION_TWO_PASS`:
+    [ElXreno/Strata](https://github.com/ElXreno/Strata), commits 9c18aed118, e7d05ec08, 7efef35d0d and c56e9138e.
+  - `STRATA_Q4_GU_RPW`, `STRATA_Q4_SWIGLU_NOH` and `STRATA_Q4_GU_IQ4XS`: MoFaye, upstream PR #8603.
+  - `STRATA_Q5K_HEAD` and `STRATA_MTP_PROXY`: [basalt](https://github.com/jesdga95/basalt), commit a9468e5c, Copyright (c) 2026 Jesus Gulfo;
+    licence text: `notices/BASALT-MIT.txt`.
+  - The table of `STRATA_MMVQ_WAVE_ROWS`: [phoenixclyde/Strata](https://github.com/phoenixclyde/Strata), commit 5a76830ebd.
+  - `STRATA_TUNE`, `STRATA_CONV_ROUTE` and `STRATA_THINKING_POLICY`: rwkeyes, upstream PRs #5516 and #5512.
+  - `STRATA_CONTEXT_DEDUP`: ContextPilot (University of Edinburgh), commit b4c80327, Apache-2.0; licence text:
+    `notices/CONTEXTPILOT-APACHE-2.0.txt`.
+- Ideas only in the same set, no code taken: `STRATA_TIER_MISS_BUDGET` from HOBBIT ([arXiv 2411.01433](https://arxiv.org/abs/2411.01433)),
+  `STRATA_XATTN` from [arXiv 2503.16428](https://arxiv.org/abs/2503.16428), `STRATA_IQ_LUT_DUP` from FLUTE
+  ([arXiv 2407.10960](https://arxiv.org/abs/2407.10960)), `STRATA_PARK_TTL_S` from Continuum
+  ([arXiv 2511.02230](https://arxiv.org/abs/2511.02230)), `STRATA_ASYNC_COMPACT` from Slipstream, `STRATA_TOOL_SNIP` from ContextSniper,
+  `STRATA_CPU_UNROLL_HINTS` from qwertie/Strataq, `STRATA_DF2_SELQ_REUSE` and `STRATA_DF2_TOPK_REG` from bsorensen110/Strata,
+  `STRATA_HIP_GLOBAL_WEIGHTS` from Lamina, `STRATA_PSI_PARK_PCT` from Speedy C4, `STRATA_SNAP_STATE_F16_DISK` from radiance,
+  `STRATA_PREFILL_TYPING` from Strata-HotRod and `STRATA_INK_DSPARK` from liedwardtw.
 
 ## License
 
