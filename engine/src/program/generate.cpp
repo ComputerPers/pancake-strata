@@ -31445,7 +31445,7 @@ int main(int argc, char** argv) {
             return v != nullptr && std::strcmp(v, "1") == 0;
         }();
         const auto tune_now = [&] {
-            strata::program::tune::Settings t;
+            ::strata::program::tune::Settings t;
             t.adapt_every = o.adapt_every;
             t.adapt_swaps = o.adapt_swaps;
             t.adapt_decay = o.adapt_decay;
@@ -31457,7 +31457,7 @@ int main(int argc, char** argv) {
             t.short_read = o.short_read;
             return t;
         };
-        strata::program::tune::Facts tune_facts;
+        ::strata::program::tune::Facts tune_facts;
         tune_facts.start = tune_now();   // the ceilings: nothing may ask for more than this start sized
         if (tune_on)
             std::fprintf(stderr, "strata serve: STRATA_TUNE=1: on: a TUNE line between requests may change adapt_every, adapt_swaps, "
@@ -31546,7 +31546,7 @@ int main(int argc, char** argv) {
                 std::printf("ERR an adaptive refill failed\n");
                 return 1;
             }
-            if (tune_on && strata::program::tune::is_tune_line(line)) {   // STRATA_TUNE: not a request
+            if (tune_on && ::strata::program::tune::is_tune_line(line)) {   // STRATA_TUNE: not a request
                 std::string reply;
                 bool ok = false;
                 if (batch_on()) {
@@ -31558,8 +31558,8 @@ int main(int argc, char** argv) {
                                             : g_deterministic ? "the deterministic mode fixes the share"
                                             : reference_slots ? "reference placement needs a share of 1"
                                             : all_experts_resident ? "every expert is on the GPU" : nullptr;
-                    strata::program::tune::Settings t = tune_now();
-                    ok = strata::program::tune::apply(line, tune_facts, t, reply);
+                    ::strata::program::tune::Settings t = tune_now();
+                    ok = ::strata::program::tune::apply(line, tune_facts, t, reply);
                     if (ok) {
                         o.adapt_every = t.adapt_every;
                         o.adapt_swaps = t.adapt_swaps;
@@ -31572,7 +31572,8 @@ int main(int argc, char** argv) {
                         o.short_read = t.short_read;
                     }
                 }
-                std::printf(ok ? "%s\n" : "ERR TUNE: %s\n", reply.c_str());
+                if (ok) std::printf("%s\n", reply.c_str());
+                else std::printf("ERR TUNE: %s\n", reply.c_str());
                 std::fflush(stdout);
                 continue;
             }
