@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (1092)
+## Switches you can turn on (1093)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -287,6 +287,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_HIP_DYNAMIC_QUEUES` | on / off | NVIDIA and AMD | [README.md](bench-results/2026-12-16-rdna23-rx-6900-xt/README.md) |
 | `STRATA_HIP_EXP8_EXPDEC_DOWN` | on / off | NVIDIA and AMD | [EXPERTDEC.md](EXPERTDEC.md) |
 | `STRATA_HIP_EXP_STRIDED8` | on / off | NVIDIA and AMD | [EXPERTDEC.md](EXPERTDEC.md) |
+| `STRATA_HIP_IQ_DOWN_SUB8` | number | AMD | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_HIP_KV_FP8_SMALL` | on / off | AMD | [INKLING_KV.md](INKLING_KV.md) |
 | `STRATA_HIP_LEVELS` | text | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_HIP_MMVQ_IL` | number | NVIDIA and AMD | - |
