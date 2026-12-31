@@ -403,6 +403,7 @@ public:
     }
 
     bool empty() const { return tokens_.empty() || states_.empty(); }
+    const std::vector<int32_t>& tokens() const { return tokens_; }
 
     void build(std::vector<int32_t> tokens, bool prefer_long_cont = false) {
         clear();
@@ -594,6 +595,31 @@ private:
     std::vector<Edge> edges_;
     size_t edge_mask_ = 0;
 };
+
+// A shadow match as the one-branch proposal of the SAM mode.  False (and `out` as it was) when nothing continues it.
+bool fill_shadow_proposal(const ShadowSam& sam, const ShadowSam::Match& m, int source, int k_cap, size_t hist_len, SamProposal& out) {
+    int32_t toks[SamBranch::kMaxCont];
+    const int k = sam.emit(m.cont_pos, k_cap, toks);
+    if (k <= 0) return false;
+    out = {};
+    out.match_len = m.len;
+    out.occ_count = 1;
+    out.hist_len = (uint32_t) hist_len;
+    out.source = source;
+    out.n_branches = 1;
+    SamBranch& b0 = out.branches[0];
+    b0.next_tok = toks[0];
+    b0.source_pos = (uint32_t) m.cont_pos;
+    b0.count = 1;
+    b0.cont_len = k;
+    b0.cont_toks[0] = toks[0];
+    b0.step_prob[0] = sam_calibrate_first_prob(m.len, 1, 1, out.hist_len, 0, true);
+    for (int i = 1; i < k; ++i) {
+        b0.cont_toks[i] = toks[i];
+        b0.step_prob[i] = sam_calibrate_step_prob(m.len, 1, 1);
+    }
+    return true;
+}
 
 struct SilenceTracker {
     static constexpr int kWindow = 8;
@@ -926,6 +952,11 @@ struct SuffixDrafter::ShadowState {
     SilenceTracker diff_silence;
     SilenceTracker line_silence;
 
+    // set_draft_file (source 9): the caller's draft-only text.  It belongs to the request, not to the history, so
+    // reset_session() starts its silence tracker again and leaves the index alone.
+    ShadowSam file_sam;
+    SilenceTracker file_silence;
+
     struct ChunkData {
         bool decoded = false;
         bool line_checked = false;
@@ -976,6 +1007,7 @@ struct SuffixDrafter::ShadowState {
         json_silence.reset();
         diff_silence.reset();
         line_silence.reset();
+        file_silence.reset();
         for (auto& ch : chunks) ch.clear();
         json_reply_indexed_to = 0;
         diff_reply_indexed_to = 0;
@@ -2078,6 +2110,19 @@ void SuffixDrafter::set_prompt_len(size_t prompt_len) {
     if (series_counter_engine_) series_counter_engine_->reset_session();
 }
 
+void SuffixDrafter::set_draft_file(const std::vector<int32_t>& tokens) {
+    if (tokens.empty()) {
+        if (shadow_) shadow_->file_sam.clear();
+        return;
+    }
+    if (!shadow_) shadow_ = std::make_unique<ShadowState>();
+    std::vector<int32_t> seq = tokens;
+    for (int32_t& t : seq)
+        if (t < 0) t = kShadowSentinel;
+    if (seq == shadow_->file_sam.tokens()) return;
+    shadow_->file_sam.build(std::move(seq), /*prefer_long_cont=*/true);
+}
+
 void SuffixDrafter::observe(int proposed, int accepted, int source_override) {
     if (proposed <= 0) return;
     const int src = source_override >= 0 ? source_override : last_source_;
@@ -2127,6 +2172,7 @@ void SuffixDrafter::observe(int proposed, int accepted, int source_override) {
     if (src == 3) shadow_->json_silence.observe(proposed, accepted, v3_);
     else if (src == 4) shadow_->diff_silence.observe(proposed, accepted, v3_);
     else if (src == 5) shadow_->line_silence.observe(proposed, accepted, v3_);
+    else if (src == kSourceDraftFile) shadow_->file_silence.observe(proposed, accepted, v3_);
     else if ((src == kSourceDraftCopySchema || src == kSourceDraftCopySource) && shadow_->draft_copy) {
         shadow_->draft_copy->observe(proposed, accepted);
     }
@@ -2643,6 +2689,20 @@ int SuffixDrafter::propose_impl(size_t committed_len, int max_k, int32_t* out, b
     }
     if (last_source_ == 2) return cur_k;
 
+    // set_draft_file (source 9): the files as they are now.  The prompt holds a file as it was read, so after an edit its copy
+    // is old: on a tie with a match in the prompt the file wins, on a tie with the reply's own text the reply does.
+    if (max_k > 0 && shadow_ && !shadow_->file_sam.empty() && last_source_ != kSourceSeriesCounter &&
+        !(tick_silence ? shadow_->file_silence.check_and_tick() : shadow_->file_silence.is_silenced())) {
+        const ShadowSam::Match m = shadow_->file_sam.match(hist_, min_match_, max_match_);
+        const bool raw_in_prompt = last_source_ == 1 && last_hit_end_ < prompt_len_;
+        if (m.len > 0 && (cur_k == 0 || m.len > last_match_ || (m.len == last_match_ && raw_in_prompt))) {
+            cur_k = shadow_->file_sam.emit(m.cont_pos, max_k, out);   // match() found a continuation: at least one token
+            last_match_ = m.len;
+            last_source_ = kSourceDraftFile;
+            if (cur_k >= max_k && m.len >= 12) return cur_k;
+        }
+    }
+
     // Fast path: confident full-length raw hit or no shadow codec bound / still inside prompt.
     // Under opt-in JSON-v2, do not let a long reply-boilerplate match skip DraftCopy (which knows the current record's values).
     const bool reply_raw_hit = draft_copy_ && draft_copy_json_v2_ && shadow_ &&
@@ -2755,7 +2815,7 @@ int SuffixDrafter::propose_impl(size_t committed_len, int max_k, int32_t* out, b
 
         // Shadow beats raw ONLY when raw missed or shadow strictly exceeds raw_match (raw wins ties!).
         if (best_src != 0 && best_sam != nullptr && last_source_ != kSourceSeriesCounter &&
-            (nl == 0 || best_m.len > last_match_)) {
+            ((nl == 0 && last_source_ != kSourceDraftFile) || best_m.len > last_match_)) {
             const int sk = best_sam->emit(best_m.cont_pos, max_k, out);
             if (sk > 0) {
                 last_match_ = best_m.len;
@@ -2915,6 +2975,24 @@ bool SuffixDrafter::propose_sam_impl(const int32_t* extra, int n_extra, int max_
         }
     }
 
+    // 2c) set_draft_file (source 9), with propose_impl's rule for a tie.  The SAM's match has no length limit and the file's
+    // stops at max_match_, so past that length they tie.
+    if (shadow_ && !shadow_->file_sam.empty() &&
+        !(n_extra > 0 ? shadow_->file_silence.is_silenced() : shadow_->file_silence.check_and_tick())) {
+        const size_t n0 = hist_.size();
+        if (n_extra > 0 && extra != nullptr) hist_.insert(hist_.end(), extra, extra + n_extra);
+        const ShadowSam::Match m = shadow_->file_sam.match(hist_, min_match_, max_match_);
+        const int raw_len = ok ? std::min((int) out.match_len, max_match_) : 0;
+        const bool raw_in_prompt = ok && out.most_recent_end_pos < prompt_len_;
+        if (m.len > raw_len || (m.len > 0 && m.len == raw_len && raw_in_prompt)) {
+            fill_shadow_proposal(shadow_->file_sam, m, kSourceDraftFile, k_cap, hist_.size(), out);
+            last_match_ = m.len;
+            last_source_ = kSourceDraftFile;
+            ok = true;
+        }
+        hist_.resize(n0);
+    }
+
     // 3) Lazy JSON/diff ShadowSam fallback (when codec bound & raw match < 12).
     const int cur_k = ok ? out.branches[0].cont_len : 0;
     if ((!ok || cur_k < k_cap || out.match_len < 12) &&
@@ -2984,27 +3062,7 @@ bool SuffixDrafter::propose_sam_impl(const int32_t* extra, int n_extra, int max_
             }
         }
         if (best_sam != nullptr && (!ok || best_m.len > out.match_len)) {
-            const ShadowSam& sam = *best_sam;
-            int32_t sbuf_sh[SamBranch::kMaxCont];
-            const int sk = sam.emit(best_m.cont_pos, k_cap, sbuf_sh);
-            if (sk > 0) {
-                out = {};
-                out.match_len = best_m.len;
-                out.occ_count = 1;
-                out.hist_len = (uint32_t) hist_.size();
-                out.source = best_src;
-                out.n_branches = 1;
-                SamBranch& b0 = out.branches[0];
-                b0.next_tok = sbuf_sh[0];
-                b0.source_pos = (uint32_t) best_m.cont_pos;
-                b0.count = 1;
-                b0.cont_len = sk;
-                b0.cont_toks[0] = sbuf_sh[0];
-                b0.step_prob[0] = sam_calibrate_first_prob(best_m.len, 1, 1, out.hist_len, 0, true);
-                for (int i = 1; i < sk; ++i) {
-                    b0.cont_toks[i] = sbuf_sh[i];
-                    b0.step_prob[i] = sam_calibrate_step_prob(best_m.len, 1, 1);
-                }
+            if (fill_shadow_proposal(*best_sam, best_m, best_src, k_cap, hist_.size(), out)) {
                 last_match_ = best_m.len;
                 last_source_ = best_src;
                 ok = true;

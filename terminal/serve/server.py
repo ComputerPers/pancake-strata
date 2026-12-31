@@ -377,6 +377,7 @@ from serve.frontend import (CALL_END, CALL_START, FUNC_END, FUNC_START, THINK_EN
                             continuation_of, CONTINUE_KEY)
 from serve.mcp import McpCancelled, hub_from_config, resolve_image_results  # noqa: E402
 from serve import appendlog  # noqa: E402
+from serve.draft_vfile import DraftFiles  # noqa: E402
 from serve.fifo_lock import FifoLock  # noqa: E402
 from serve.hy4_flash_pictures import Hy4FlashPictures
 from serve import runconfig  # noqa: E402
@@ -3127,6 +3128,11 @@ class StrataEngine:
     def slot_read(self) -> bool:
         return bool((self.info or {}).get("slot_read")) and os.environ.get("STRATA_SLOT_READ") != "0"
 
+    def draft_file_key(self, cancel) -> str:
+        """The conversation's files as they are now (Service._prepare, draft_vfile.py), for an engine that says it takes them."""
+        ids = getattr(cancel, "_strata_draft_file", "")
+        return f" draft_file={ids}" if ids and (self.info or {}).get("draft_file") else ""
+
     def _several_chats(self) -> bool:
         """Requests ran in two or more slots within the last PARALLEL_STICKY_S seconds."""
         if self.PARALLEL_STICKY_S <= 0:
@@ -3305,6 +3311,7 @@ class StrataEngine:
                 first_at = time.time()
             pending.append(t)
         prompt, left = list(ids), int(max_new)
+        keys0 += self.draft_file_key(cancel)     # on every leg: the engine keeps none of a request's keys, and a slot has its own lookup
 
         def leg_keys() -> str:
             """The budget's hold counts what this pass still has: a leg that starts after `out` tokens of it holds the rest (at least one);
@@ -4340,8 +4347,8 @@ class StrataEngine:
         self.lp_lines = LPLines(cancel)
         carry = NO_LINE                  # a line read for a token's LP line, held until it is used
         # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
-        head = f"GENI {int(max_new)}{self._gen_keys(sampling)} {embeddings}" if embeddings else \
-            f"GEN {int(max_new)}{self._gen_keys(sampling)}"
+        head = f"GENI {int(max_new)}{self._gen_keys(sampling)}{self.draft_file_key(cancel)} {embeddings}" if embeddings else \
+            f"GEN {int(max_new)}{self._gen_keys(sampling)}{self.draft_file_key(cancel)}"
         c = (sampling or {}).get(constrain.KEY) if self.supports_mask and not embeddings else None
         if c is not None:
             head += " mask=1"                               # the engine asks MQ before every window
@@ -6766,6 +6773,7 @@ class Service:
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
                  fit_max_tokens: bool = True):
         self.engine, self.tok, self.template, self.model, self.vision = engine, tokenizer, template, model_name, vision
+        self.draft_files: DraftFiles | None = None    # STRATA_DRAFT_VFILE: made with the first request of an engine that takes it
         self.literals = literal_tags(getattr(tokenizer, "control_tokens", ()))   # texts that stay text inside a message
         # #11459: exact digest matches scoped by principal/chat/tools/system; conflicting writes become a miss until evicted.
         self.turn_reasoning: collections.OrderedDict[bytes, str | None] = collections.OrderedDict()
@@ -9089,6 +9097,19 @@ class Service:
             self.prompts.forget(ids)
 
 
+    def _draft_file(self, messages) -> str:
+        """STRATA_DRAFT_VFILE: the conversation's files as they are now, as the ids of the engine's draft_file= key; "" for an engine
+        that does not take them.  They only make drafts, so nothing that goes wrong here may stop the request."""
+        if not (getattr(self.engine, "info", None) or {}).get("draft_file"):
+            return ""
+        try:
+            if self.draft_files is None:
+                self.draft_files = DraftFiles(lambda text: self.tok.encode(text, parse_special=False), self.template.writes_strings_as_is)
+            return self.draft_files.key(messages)
+        except Exception as e:                      # noqa: BLE001
+            print(f"[strata] the conversation's files were not read for drafting: {type(e).__name__}: {e}", flush=True)
+            return ""
+
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, req=None, cancel=None):
         """-> (ids, thinking, max_new). An unset or non-positive max_new (some clients send -1) means "unlimited":
         the rest of the context.  `force` (forced_call): without thinking the reply starts with it, so it ends the
@@ -9133,6 +9154,7 @@ class Service:
         thread = self._restore_reasoning(messages, scope, preserve=keep_hist)
         if cancel is not None:
             cancel._strata_thread = thread
+            cancel._strata_draft_file = self._draft_file(messages)
         ids, closed = self._encode_prompt(messages, tools, kwargs)
         encoded_ids = ids
         thinking = thinking_enabled(kwargs)
