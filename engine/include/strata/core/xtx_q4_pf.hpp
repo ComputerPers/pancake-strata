@@ -13,7 +13,6 @@
 #pragma once
 
 #include "strata/core/rdna23_opt.hpp"
-#include "strata/core/xtx_q4.hpp"
 
 #include <atomic>
 #include <cstdio>
@@ -48,6 +47,17 @@ inline XtxPf xtx_q4_pf_requested() {
     return mode;
 }
 
+/// Is this an RX 7900 XTX or an RX 7900 XT?  The XTX by xtx_q4.hpp's rule (gfx1100, 96 CUs or 48 WGPs, wave32, discrete, 22-26 GiB), written out here because that
+/// header has it for STRATA_USE_HIP sources only and the expert kernels are compiled without that define; the XT by rdna23_match_props, which leaves out the
+/// RX 7900 GRE (rdna23_rx7900xt() counts it in).
+inline bool xtx_q4_pf_card(const Rdna23Props& p) noexcept {
+    if (p.gcnArchName == nullptr) return false;
+    const bool gfx1100 = std::strncmp(p.gcnArchName, "gfx1100", 7) == 0 && (p.gcnArchName[7] == '\0' || p.gcnArchName[7] == ':');
+    const bool xtx = gfx1100 && (p.multiProcessorCount == 96 || p.multiProcessorCount == 48) && p.warpSize == 32 && p.integrated == 0 &&
+                     p.totalGlobalMem >= (22ull << 30) && p.totalGlobalMem <= (26ull << 30);
+    return xtx || rdna23_match_props(p) == Rdna23Card::Rx7900Xt;
+}
+
 /// The mode on device `dev`: off unless it was asked for and the card is an RX 7900 XTX or an RX 7900 XT.  Cached per device, one line each.
 inline XtxPf xtx_q4_pf(int dev) {
     const XtxPf want = xtx_q4_pf_requested();
@@ -59,8 +69,8 @@ inline XtxPf xtx_q4_pf(int dev) {
     cudaDeviceProp p{};
     const bool got = cudaGetDeviceProperties(&p, dev) == cudaSuccess;
     if (!got) (void) cudaGetLastError();
-    bool ok = got && xtx_q4_props_match(p);
-    if (got && !ok) {
+    bool ok = false;
+    if (got) {
         Rdna23Props rp{};
         rp.integrated = p.integrated;
         rp.warpSize = p.warpSize;
@@ -69,7 +79,7 @@ inline XtxPf xtx_q4_pf(int dev) {
         rp.totalGlobalMem = (uint64_t) p.totalGlobalMem;
         rp.name = p.name;
         rp.pci_device_id = rdna23_read_pci_id(dev);
-        ok = rdna23_match_props(rp) == Rdna23Card::Rx7900Xt;   // (not the RX 7900 GRE, which rdna23_rx7900xt() counts in)
+        ok = xtx_q4_pf_card(rp);
     }
     int exp = 0;
     if (cache[dev].compare_exchange_strong(exp, ok ? 1 : 2, std::memory_order_acq_rel)) {

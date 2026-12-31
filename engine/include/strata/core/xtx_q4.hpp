@@ -13,7 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#if (defined(__HIPCC__) || defined(STRATA_USE_HIP)) && !defined(STRATA_HIP_GFX906)
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 #include <cuda_runtime.h>   // the HIP build's compat header (include/strata/hip_compat)
 #endif
 
@@ -28,7 +28,7 @@ inline bool xtx_q4_requested() {
     return r;
 }
 
-#if (defined(__HIPCC__) || defined(STRATA_USE_HIP)) && !defined(STRATA_HIP_GFX906)
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
 /// Is this device an RX 7900 XTX?  Pure query, no message.
 inline bool xtx_q4_props_match(const cudaDeviceProp& p) {
     const char* arch = p.gcnArchName;
@@ -45,7 +45,7 @@ inline bool xtx_q4_props_match(const cudaDeviceProp& p) {
 inline bool xtx_q4_active(int dev) {
     if (!xtx_q4_requested()) return false;
     if (dev < 0 || dev >= 64) return false;
-#if (defined(__HIPCC__) || defined(STRATA_USE_HIP)) && !defined(STRATA_HIP_GFX906)
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     static std::atomic<int> cache[64]{};   // 0 = unchecked, 1 = matched, 2 = refused
     const int st = cache[dev].load(std::memory_order_acquire);
     if (st != 0) return st == 1;
@@ -80,7 +80,7 @@ inline bool xtx_q4_active(int dev) {
 /// The switch is on AND the current active HIP device is an RX 7900 XTX.
 inline bool xtx_q4_active() {
     if (!xtx_q4_requested()) return false;
-#if (defined(__HIPCC__) || defined(STRATA_USE_HIP)) && !defined(STRATA_HIP_GFX906)
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) {
         (void) cudaGetLastError();

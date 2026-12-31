@@ -4919,8 +4919,9 @@ void experts_native(const Batch& b, const NativeGeom& g, int n_expert, int64_t n
             ck(cudaGetLastError(), "experts_native (h11p)");
             return;
         }
-        // STRATA_XTX_Q4_PF=fp16 without its FP16 rows (no layer input, or H too small for them): the int8 kernels below take the call, except for the
-        // pairs they have no gfx11 instance of, which would be decoded as another format
+        // STRATA_XTX_Q4_PF=fp16 without its FP16 rows (no layer input, or H too small for them): the int8 kernels below take the call, except for the pairs they
+        // have no gfx11 instance of (IQ1_M, a Q5_0 down), which would be decoded as another format.  A backstop like "not covered here" above, not a route: the
+        // prompt path hands over the rows on every call this switch opens and sizes H for them (p1a_pack), and no folded K-quant layer comes here
         if (g11_pf_fp16(d) && kqp_takes_pair(g.gu_type, g.d_type) && !strata::prefill::hip_prompt::is_g11_int8_pair(g.gu_type, g.d_type, D_ROWS_K % 256 == 0) &&
             !(g.d_type == T_Q5_0 && g.gu_type != T_IQ1_M && f16::requested())) {
             std::fprintf(stderr, "prefill fused experts (native): STRATA_XTX_Q4_PF=fp16: types %d / %d need the layer's FP16 rows and a buffer for them\n",
