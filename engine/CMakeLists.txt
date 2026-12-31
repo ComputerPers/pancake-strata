@@ -802,7 +802,6 @@ if(STRATA_BUILD_TESTS)
   add_test(NAME session_keep_root_test COMMAND session_keep_root_test)
   add_test(NAME session_keep_root_test_on COMMAND session_keep_root_test)
   set_tests_properties(session_keep_root_test_on PROPERTIES ENVIRONMENT "STRATA_SESSION_KEEP_ROOT=1")
-=======
   # STRATA_ADAPT_COST_GUARD: the controller of the adaptive tier's swaps
   add_executable(adapt_cost_guard_test tests/program/adapt_cost_guard_test.cpp)
   target_include_directories(adapt_cost_guard_test PRIVATE include)
