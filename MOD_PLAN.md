@@ -5,6 +5,36 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
 ## 0. STATE NOW (box clock 2026-12-08 about 03:00; the box clock = local EET after the reboot of 2026-12-07; every time in this file is box clock; the older state-note headers '12-08 hh:mm' from 00:00 on ran 3-4 h ahead of the real clock, T-2329, T-2351)
 
+## STATE 2026-12-31 evening: port to 0.2.48 and the upstream PRs (supersedes the blocks below where they differ)
+
+**Owner orders of 2026-12-31**
+- Send upstream everything pancake has and Strata does not. Left out: code written by others (its authors send it), what failed parity or quality, what measured flat or slower.
+- Bring the older open PRs to 0.2.48; split the closed grammar PR and send it again; bring back the PRs closed on 12-21/22.
+- Document all of it here, in the ledger and in the other docs, including what did not work.
+
+**Fork.** main is on 0.2.47 (9d4fb1106). The 0.2.48 port is branch port-v0248 (6b902b14b): both builds and 6 CPU tests pass (T-2500); speed against 0.2.47 is being measured. Before the merge: a neutral quality run, because 0.2.48 turns on STRATA_SCORES_THREAD_F16.
+
+**Upstream PRs**
+
+| PR | content | state |
+|---|---|---|
+| #12825 | DEVICE_HITS on by default, RX 7900 XT | open, ready (T-2496 to T-2498) |
+| #12802 | tier reset only when repeatable answers are asked for | Draft (T-2494, T-2499) |
+| #12764 | STRATA_MTP_LOOKUP_SKIP | Draft, on 0.2.48 |
+| #12728 | gfx906 build without hipBLASLt | open, ready |
+| #11391, #11478 | JSON watcher; stdin lock | 0.2.48 merged in, own tests pass, pushed |
+| #11480, #11481, #11483 | Qwen3.6 flash attention; Inkling (2) | 0.2.48 merged in locally without conflict; build and speed run queued |
+| #11390 | grammar guard, 1,268 lines | closed 12-31: too large, and upstream shipped a mask protocol that needs the optional llguidance package. Being split; the new pieces target what that does not check (the arguments of tool calls) |
+| #11419 | install tiers | closed 12-31 in the release cleanup. Most of it is a default in 0.2.48; our hipBLASLt table is measured again before a new, smaller PR |
+| #11393 | gdn_gate fix | shipped in 0.2.48 with credit |
+| #11392 | CAPABILITIES.md | obsolete, closed by us |
+
+**The 27 PRs closed on 12-21/22** (9476 9478 9479 9480 9482 9488 9489 9491 9492 9494 9495 9496 9505 9506 9509 9515 9516 9517 9518 9520 9521 9528 9529 9530 9531 9573 9581): all conflict with 0.2.48, so none can simply be reopened. Each gets a verdict: shipped, superseded, negative, or ported again as a small PR (branches up/re-*). Verdicts to be added here.
+
+**Code audit of 12-29** (pancake-docs/research/code-audit-2026-12-29.md): done from it: lookup drafts thrown away (#12764, +2.6 / +4.0 % edit); ATTN_V3_AHEAD (0 %, closed). Coded without a verdict: STRATA_PCIE_SKIP_EMPTY (changes the text, mixed speed), STRATA_HIP_GFX11_DPP and STRATA_PLE_WINDOW_ONLY (no measurement found). The rest is estimated at 0 to 2 % each and refers to 0.2.45: check again on 0.2.48.
+
+**Queue, one engine at a time:** port speed; STRATA_SUFFIX_V3; repeat of T-2499; builds and speed of #11480 / #11481 / #11483; hipBLASLt table (tab48); then the re-ported branches; last, our switches on the other models.
+
 ## STATE THP threshold A/B (2026-12-29 22:00, Flash-Next IQ2_XS, upstream 0.2.45 + the STRATA_ARENA_THP_SLACK switch, RX 7900 XT)
 
 - No upstream PR: no speed gain. Decode tok/s edit/code/explain/list, 2 starts per setting. Off (huge pages requested): 102.5/98.5/82.0/106.6 and 104.6/95.2/84.3/103.5. On: 104.6/99.3/81.6/106.0 (25.9 GiB free 2 MiB blocks, not requested) and 104.4/99.3/63.7/106.5 (15.9 GiB free, below half the arena, where the default does not request either).
