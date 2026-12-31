@@ -280,6 +280,10 @@ When the RAM cannot hold them beside the system (the experts plus about 10 GB), 
 - The adaptive tier (`--adapt-every`) keeps following the conversation in the resident mode. `--adapt-async 1` (opt-in,
   `--serve`) moves the swaps between decode windows on a helper thread. With `--batch` slots it works between their
   windows too, but not with `--batch-groups` or `--peer-device`. It is not bit-exact from run to run.
+- `STRATA_ADAPT_COST_GUARD=1` (opt-in, off by default): holds the adaptive tier to 5% of the decode time (`STRATA_ADAPT_COST_SHARE`). Above that it
+  swaps fewer experts a round, then runs rounds less often, and it also slows down when a round no longer lowers the CPU's share of the work. `1` acts in
+  the resident mode only, where a round is slow; `2` always. On v0.2.24, Flash-Next IQ3_S on an RX 7900 XT decoded 7 to 34% faster with it in the
+  resident mode (one noisy pair of starts); with the page-locked arena it changed nothing. Not measured on this version.
 - `STRATA_RAM_ADAPT=<n>` (opt-in, `--serve`, one GPU, needs `--adapt-every`): the RAM copy also follows the conversation.
   A layer swaps up to 4 pairs per window: the experts the windows keep routing to (decayed count 2 or more) take the
   RAM places of unused experts of the same layer (count below 0.5), largest difference first. The incoming expert was
