@@ -12385,7 +12385,8 @@ def make_handler(svc: Service):
                     rt = getattr(svc, "request_trace", None)
                     if async_compact.TOKENS:
                         async_compact.on_request()           # STRATA_ASYNC_COMPACT: a summary being written gives way
-                    svc.conv_route(req)                      # STRATA_CONV_ROUTE (off by default)
+                    if conv_router.ROUTE is not None:
+                        svc.conv_route(req)                  # STRATA_CONV_ROUTE (off by default)
                     try:
                         from serve.caller import identify_caller
                         srv_port = getattr(getattr(self, "server", None), "server_port", 0) or 0
