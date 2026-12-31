@@ -121,6 +121,44 @@ int main() {
         check(g.take('p') && g.redraws == 1, "the token drawn again is taken");
         check(kept(g, days.substr(2) + end) == days.substr(2) + end, "the call ends");
     }
+    // JSON values: `j` takes {name (required), n: integer, tags: [a|b], sub: {any key: number}} or null, `any` any array or object
+    const char* spec = "256:-1!json,j:rj:0,any:j:4!o:null::x:name/1r,n/2,tags/3,sub/5,k%5C%22/;s::::;i::::;a::6::;ao::::;o:::7:;"
+                       ":%22a%22|%22b%22:::;n::::";
+    const auto json = [&](const std::string& value, const std::string& rest = "") {
+        ToolGuard g = guard(spec);
+        const std::string s = "<tool_call>\n<function=json>\n<parameter=j>\n" + value;
+        const std::string k = kept(g, s + rest);
+        check(k == s, "json: " + value + (rest.empty() ? "" : " before " + rest) + ", kept " + k);
+    };
+    const std::string shut = "\n</parameter>\n</function>\n</tool_call>";
+    json("{\"name\": \"x\", \"n\": -3, \"tags\": [\"a\", \"b\"], \"sub\": {\"any key\": 1.5e3, \"b\": 0}}" + shut);
+    json("{\n    \"tags\": [\n        \"a\"\n    ],\n    \"sub\": {},\n    \"name\": \"a \\\"b\\\" \\u00e9 </x>\"\n}" + shut);   // indented
+    json("null" + shut);
+    json("{\"name\":\"\",\"tags\":[]}</parameter></function></tool_call>");
+    json("{\"k\\\"\": {\"x\": [1, true]}, \"name\": \"\"}" + shut);   // a declared key that holds an escape
+    json("", "[");
+    json("", "\"");
+    json("{", "}");
+    json("{\"", "x");
+    json("{\"n", "o");
+    json("{\"", "\\u006eame");                       // an escape spells no other key
+    json("{\"name\": ", "3");
+    json("{\"name\": \"x\"", "]");
+    json("{\"name\": \"x\", ", "}");
+    json("{\"name\": \"x\", \"n", "ame\"");       // a key once
+    json("{\"name\": \"x\", \"n\": 3", ".5");
+    json("{\"n\": 3", "}");
+    json("{\"tags\": [\"", "c");
+    json("{\"tags\": [\"a\",", "]");
+    json("{\"sub\": {\"a", "\\");
+    json("{\"sub\": {\"a\": ", "\"1\"");
+    json("{\"name\": \"a", "\n");
+    json("{\"name\": \"a\\", "x");
+    json("{\"name\": \"x\"}", ",");
+    json("{\"name\": \"x\"", "<|im_end|>");
+    json("{\"name\": \"x<|im_end|>");
+    json("null</parameter><parameter=any>[{\"a\": [null, 1.5, {}]}, \"x\"]" + shut);
+    json("null</parameter><parameter=any>", "3");
     {   // a call that is open in the prompt: read first, then held like any other
         ToolGuard g = guard("256:-1:7!long_name_and_more,x:r;long_name");
         const std::string opening = "<tool_call>\n<function=long_name_and_more>\n";
@@ -128,7 +166,7 @@ int main() {
         check(kept(g, "</function>") == "<", "`x` is still required");
     }
     std::string err;
-    for (const char* bad : {"", "256", "x:-1!f", "256:-1", "256:-1!", "256:-1:2:3!f", "256:-1!f,a:z", "256:-1!f,a:rt"})
+    for (const char* bad : {"", "256", "x:-1!f", "256:-1", "256:-1!", "256:-1:2:3!f", "256:-1!f,a:z", "256:-1!f,a:rt", "256:-1!f,a:j:0", "256:-1!f,a:j:0!s", "256:-1!f,a:j:0!a::1::"})
         check(!ToolGuard().begin(bad, {kEos}, kPieces, err), "a bad spec is refused");
     std::printf("tool_guard_test: %d failed\n", failed);
     return failed == 0 ? 0 : 1;
