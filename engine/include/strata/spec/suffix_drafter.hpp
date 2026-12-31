@@ -151,6 +151,8 @@ public:
     SuffixDrafter& operator=(const SuffixDrafter&) = delete;
 
     void reset();
+    /// A new request on the same history (STRATA_SUFFIX_KEEP): the last match and the copy cursor belong to the one before.
+    void forget_match();
     /// Add tokens to the history (the prompt, then every accepted token).
     void append(const int32_t* tokens, size_t n);
     void append(int32_t token) { append(&token, 1); }

@@ -73,6 +73,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - The opt-in read-ahead of the next layer on AMD cards (`STRATA_L2_PF`,
   [AMD_HIP.md](AMD_HIP.md#opt-in-read-ahead-of-the-next-layer-strata_l2_pf)) follows the MALL read-ahead of
   [Gufo](https://github.com/gufo-org/gufo) (MIT, Copyright (c) 2026 gufo contributors); the code is Strata's own.
+- `STRATA_SUFFIX_KEEP`, a prompt-lookup index kept across requests: the idea is from [QEngine](https://github.com/bpx03/QEngine) (MIT) and
+  [Kinetic](https://github.com/Veloresearch/kinetic) (Apache-2.0), no code taken.
 
 ## License
 
