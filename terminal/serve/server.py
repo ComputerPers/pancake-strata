@@ -427,6 +427,7 @@ from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
 from serve import tune as tune_api  # noqa: E402  (STRATA_TUNE)
 from serve import conv_router  # noqa: E402  (STRATA_CONV_ROUTE)
 from serve import gen_line  # noqa: E402  (STRATA_GEN_LINE_CACHE)
+from serve import structured  # noqa: E402  (STRATA_RF_TOPLEVEL_SCHEMA)
 from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
 from serve import trailing_reminder  # noqa: E402  (STRATA_TRAILING_REMINDER)
 from serve import startup_warm  # noqa: E402
@@ -12924,6 +12925,7 @@ def make_handler(svc: Service):
 
         def _openai(self, req):
             req = svc.with_shared(req, "openai")
+            req = structured.with_toplevel_schema(req)        # STRATA_RF_TOPLEVEL_SCHEMA (off: the same object)
             if req.get("grammar") is not None:                # #10623: native engines have no GBNF grammar decoder; refuse loudly instead of silently generating unconstrained text
                 raise ValueError("grammar is not supported; use response_format with json_object or json_schema instead")
             ck = req.get("prompt_cache_key")                  # OpenAI: a string the client groups requests by: checked and otherwise ignored (a slot is chosen by what it holds of the prompt, never by a key)
@@ -13339,6 +13341,7 @@ def make_handler(svc: Service):
                 # into the prompt before generation. Counting either request without these transformations gives
                 # clients a prompt length different from the one the engine reads.
                 req = svc.with_shared(req, "openai")
+                req = structured.with_toplevel_schema(req)    # STRATA_RF_TOPLEVEL_SCHEMA, as the chat route reads it
                 messages, tools, kw = openai_to_messages(req)
                 require_messages(messages)
                 no_tools = tool_choice_of(req.get("tool_choice"))[0] == "none"
@@ -15308,6 +15311,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.tcp_nodelay = (switches.get("STRATA_TCP_NODELAY") or "").strip() == "1"   # off by default
     if svc.tcp_nodelay:
         print("[strata] STRATA_TCP_NODELAY=1: on: TCP_NODELAY is set on every HTTP connection", flush=True)
+    structured.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_RF_TOPLEVEL_SCHEMA (off by default)
     aux_placement.apply(env=switches)                   # STRATA_SERVER_CPUS (off by default): the server's threads move, its children do not
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned

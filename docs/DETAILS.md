@@ -1585,6 +1585,7 @@ These are read by the server process, not by the engine. Set one in the server's
 | `STRATA_CONV_ROUTE=shadow` or `on` | after 4 single-turn, never seen prompts in a row the prompt cache is turned off, and one conversational request (two user turns, tools, or a repeated first turn) turns it on again. `shadow` only logs; `on` needs `STRATA_TUNE=1`. `STRATA_CONV_ROUTE_BATCH_AFTER` (4) and `STRATA_CONV_ROUTE_CACHE_ON` (the start value). The answers do not change. Not measured. |
 | `STRATA_GEN_LINE_CACHE=1` | the text of the token ids the server sends the engine is taken from an earlier prompt that this one extends, and only the new tail is joined. The engine gets the same bytes. A few milliseconds per turn of a long conversation at most; without parallel slots only. Not measured. |
 | `STRATA_TCP_NODELAY=1` | sets `TCP_NODELAY` on every HTTP connection, so the small writes of a streamed answer are not held until the client acknowledges the one before. The same bytes. Milliseconds of stream latency at most. Not measured. |
+| `STRATA_RF_TOPLEVEL_SCHEMA=1` | a chat request whose `response_format` carries its schema at the top level (`{"type": "json_object", "schema": {...}}`, the shape llama.cpp takes) is held to that schema, as `json_schema` is. Off, the schema is ignored and any JSON object passes. Not measured. |
 
 ## CPU workers and thread placement
 
