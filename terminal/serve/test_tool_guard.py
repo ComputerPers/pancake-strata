@@ -58,10 +58,11 @@ class Schemas(unittest.TestCase):
 
 
 class Engine(MockEngine):
-    info = {"tool_guard": "1"}
+    info, keys = {"tool_guard": "1"}, []
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None):
         self.key = G.engine_key(sampling)
+        self.keys.append(self.key)
         yield from super().generate(ids, max_new, sampling, cancel, embeddings)
 
 
@@ -83,13 +84,36 @@ class Requests(unittest.TestCase):
             r.read()
         return self.engine.key
 
+    def forced(self, opening, *replies, **kw):
+        """The last pass's prompt ends with `opening`, and its key says how long that is."""
+        self.engine.scripts = [self.engine.tok.encode(s, parse_special=True) for s in replies]
+        self.engine.script, self.engine.turns, self.engine.keys = self.engine.scripts[0], 0, []
+        key, ids = self.key(**kw), self.engine.tok.encode(opening, parse_special=True)
+        self.assertEqual(self.engine.last_prompt[-len(ids):], ids)
+        self.assertRegex(key, rf"^ tool_guard={TagTokenizer.CALL}:-1:{len(ids)}!")
+
+    def test_a_forced_call(self):
+        named, name = "<tool_call>\n<function=get_weather>\n", {"name": "get_weather"}
+        rest = "<parameter=city>\nx\n</parameter>\n</function>\n</tool_call><|im_end|>"
+        for choice in ({"type": "function", "function": name}, {"type": "function", **name}, {"type": "any"}, "required"):
+            with self.subTest(choice=choice):
+                self.forced(named, rest, tool_choice=choice)
+        long = {"name": "mcp__a_server_with_a_long_name__" + "and_a_tool_" * 5, "parameters": {"properties": {}}}
+        both = [{"type": "function", "function": f} for f in (WEATHER, long)]
+        self.forced(f"<tool_call>\n<function={long['name']}>\n", "</function>\n</tool_call><|im_end|>", tools=both,
+                    tool_choice={"type": "function", "function": {"name": long["name"]}})
+        self.forced("<tool_call>\n", "<function=get_weather>\n" + rest, tools=both, tool_choice="required")
+        # behind the thinking: the first pass waits for its end, the next one starts inside the call
+        self.forced(named, "A thought.\n</think>\n\n", rest, tool_choice="required", reasoning_effort="high")
+        self.assertEqual(self.engine.keys[0], f" tool_guard={TagTokenizer.CALL}:{TagTokenizer.THINK_END}!{WEATHER_TEXT}")
+
     def test_which_requests(self):
-        call, named = TagTokenizer.CALL, {"type": "function", "function": {"name": "get_weather"}}
+        call = TagTokenizer.CALL
         self.assertEqual(self.key(), f" tool_guard={call}:-1!{WEATHER_TEXT}")
         self.assertEqual(self.key(reasoning_effort="high"), f" tool_guard={call}:{TagTokenizer.THINK_END}!{WEATHER_TEXT}")
         for kw in ({"tool_choice": "auto"}, {"tool_choice": {"type": "auto"}}):
             self.assertIn("get_weather", self.key(**kw))
-        for kw in ({"switch": "0"}, {"tools": []}, {"tool_choice": "none"}, {"tool_choice": named}, {"tool_choice": "required"}):
+        for kw in ({"switch": "0"}, {"tools": []}, {"tool_choice": "none"}):
             with self.subTest(kw=kw):
                 self.assertEqual(self.key(**kw), "")
         with mock.patch.object(G, "functions", side_effect=ValueError("odd")):      # unguarded, not refused

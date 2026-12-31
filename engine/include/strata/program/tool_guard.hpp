@@ -2,7 +2,8 @@
 // STRATA_TOOL_GUARD=1), checked on the tokens a verify window drew.
 //
 // The server reads the schemas and sends what a call may hold (`tool_guard=` on GEN, the text begin() takes):
-//     <call>:<think>!<function>;<function>...      the ids of <tool_call> and, inside the thinking, of </think> (else -1)
+//     <call>:<think>[:<open>]!<function>;...       the ids of <tool_call> and, inside the thinking, of </think> (else -1);
+//                                                  open: the prompt ends inside a call, that many tokens from its <tool_call> on
 //     <function> = <name>*  or  <name>[,<parameter>...]      * : only the name is held, its parameters are free
 //     <parameter> = <name>[:<kinds>[:<word>|...]]            r : required; the value is an integer (i), a number (n) or one
 //                                                            of the words (w); free without any of the three
@@ -33,6 +34,7 @@ public:
         char* e = nullptr;
         call_ = (int32_t) std::strtol(spec.c_str(), &e, 10);
         if (*e == ':') think_end_ = (int32_t) std::strtol(e + 1, &e, 10);
+        if (*e == ':') open = std::strtol(e + 1, &e, 10);
         if (bang == std::string::npos || e != spec.c_str() + bang) { err = "a bad header"; return false; }
         thinking_ = think_end_ >= 0;
         for (const std::string& text : split(spec.substr(bang + 1), ';')) {
@@ -87,6 +89,7 @@ public:
     /// The token drawn under mask(); false if it is refused after all.
     bool take(int32_t token) { ++redraws; return scan(&token, 1) < 0; }
 
+    int64_t open = 0;   ///< the prompt's last tokens to scan() before the reply's
     int64_t calls = 0, redraws = 0;
 private:
     static constexpr size_t kMaxParameters = 256;

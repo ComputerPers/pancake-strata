@@ -110,17 +110,20 @@ class Guard(NamedTuple):
     think_end: int | None
     text: str
 
-    def pass_key(self, parser) -> Spec | None:
-        """None where the engine cannot tell where the reply stands: inside a call, or in a thinking whose end is not one token."""
-        thinking = parser.state == "reasoning"
-        if (thinking and self.think_end is None) or (not thinking and (parser.state != "content" or parser.buf)):
+    def pass_key(self, parser, prompt) -> Spec | None:
+        """`prompt`: the pass's ids.  A call that is open at their end (a forced tool_choice, a pass that goes on inside one) is
+        read by the engine first.  None: a thinking whose end is not one token, or a reply that stands elsewhere."""
+        thinking, at = parser.state == "reasoning", ""
+        if (parser.state == "call" or (parser.state == "content" and CALL_START in parser.buf)) and self.call in prompt:
+            at = f":{prompt[::-1].index(self.call) + 1}"
+        elif (thinking and self.think_end is None) or (not thinking and (parser.state != "content" or parser.buf)):
             return None
-        return Spec(f"{self.call}:{self.think_end if thinking else -1}!{self.text}")
+        return Spec(f"{self.call}:{self.think_end if thinking else -1}{at}!{self.text}")
 
 
-def for_request(svc, sampling, tools, declared, forced, any_name) -> Guard | None:
-    """The request's guard.  None: switched off, no XML calls, a forced call (open in the prompt), any name goes, or a mask holds it."""
-    if os.environ.get("STRATA_TOOL_GUARD") != "1" or not tools or forced or any_name:
+def for_request(svc, sampling, tools, declared, any_name) -> Guard | None:
+    """The request's guard.  None: switched off, no XML calls, any name goes, or a mask holds the call."""
+    if os.environ.get("STRATA_TOOL_GUARD") != "1" or not tools or any_name:
         return None
     if str((getattr(svc.engine, "info", None) or {}).get("tool_guard")) != "1":
         return constrain.note_once("STRATA_TOOL_GUARD=1: this engine has no tool guard (INFO tool_guard=1); calls are not checked")

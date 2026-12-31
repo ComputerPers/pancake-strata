@@ -121,8 +121,14 @@ int main() {
         check(g.take('p') && g.redraws == 1, "the token drawn again is taken");
         check(kept(g, days.substr(2) + end) == days.substr(2) + end, "the call ends");
     }
+    {   // a call that is open in the prompt: read first, then held like any other
+        ToolGuard g = guard("256:-1:7!long_name_and_more,x:r;long_name");
+        const std::string opening = "<tool_call>\n<function=long_name_and_more>\n";
+        check(g.open == 7 && kept(g, opening) == opening && g.calls == 1, "the opening is read");
+        check(kept(g, "</function>") == "<", "`x` is still required");
+    }
     std::string err;
-    for (const char* bad : {"", "256", "x:-1!f", "256:-1", "256:-1!", "256:-1!f,a:z", "256:-1!f,a:rt"})
+    for (const char* bad : {"", "256", "x:-1!f", "256:-1", "256:-1!", "256:-1:2:3!f", "256:-1!f,a:z", "256:-1!f,a:rt"})
         check(!ToolGuard().begin(bad, {kEos}, kPieces, err), "a bad spec is refused");
     std::printf("tool_guard_test: %d failed\n", failed);
     return failed == 0 ? 0 : 1;

@@ -9944,7 +9944,7 @@ class Service:
                     for ev in opening:
                         yield "event", ev
                     sampling = self._with_constraint(sampling, tools, thinking, force=forced)   # serve/constrain.py (or unchanged)
-                    guard = tool_guard.for_request(self, sampling, tools if parse_tools and not raw else None, declared, forced,
+                    guard = tool_guard.for_request(self, sampling, tools if parse_tools and not raw else None, declared,
                                                    deferred or self.undeclared_tool_calls == "call")
                     pass_n = 0      # (the passes of this request sent so far)
                     draft_downgraded = False
@@ -9978,7 +9978,7 @@ class Service:
                         if draft_downgraded:
                             pass_sampling = {**(pass_sampling or {}), "spec": 0}
                         if guard is not None:
-                            pass_sampling = {**(pass_sampling or {}), tool_guard.KEY: guard.pass_key(parser)}
+                            pass_sampling = {**(pass_sampling or {}), tool_guard.KEY: guard.pass_key(parser, prompt)}
                         pass_n += 1
                         pass_max = 1 if was_banned_step else (max_new - n)
                         if emb and self.inkling:
