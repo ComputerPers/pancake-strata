@@ -9,6 +9,9 @@ adapt-swaps-auto
 adapt-kmiss
 q36-experts-used
 q36-spec-sample
+q36-pf-grouped
+q36-requant-down
+q36-fused-w11
 prompt-tail
 verify-ecap
 nh-q4k
@@ -38,7 +41,6 @@ gfx11-matrix-defaults
 qwen4-nofp8-build
 mtp-drop-tail
 verify-defer-cpu
-q36-pf-grouped
 ink-dec-fuse
 xtx-q4-pf
 pa-pairs

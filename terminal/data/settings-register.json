@@ -85707,6 +85707,41 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_Q36_FUSED_W11",
+   "backends": [
+    "cuda-hip",
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/moe_fused_iq.cu",
+     "line": 3576,
+     "backend": "hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/qwen35/q36_engine.cu",
+     "line": 2461,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "qwen35",
+   "note": "Qwen3.6-35B-A3B (q36 engine) on RDNA3 / RDNA3.5: 1 runs the prompt experts on the fused int8 matrix-core kernels that gfx12 uses. Lossy-small: mean KL 0.0018. RX 7900 XT, v0.2.27 line, n=3: prompt +7.3 % at 32K, +4.4 % at 64K, decode flat. Not measured on this base.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_Q36_KEEP_PACKED",
    "backends": [
     "cuda-hip"
@@ -86192,6 +86227,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_Q36_PF_GROUPED",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/qwen35/q36_engine.cu",
+     "line": 2387,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "qwen35",
+   "note": "Qwen3.6-35B-A3B and Ornith-1.5-35B (q36 engine): 1 keeps the fast prompt path on when some layers have no fast prompt kernel (Ornith Q4_K_M: 20 layers with a Q4_K down tensor); those layers run on the grouped kernels. Lossy-small: mean KL 0.0082. RX 7900 XT, v0.2.27 line, Ornith, one run: 16K prompt 77.6 -> 1084.9 tok/s, decode after the read x0.919. Not measured on this base.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_Q36_PLACE_DEBUG",
    "backends": [
     "cuda-hip"
@@ -86257,6 +86320,40 @@
    "status": "opt-in",
    "owner": "qwen35",
    "note": "[reviewed] Documented tunable of read-time windows for Qwen3.6. [phaseA-tests/split145/v1/docs/QWEN36.md:61]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_Q36_REQUANT_DOWN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/qwen35/q36_engine.cu",
+     "line": 1821,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/qwen35/q36_engine.cu",
+     "line": 2465,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "qwen35",
+   "note": "Qwen3.6-35B-A3B and Ornith-1.5-35B (q36 engine): 1 rewrites the down experts once at load to a type with a fast prompt kernel: Q4_K to Q5_K (the same values), IQ4_XS to IQ4_NL (scale rounded to fp16). Needs more memory for the down experts. Lossy-small: mean KL 0.0058. RX 7900 XT, v0.2.27 line, Ornith, one run with flash attention: 16K prompt 77.6 -> 1461.7 tok/s, decode after the read x0.881. Not measured on this base. Idea: ILG2021.",
    "retire_after": "",
    "retired_in": ""
   },

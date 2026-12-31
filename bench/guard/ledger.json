@@ -371,6 +371,80 @@
    ]
   },
   {
+   "id": "q36-pf-grouped",
+   "what": "Ornith / Qwen3.6: the prompt path stays on when some layers have only the grouped kernels (lossy-small)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "ornith",
+    "qwen36"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_Q36_PF_GROUPED": null
+   },
+   "where": {
+    "engine/src/qwen35/q36_engine.cu": "strata-q36: STRATA_Q36_PF_GROUPED=1:"
+   },
+   "log_proof": "STRATA_Q36_PF_GROUPED=1",
+   "gain": null,
+   "gain_note": "v0.2.27 line, one run: Ornith 16K prompt x13.98, decode after the read x0.919, KL 0.0082 (T-2269); 64K x7.7 (T-2214)",
+   "protected_by": [
+    "prompt-16k prompt_tps",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "q36-requant-down",
+   "what": "Ornith / Qwen3.6: down experts rewritten at load to a type with a fast prompt kernel (lossy-small)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "ornith",
+    "qwen36"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_Q36_REQUANT_DOWN": null
+   },
+   "where": {
+    "engine/src/qwen35/q36_engine.cu": "strata-q36: STRATA_Q36_REQUANT_DOWN=1:"
+   },
+   "log_proof": "STRATA_Q36_REQUANT_DOWN=1",
+   "gain": null,
+   "gain_note": "v0.2.27 line, one run: Ornith 16K prompt x18.84 with flash attention, decode after the read x0.881, KL 0.0058 (T-2269)",
+   "protected_by": [
+    "prompt-16k prompt_tps",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "q36-fused-w11",
+   "what": "Qwen3.6: fused int8 matrix-core prompt experts on RDNA3 (lossy-small)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen36"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_Q36_FUSED_W11": null
+   },
+   "where": {
+    "engine/src/qwen35/q36_engine.cu": "strata-q36: STRATA_Q36_FUSED_W11=1:"
+   },
+   "log_proof": "STRATA_Q36_FUSED_W11=1",
+   "gain": null,
+   "gain_note": "v0.2.27 line, n=3: prompt +7.3 % at 32K, +4.4 % at 64K, KL 0.0018 (T-2307)",
+   "protected_by": [
+    "prompt-16k prompt_tps",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
    "id": "q36-spec-sample",
    "what": "Qwen3.6: a sampled request that runs alone drafts with the MTP block and keeps its sampler's distribution",
    "status": "carried",
@@ -1204,29 +1278,6 @@
     }
    ],
    "reason": "lost in the port to v0.2.41; written again on branch perf-defer-0245, not merged"
-  },
-  {
-   "id": "q36-pf-grouped",
-   "what": "Ornith: grouped prompt route and requantised down rows",
-   "status": "missing",
-   "kind": "speed",
-   "origin": "fork",
-   "models": [
-    "ornith"
-   ],
-   "lossy": true,
-   "env": {
-    "STRATA_Q36_PF_GROUPED": "1",
-    "STRATA_Q36_REQUANT_DOWN": "1"
-   },
-   "gain": [
-    {
-     "text": "16K prompt 14 to 19 times (one run)",
-     "evidence": "T-2269",
-     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2"
-    }
-   ],
-   "reason": "lost in the port to v0.2.41"
   },
   {
    "id": "ink-dec-fuse",
