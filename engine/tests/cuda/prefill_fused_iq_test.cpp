@@ -547,36 +547,81 @@ void check_down(const Pair& p, const Geo& geo, const FusedBufs& fb, const std::v
 }
 
 // STRATA_TEST_NH_TILE=1 (ctest hip_prefill_fused_iq_nh_tile, with STRATA_PF_F16=2): native_h11p_kernel with 192 and 256 tokens a work item (STRATA_NH_TILE) against
-// the pair kernel, byte for byte: the down rows (FP32, then FP16) and H (FP16 rows).  The reference part's experts have 1..many tiles, so whole groups, partial last
-// groups and groups of one tile all run.  The printed tokens say what a format really ran (a group that does not fit the LDS, or a format without an instance, is smaller).
+// the pair kernel, bit for bit: the down rows (FP32, then FP16) and H (FP16 rows).  The rows are compared in pair order, through each run's own slots: group() places the
+// rows of an expert with atomics, in any order, so the same row lies at another place in the next run and the raw buffers of two runs of ONE kernel differ too.  The first
+// leg is that control: the pair kernel against itself.  The reference part's experts have 1..many tiles, so whole groups, partial last groups and groups of one tile all
+// run.  The printed tokens say what a format really ran (a group that does not fit the LDS, or a format without an instance, is smaller).
 void nh_tile_parity(const Pair& p, const Geo& geo, FusedBufs& fb, const float* x_dev, int T, int E, const std::vector<const uint8_t*>& blob,
                     int64_t rows, cudaStream_t s) {
     struct Off { ~Off() { fused::h11p_test_tile(0); fused::want_dm_f16(false); } } off_at_end;
+    struct Run { std::vector<uint8_t> dm, h; std::vector<int32_t> slot; };
+    std::string bad;
     for (int d16 = 0; d16 < 2; ++d16) {
-        std::vector<uint8_t> ref;
-        for (const int tokens : {128, 192, 256}) {
+        const size_t nd = (size_t) N * (d16 ? 2 : 4), nh = (size_t) FF * 2;   // bytes of a down row and of an H row
+        Run ref;
+        for (const int tokens : {128, 128, 192, 256}) {
             fused::h11p_test_tile(tokens);
             fused::want_dm_f16(d16 != 0);
             ck(cudaMemset(fb.dm.p, 0xff, (size_t) rows * N * 4), "tile parity: sentinel");
-            ck(cudaMemset(fb.ha.p, 0, fb.ha_bytes), "tile parity: H");
+            ck(cudaMemset(fb.ha.p, 0xff, fb.ha_bytes), "tile parity: H sentinel");
             ck(cudaDeviceSynchronize(), "tile parity: memset");
             run_fused(p, geo, fb, x_dev, T, E, {0, 1, std::min(20, E - 1), E}, blob, s);
             ck(cudaStreamSynchronize(s), "tile parity: sync");
             if (d16 && !fused::dm_f16_used()) throw std::runtime_error(std::string(p.name) + ": the tile parity run wrote no FP16 down rows");
-            const size_t nd = (size_t) rows * N * 4, nh = (size_t) rows * FF * 2;
-            std::vector<uint8_t> out(nd + nh);
-            ck(cudaMemcpy(out.data(), fb.dm.p, nd, cudaMemcpyDeviceToHost), "tile parity: down rows");
-            ck(cudaMemcpy(out.data() + nd, fb.ha.p, nh, cudaMemcpyDeviceToHost), "tile parity: H rows");
-            if (ref.empty()) { ref = std::move(out); continue; }
-            size_t at = 0;
-            while (at < out.size() && out[at] == ref[at]) ++at;
-            std::printf("  STRATA_NH_TILE=%d (%s down): %s (tokens an item: gate/up %d, down %d)\n", tokens, d16 ? "FP16" : "FP32", at == out.size() ? "identical" : "DIFFERENT",
-                        fused::h11p_tile_tokens((int) p.gu, tokens), fused::h11p_tile_tokens((int) p.d, tokens));
-            if (at != out.size())
-                throw std::runtime_error(std::string(p.name) + ": STRATA_NH_TILE=" + std::to_string(tokens) + " is not byte-identical to the pair kernel (first difference: " +
-                                         (at < nd ? "down byte " + std::to_string(at) : "H byte " + std::to_string(at - nd)) + ")");
+            Run r;
+            r.dm.resize((size_t) rows * nd);
+            r.h.resize((size_t) rows * nh);
+            ck(cudaMemcpy(r.dm.data(), fb.dm.p, r.dm.size(), cudaMemcpyDeviceToHost), "tile parity: down rows");
+            ck(cudaMemcpy(r.h.data(), fb.ha.p, r.h.size(), cudaMemcpyDeviceToHost), "tile parity: H rows");
+            r.slot = download_i(fb.slot, (size_t) rows);
+            for (size_t i = 0; i < (size_t) rows; ++i) {   // no value of a written row is a NaN: a row of 0xff bytes was not written
+                const uint8_t *d = r.dm.data() + (size_t) r.slot[i] * nd, *h = r.h.data() + (size_t) r.slot[i] * nh;
+                if (std::all_of(d, d + nd, [](uint8_t c) { return c == 0xff; }) || std::all_of(h, h + nh, [](uint8_t c) { return c == 0xff; }))
+                    throw std::runtime_error(std::string(p.name) + ": " + std::to_string(tokens) + " tokens an item: pair " + std::to_string(i) + " has an unwritten down or H row");
+            }
+            if (ref.slot.empty()) { ref = std::move(r); continue; }
+            const bool control = tokens == 128;
+            auto value = [&](const uint8_t* q, size_t c, bool f16) {
+                if (!f16) { float f; std::memcpy(&f, q + 4 * c, 4); return (double) f; }
+                uint16_t u; std::memcpy(&u, q + 2 * c, 2); return (double) ggml_fp16_to_fp32(u);
+            };
+            int64_t moved = 0, diff[2] = {0, 0};   // rows at another place than in the reference run; pairs whose down / H row differs
+            double worst[2] = {0, 0};              // the largest difference, relative to the row's largest value
+            std::string first;
+            for (size_t i = 0; i < (size_t) rows; ++i) {
+                moved += r.slot[i] != ref.slot[i];
+                for (int k = 0; k < 2; ++k) {
+                    const size_t w = k ? nh : nd, n = k ? (size_t) FF : (size_t) N;
+                    const bool f16 = k || d16;
+                    const uint8_t *a = (k ? ref.h : ref.dm).data() + (size_t) ref.slot[i] * w, *b = (k ? r.h : r.dm).data() + (size_t) r.slot[i] * w;
+                    if (std::memcmp(a, b, w) == 0) continue;
+                    ++diff[k];
+                    double me = 0, mv = 0;
+                    size_t at = n;
+                    for (size_t c = 0; c < n; ++c) {
+                        const double va = value(a, c, f16), vb = value(b, c, f16);
+                        me = std::max(me, std::fabs(va - vb));
+                        mv = std::max(mv, std::fabs(va));
+                        if (at == n && std::memcmp(a + c * (w / n), b + c * (w / n), w / n) != 0) at = c;
+                    }
+                    worst[k] = std::max(worst[k], mv > 0 ? me / mv : me);
+                    if (first.empty())
+                        first = std::string(k ? "H" : "down") + " of token " + std::to_string(i / K) + " choice " + std::to_string(i % K) + ", column " + std::to_string(at);
+                }
+            }
+            const bool same = diff[0] == 0 && diff[1] == 0;
+            std::printf("  STRATA_NH_TILE=%d%s (%s down): %s (tokens an item: gate/up %d, down %d; %lld of %lld rows at another place than in the reference run)\n", tokens,
+                        control ? ", the pair kernel again" : "", d16 ? "FP16" : "FP32", same ? "identical in pair order" : "DIFFERENT", fused::h11p_tile_tokens((int) p.gu, tokens),
+                        fused::h11p_tile_tokens((int) p.d, tokens), (long long) moved, (long long) rows);
+            if (same) continue;
+            std::printf("    pairs that differ: down %lld (largest %.3e of the row's largest value), H %lld (largest %.3e); first: %s\n", (long long) diff[0], worst[0],
+                        (long long) diff[1], worst[1], first.c_str());
+            if (bad.empty())
+                bad = std::string(p.name) + (control ? ": the pair kernel does not repeat its own bits" : ": STRATA_NH_TILE=" + std::to_string(tokens) + " does not give the pair kernel's bits") +
+                      " (" + (d16 ? "FP16" : "FP32") + " down; first difference: " + first + ")";
         }
     }
+    if (!bad.empty()) throw std::runtime_error(bad);
 }
 
 // part 1: against the double-precision reference
