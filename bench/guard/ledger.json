@@ -1744,6 +1744,201 @@
    "gain": null,
    "gain_note": "Not measured.",
    "unprotected": "no case sends a transient reminder message"
+  },
+  {
+   "id": "fork-checkpoint",
+   "what": "a checkpoint is saved where a prompt leaves a kept conversation, so the next branch there starts from it",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_FORK_CKPT": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_FORK_CKPT"
+   },
+   "log_proof": "STRATA_FORK_CKPT: a ",
+   "gain": null,
+   "gain_note": "Not measured.",
+   "unprotected": "no guard case branches a conversation twice"
+  },
+  {
+   "id": "iq-down-sub8",
+   "what": "IQ2 / IQ3 expert down rows of FF 512 on eight lanes instead of sixteen",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_HIP_IQ_DOWN_SUB8": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/iq_kernels.cu": "STRATA_HIP_IQ_DOWN_SUB8"
+   },
+   "gain": null,
+   "gain_note": "Not measured on this base.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "ink-lookup",
+   "what": "Inkling drafts from text already in the conversation (STRATA_INK_LOOKUP, STRATA_INK_LOOKUP_MAX)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "inkling"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_INK_LOOKUP": null,
+    "STRATA_INK_LOOKUP_MAX": null
+   },
+   "where": {
+    "engine/src/inkling2/ink_serve.h": "STRATA_INK_LOOKUP_MAX",
+    "engine/src/inkling2/ink_lookup.h": "lookup_cfg"
+   },
+   "log_proof": "\\[ink-lookup\\] STRATA_INK_LOOKUP=",
+   "gain": null,
+   "gain_note": "Older base (T-2335, n=2): edit decode +17 % with a control spread of 16 %, 32K -3 %. Not confirmed.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "mmvf-rows-exact",
+   "what": "BF16 projections of a verify window with kernels of the window's own size",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_MMVF_ROWS_EXACT": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/native_bf16.cu": "STRATA_MMVF_ROWS_EXACT"
+   },
+   "log_proof": "STRATA_MMVF_ROWS_EXACT=1: BF16",
+   "gain": null,
+   "gain_note": "Not measured.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "ple-window-only",
+   "what": "only the PLE rows of the drafts that the window keeps are read ahead",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_PLE_WINDOW_ONLY": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_PLE_WINDOW_ONLY"
+   },
+   "log_proof": "STRATA_PLE_WINDOW_ONLY=1: the PLE",
+   "gain": null,
+   "gain_note": "Not measured.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "q36-attn-window",
+   "what": "Qwen3.6 decode attention reads the cache once per KV head",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen36"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_Q36_ATTN_WINDOW": null
+   },
+   "where": {
+    "engine/src/qwen35/q36_engine.cu": "STRATA_Q36_ATTN_WINDOW"
+   },
+   "log_proof": "STRATA_Q36_ATTN_WINDOW=1: ",
+   "gain": null,
+   "gain_note": "Not measured.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "rdna-unroll",
+   "what": "unroll counts of the RDNA dense decode products, tuned per format and width",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_RDNA_UNR": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/rdna_mmvq.cu": "STRATA_RDNA_UNR"
+   },
+   "log_proof": "STRATA_RDNA_UNR=",
+   "gain": null,
+   "gain_note": "Kernel benchmark only: products of 1 to 4 rows up to 61 % faster.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "select-wmma-f16",
+   "what": "the matrix-core block scorer on FP16 operands (gfx11)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_SELECT_WMMA_F16": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/qsa_select.cu": "STRATA_SELECT_WMMA_F16"
+   },
+   "log_proof": "STRATA_SELECT_WMMA_F16=",
+   "gain": null,
+   "gain_note": "Not measured on this base.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "suffix-keep",
+   "what": "the prompt-lookup index keeps the text of the last conversations from request to request",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_SUFFIX_KEEP": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_SUFFIX_KEEP"
+   },
+   "log_proof": "strata decode lookup index: ",
+   "gain": null,
+   "gain_note": "Not measured.",
+   "unprotected": "off by default and in no guarded config"
   }
  ]
 }

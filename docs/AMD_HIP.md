@@ -342,11 +342,31 @@ them in the server config's `env`, or in the shell.
 | `STRATA_PA_PAIRS=1` | gfx1100 | Off | QSA prompt attention for two queries at a time, Qwen4-35B-A3B with int8 KV ([below](#opt-in-prompt-attention-for-two-queries-at-a-time-strata_pa_pairs1)). Changes the output bits |
 | `STRATA_PF_GEMM`, `STRATA_PF_PAD` | gfx11 only | Off | RDNA4 runs neither; the engine does not pad where no kernel reads the stride |
 | `STRATA_INK_DEC_FUSE=31` | gfx11, Inkling-2-Mini | Off | Fewer kernel launches in a decode step, the same output bits. RX 7900 XT, 0.2.41: decode 61.2 -> 64.4 tok/s after 4K tokens, 46.8 -> 48.7 after 32K |
+| `STRATA_RDNA_UNR=1` | gfx11, gfx12, where the RDNA dense decode kernels run (`STRATA_RDNA23=1`, `STRATA_RDNA_Q6K=1`) | Off | Other loop unroll counts for the Q4_K, Q5_K, Q6_K, IQ4_XS and IQ3_S products of a decode step, chosen per format and window width; `=2` uses 2 everywhere. The same output bits. In a kernel benchmark on an RX 7900 XT products of 1 to 4 rows ran up to 61% faster; no end-to-end run yet |
+| `STRATA_INK_LOOKUP=4` | Inkling-2-Mini, every backend | Off | Drafts from text that is already in the conversation, for edits; `STRATA_INK_LOOKUP_MAX` (1 to 7, default 6) caps a window. Every token is still checked by the model. An edit was 17% faster in one screen, just above its noise |
 | `STRATA_HIP_ROUTER_OLD=1` | all HIP | Off | Run the portable MoE router kernel instead of the fast one |
 | `STRATA_PREFILL_WARM=0` | all | On | Turn off the warm-up BF16 and FP16 products run while the expert arena loads |
 | `STRATA_HIP_QUEUE_PRIME=0` | gfx1200, gfx1201, Linux | On | Turn off the ordered opening of two GPU queues at start (it avoids slow starts) |
 | `STRATA_PLE_AUTO_RAM=0` | all | On where the RAM fits | Keep the n-gram table in RAM when `--ple-io` was not given (RDNA4: 8K prompt +22.5%, see [RDNA4](#rdna4-gfx1201)); `=0` keeps the direct reads |
 | `STRATA_TOPK_OLD=1`, `STRATA_TOPK_STREAM=0` | HIP | Off | Run the original top-k kernel, or the register kernel in the 90K-135K band |
+
+### Opt-in read-ahead of the next layer (`STRATA_L2_PF`)
+
+While the card finishes one layer, a small kernel on a side stream can already read the first weights of the next layer, so
+that they are in the L2 and the Infinity Cache when that layer starts. On NVIDIA cards `STRATA_L2_PF` does this with prefetch
+hints. AMD cards have no such hint, so the kernel loads the bytes and drops them. It changes no value.
+
+| Setting | Effect on RDNA cards |
+| --- | --- |
+| `STRATA_L2_PF=1` | Reads ahead while the window waits for experts that run on the CPU |
+| `STRATA_L2_PF=2` | The same, and also after the experts of a layer whose experts are all in VRAM |
+| `STRATA_L2_PF_MIB=n` | Reads only the first n MiB of the layer (`0`: all of it). Unset: 2 with `STRATA_L2_PF=2`, all of it with `=1` |
+| `STRATA_L2_PF_BLOCKS=n` | Work groups of the kernel, 1 to 64 (40 on AMD) |
+
+It needs the side stream, `STRATA_SH_STREAM=1`, which is off by default on most AMD cards and can itself cost speed: compare
+against a run with `STRATA_SH_STREAM=1` alone as well as against your normal settings. It is off unless you set it, is not
+built for gfx906, and no speed has been measured for it yet. [Gufo](https://github.com/gufo-org/gufo), where the idea comes
+from, reports losses when more than about 2 MiB is read or when the memory is already busy.
 
 ### Opt-in in-place Q8_0 packing (`STRATA_Q8_INPLACE=1`)
 

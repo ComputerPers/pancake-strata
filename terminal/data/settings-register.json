@@ -18124,6 +18124,38 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_FORK_CKPT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 32653,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1409",
+    "docs/HOW_IT_WORKS.md:70",
+    "docs/PROMPT_CACHE_TAIL.md:41"
+   ],
+   "status": "opt-in",
+   "owner": "program",
+   "note": "N > 0: when a text prompt shares its first tokens with the live or a parked conversation and leaves it at least N tokens past the last place its read stops at, the read also stops there and saves a checkpoint, so the next prompt that branches there resumes from it (experts outside VRAM: at the last whole prompt chunk before the branch when one fits). One log line per such prompt. One GPU, --prompt-cache 3 or more. Can change the last bits (an extra chunk boundary). Unset or 0: off; not measured yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_FS_ADMIT",
    "backends": [
     "cuda-hip"
@@ -43587,6 +43619,66 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_INK_LOOKUP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/inkling2/ink_serve.h",
+     "line": 583,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:340"
+   ],
+   "status": "opt-in",
+   "owner": "inkling2",
+   "note": "Inkling-2-Mini, one conversation at a time: N (2 to 16; 1 = 4) = when the last N tokens of a request occurred before, the tokens that followed them are the draft and the drafter is not called. Verified as always. Off by default. One screen on an RX 7900 XT (v0.2.27 line, N 4, n=2): edit decode +17 % with a 16 % control spread, 4K / 32K prompts -0.9 / -3.1 %; not confirmed.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_INK_LOOKUP_MAX",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/inkling2/ink_serve.h",
+     "line": 583,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:340"
+   ],
+   "status": "opt-in",
+   "owner": "inkling2",
+   "note": "With STRATA_INK_LOOKUP: the most draft tokens of a lookup window, 1 to 7 (default 6).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_INK_M1_DNPF",
    "backends": [
     "cuda-hip"
@@ -55609,7 +55701,7 @@
    "last_date": "2026-12-21",
    "status": "default",
    "owner": "core",
-   "note": "L2 prefetch of the next layer's dense weights while the window waits for CPU experts; on for compute capability 12.0 cards, off elsewhere; bit-exact, window -1.7%, decode +1.4% (RESULTS-BW-C.md); =0 is the way back",
+   "note": "L2 prefetch of the next layer's dense weights while the window waits for CPU experts; on for compute capability 12.0 cards, off elsewhere; bit-exact, window -1.7%, decode +1.4% (RESULTS-BW-C.md); =0 is the way back. HIP (not gfx906): opt-in, a kernel loads the bytes instead of a hint; 1 = the same places, 2 = also after the experts of an all-resident layer; needs STRATA_SH_STREAM=1; same bits expected, speed not measured (idea: Gufo's MALL read-ahead, MIT)",
    "retire_after": "",
    "retired_in": ""
   },
@@ -55628,7 +55720,7 @@
    ],
    "parse": "int",
    "default_state": null,
-   "code_default": "8",
+   "code_default": null,
    "engine_sets": [],
    "engine_defaults": [],
    "launch_files": [],
@@ -55642,7 +55734,7 @@
    "last_date": "2026-11-19",
    "status": "research",
    "owner": "core",
-   "note": "blocks of the L2 prefetch kernel (STRATA_L2_PF); tuning knob (RESULTS-BW-C.md)",
+   "note": "blocks of the L2 prefetch kernel (STRATA_L2_PF); tuning knob (RESULTS-BW-C.md); default 8 on CUDA, 40 on HIP",
    "retire_after": "",
    "retired_in": ""
   },
@@ -55661,7 +55753,7 @@
    ],
    "parse": "int",
    "default_state": null,
-   "code_default": "0",
+   "code_default": "-1",
    "engine_sets": [],
    "engine_defaults": [],
    "launch_files": [],
@@ -55675,7 +55767,7 @@
    "last_date": "2026-11-19",
    "status": "research",
    "owner": "core",
-   "note": "keep only the first N MiB of a layer in the L2 prefetch (STRATA_L2_PF); a cap at 72 MiB measured the same as none (RESULTS-BW-C.md)",
+   "note": "keep only the first N MiB of a layer in the L2 prefetch (STRATA_L2_PF); a cap at 72 MiB measured the same as none (RESULTS-BW-C.md); unset with STRATA_L2_PF=2 (HIP) = 2",
    "retire_after": "",
    "retired_in": ""
   },
@@ -65555,6 +65647,37 @@
    "status": "default",
    "owner": "kernels/mmvf_rows_parity.cpp",
    "note": "[auto] on by default for some GPU architectures only (gfx1151 src/core/arch_defaults.cpp:80=1); opt-in elsewhere; the variable overrides it",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_MMVF_ROWS_EXACT",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/native_bf16.cu",
+     "line": 391,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1418",
+    "docs/HOW_IT_WORKS.md:71"
+   ],
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "HIP except gfx906, needs STRATA_MMVF_ROWS=1: 1 = a verify window of 2 to 8 rows runs the BF16 rows kernel with an instance of its own size (off: 4 or 8 rows). Written to be bitwise the same; the test mmvf_rows_exact_parity has not run on a card yet. Off by default; not measured yet.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -80125,6 +80248,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_PLE_WINDOW_ONLY",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 39816,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1405"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "=1: serve with DFlash2 and --draft-conf reads ahead the PLE rows of only the drafts the window rule keeps (the CLI loop always does). Same output; rows needed after all are read by the window itself. Unset or 0: off; not measured yet.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_POISON_SCRATCH",
    "backends": [
     "cuda-hip"
@@ -85529,6 +85682,36 @@
    "status": "rollback",
    "owner": "kernels/cuda",
    "note": "[auto] described as on by default (code); rollback wording at code; name first appears in v0.1.45",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_Q36_ATTN_WINDOW",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/qwen35/q36_engine.cu",
+     "line": 3009,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/QWEN36.md:131"
+   ],
+   "status": "opt-in",
+   "owner": "qwen35",
+   "note": "Qwen3.6 engine, --kv fp32 or fp16, one conversation: 1 = a decode step or verify window reads each K / V chunk once per KV head and pair of rows (k_attn_window) instead of once per query head and row. Written to be bitwise the same; check with --dump-full-logits on and off. Off by default; not measured yet.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -100618,6 +100801,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_RDNA_UNR",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/rdna_mmvq.cu",
+     "line": 272,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:339"
+   ],
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "HIP wave32 (gfx11, gfx12), where the RDNA dense decode GEMVs run: 1 = tuned loop unroll counts per format and column count (rdna_unr.hpp), 2 = count 2 everywhere. Written to be bitwise the same (test rdna_unr_parity). Kernel benchmark on an RX 7900 XT: up to +61 % at 1 to 4 columns; no end-to-end run yet. Off by default.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_READ_AHEAD",
    "backends": [
     "cuda-hip"
@@ -110588,6 +110801,37 @@
    "since": "v0.2.46",
    "last_commit": "1e45e1e72d",
    "last_date": "2026-12-29"
+  },
+  {
+   "name": "STRATA_SUFFIX_KEEP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 26148,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1420",
+    "docs/HOW_IT_WORKS.md:76"
+   ],
+   "status": "opt-in",
+   "owner": "spec",
+   "note": "Conversations remembered (0 or unset: off): the serial serve loop's prompt-lookup index keeps a conversation's earlier text (dropped reasoning, regenerated replies) from one request to the next. Never across conversations. The index takes twice the RAM, plus up to 16 bytes per context token for each remembered conversation; a switch of conversation fills the index again on the host. Not with STRATA_DRAFT_COPY, STRATA_SPEC_SERIES_COUNTER or the SAM index. A repeated prompt is drafted from its earlier reply: do not benchmark repeated prompts with it. Verified as always. Not measured yet.",
+   "retire_after": "",
+   "retired_in": ""
   },
   {
    "name": "STRATA_SUFFIX_SHADOW",

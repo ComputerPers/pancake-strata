@@ -60,3 +60,12 @@ server-startup-warm
 server-cpus
 server-tool-step-split
 server-trailing-reminder
+fork-checkpoint
+iq-down-sub8
+ink-lookup
+mmvf-rows-exact
+ple-window-only
+q36-attn-window
+rdna-unroll
+select-wmma-f16
+suffix-keep

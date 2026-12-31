@@ -231,6 +231,7 @@ bool conversation_session_zero_prefix(SessionState& s, const ModelGeometry& g, i
 #endif
 #include "strata/program/prefill_plan.hpp"
 #include "strata/program/draft_kv_plan.hpp"
+#include "strata/program/fork_checkpoint.hpp"   // STRATA_FORK_CKPT
 #include "strata/program/message_boundary.hpp"
 #ifdef STRATA_Q4_LITE
 #include "strata/program/root_boundary.hpp"
@@ -320,6 +321,7 @@ inline void spec_trace_emit(int64_t pos, int T, int acc, bool from_sfx, int sfx_
 #include "strata/spec/linear_draft_plan.hpp"
 #include "strata/spec/draft_ledger.hpp"
 #include "strata/spec/suffix_drafter.hpp"
+#include "strata/spec/suffix_keep.hpp"
 #include "strata/spec/bw_deep_spec.hpp"
 #include "strata/spec/speculative_controller.hpp"
 #include "strata/spec/draft_copy.hpp"
@@ -26319,7 +26321,16 @@ int main(int argc, char** argv) {
             return codec.ready() ? codec.shadow_codec() : strata::spec::ShadowCodec{};
         };
         const strata::spec::ShadowCodec shadow_codec = (o.suffix_draft > 0 || o.lookup_chain > 0) ? get_shadow_codec(o.pack) : strata::spec::ShadowCodec{};
-        strata::spec::SuffixDrafter sfx(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
+        // STRATA_SUFFIX_KEEP=N (opt-in, default 0): the serial loop's index keeps the text of the last N conversations from request to request
+        // (spec/suffix_keep.hpp); it may then hold another max_context tokens
+#if defined(STRATA_Q4_LITE) && defined(STRATA_Q4_SM120_FILL)
+        const int sfx_keep_n = 0;   // this build fills the index on a thread of its own before the request's setup
+#else
+        const int sfx_keep_n = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_SUFFIX_KEEP"); return v != nullptr ? std::atoi(v) : 0; }();
+#endif
+        strata::spec::SuffixKeep sfx_keep(sfx_keep_n, (size_t) o.max_context);
+        const size_t sfx_capacity = (size_t) o.max_context * (sfx_keep.on() ? 2 : 1) + 4096;
+        strata::spec::SuffixDrafter sfx(std::max(1, o.suffix_draft), 64, sfx_capacity);
         sfx.configure_from_env();   // STRATA_SUFFIX_CONS / STRATA_SUFFIX_DIGIT0 (Q4-C1): unset = the plain suffix drafter
         if (shadow_codec.encode != nullptr) sfx.set_shadow_codec(shadow_codec);
         if (sfx.draft_copy_enabled())
@@ -30196,7 +30207,7 @@ int main(int argc, char** argv) {
         if (plk) {
             slot_sfx.reserve(bs.size());
             for (size_t b = 0; b < bs.size(); ++b) {
-                slot_sfx.emplace_back(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
+                slot_sfx.emplace_back(std::max(1, o.suffix_draft), 64, sfx_capacity);   // an admission can exchange it with the serial loop's
                 slot_sfx.back().configure_from_env();
                 if (shadow_codec.encode != nullptr) slot_sfx.back().set_shadow_codec(shadow_codec);
             }
@@ -32837,6 +32848,23 @@ int main(int argc, char** argv) {
 #else
             auto parked = conversations.best(ids, req_imgs, want_cvec);   // (found again when the SSD read evicts)
 #endif
+            // STRATA_FORK_CKPT=N (opt-in; text prompts): how far this prompt follows a conversation that is kept (the live one or a
+            // parked one).  Taken here, before the read overwrites the live one; the cuts below save a checkpoint there.
+            static const int64_t fork_ckpt_min = [] {
+                const char* e = ::strata::program::RuntimeConfig::value("STRATA_FORK_CKPT");
+                return e != nullptr ? (int64_t) std::atoll(e) : (int64_t) 0;
+            }();
+            int64_t forked_from = 0;
+            if (fork_ckpt_min > 0 && o.prompt_cache > 0 && req_imgs.empty()) {
+#ifdef STRATA_WITH_LOOP
+                forked_from = conversations.longest_shared(ids, want_cvec, want_loop_key);
+                if (want_cvec == cvec_cached && want_loop_key == loop_key_cached)
+#else
+                forked_from = conversations.longest_shared(ids, want_cvec);
+                if (want_cvec == cvec_cached)
+#endif
+                    forked_from = std::max(forked_from, strata::core::common_tokens(ids, live));
+            }
             // STRATA_SLOT_READ (opt-in, requested with slot_read=1; the server takes DONE and BADM without
             // a token): the next turn of an idle slot's conversation is read IN that slot, in ordinary batch MTP
             // windows on one GPU or in the pipelined groups on a layer split.
@@ -37503,6 +37531,21 @@ int main(int argc, char** argv) {
                 std::sort(cuts.begin(), cuts.end());   // the skipped -1s first, n - 1 still last
             }
 #endif
+            // STRATA_FORK_CKPT: this prompt left a kept conversation after `forked_from` tokens, past every state that was kept:
+            // those tokens are read again now, and a checkpoint there spares the next prompt that shares them
+            int64_t fork_at = -1;
+            if (forked_from > resume && req_ckpt && o.prompt_cache >= 3 && !multi_gpu) {
+                fork_at = strata::program::fork_checkpoint_boundary(cuts, read_from, forked_from, n, fork_ckpt_min,
+                                                                    all_experts_resident ? 0 : o.prefill_chunk);
+                if (fork_at >= 0) {
+                    cuts.push_back(fork_at);
+                    std::sort(cuts.begin(), cuts.end());
+                }
+                std::fprintf(stderr, "strata serve: STRATA_FORK_CKPT: a %lld-token prompt shares %lld tokens with a kept "
+                                     "conversation and resumes at %lld: %s%s\n", (long long) n, (long long) forked_from,
+                             (long long) resume, fork_at >= 0 ? "checkpoint at " : "no checkpoint added",
+                             fork_at >= 0 ? std::to_string(fork_at).c_str() : "");
+            }
             if (strata::prefill::suffix_batch_enabled() && !co_set.empty() && admit_slot >= 0 && req_imgs.empty() &&
                 stages.empty() && !kvg.on && !slot_kv_elastic && !batch_df2) {
                 const auto sb_used = strata::core::co_read_followers(co_set, bs, admit_slot);
@@ -37541,9 +37584,9 @@ int main(int argc, char** argv) {
                 if (!solo_merge && (!admit_merge_first_env() || admit_slot < 0 || max_new != 1 || batch_mtp || pipe)) return -1;
                 if (hist_n > 0 && !pen_prompt) return -1;   // #4590: the merged window's prompt rows would join the reply-only penalty window
 #ifdef STRATA_Q4_LITE
-                if (to != n - 1 || to == turn_at || to == root_at || to == system_at || to == message_at || to == pin_at) return -1;
+                if (to != n - 1 || to == turn_at || to == root_at || to == system_at || to == message_at || to == pin_at || to == fork_at) return -1;
 #else
-                if (to != n - 1 || to == turn_at || to == root_at || to == message_at || to == pin_at) return -1;
+                if (to != n - 1 || to == turn_at || to == root_at || to == message_at || to == pin_at || to == fork_at) return -1;
 #endif
                 if (!req_imgs.empty() || kvg.on || peer.valid() || remote_caches || remote_opt || fs_swap) return -1;
                 if (::strata::program::RuntimeConfig::value("STRATA_LOGPOS") != nullptr) return -1;
@@ -37574,7 +37617,7 @@ int main(int argc, char** argv) {
             for (const int64_t to : cuts) {
                 if (to <= at) continue;
 #if defined(STRATA_GPU_METAL)
-                pp_cut_ckpt = (to == turn_at || to == root_at || to == message_at || to == pin_at) ? to : 0;
+                pp_cut_ckpt = (to == turn_at || to == root_at || to == message_at || to == pin_at || to == fork_at) ? to : 0;
 #endif
                 err.clear();
                 const bool sb_needs_part = strata::prefill::suffix_batch_enabled() && !co_set.empty() && !co_suffix_done &&
@@ -37671,11 +37714,11 @@ int main(int argc, char** argv) {
                 }
                 at = to;
 #ifdef STRATA_Q4_LITE
-                if ((to == turn_at || to == root_at || to == system_at || to == message_at || to == pin_at) &&
+                if ((to == turn_at || to == root_at || to == system_at || to == message_at || to == pin_at || to == fork_at) &&
                     !checkpoint_at(to, nullptr, to == message_at && to != turn_at && to != root_at && to != system_at &&
                                                 to != pin_at)) {   // the tail kind leaves first
 #else
-                if ((to == turn_at || to == root_at || to == message_at || to == pin_at) &&
+                if ((to == turn_at || to == root_at || to == message_at || to == pin_at || to == fork_at) &&
                     !checkpoint_at(to, nullptr, to == message_at && to != turn_at && to != root_at && to != pin_at)) {   // the tail kind leaves first
 #endif
                     if (!ckpt_why.empty() || !checkpoint_failure_is_survivable()) {   // #3350: only an unwell GPU ends the request
@@ -37960,6 +38003,8 @@ int main(int argc, char** argv) {
             }
 #endif
 #endif
+            size_t sfx_kept = 0;   // STRATA_SUFFIX_KEEP: the conversation's earlier tokens in the index
+            double sfx_keep_ms = 0.0;   // ... and the host time it took to bring the index to this request
 #if defined(STRATA_Q4_LITE) && defined(STRATA_Q4_SM120_FILL)
             st_lap(StartPart::setup);
             if (sfx_on) {
@@ -37971,7 +38016,13 @@ int main(int argc, char** argv) {
                     // (every token is in)
                 } else if (sfx.sam_mode() && !ids.empty()) {
 #else
-            if (sfx_on) {
+            // (the SAM index has its own copy on the GPU; the schema and series proposers read the whole history as this request's)
+            if (sfx_on && sfx_keep.on() && !sfx.sam_mode() && !sfx.draft_copy_enabled() && !sfx.series_counter_enabled()) {
+                policy.reset_lookup_ema();
+                const Clock::time_point tk0 = Clock::now();
+                sfx_kept = sfx_keep.begin(sfx, ids, o.turn_token);
+                sfx_keep_ms = std::chrono::duration<double, std::milli>(Clock::now() - tk0).count();
+            } else if (sfx_on) {
                 sfx.reset();
                 policy.reset_lookup_ema();
                 if (sfx.sam_mode() && !ids.empty()) {
@@ -40062,7 +40113,20 @@ int main(int argc, char** argv) {
                 if (ss.ple.ready() && ss.ple.table != nullptr) {   // the PLE rows of the next window's tokens, read ahead (as the MTP's draft does)
                     int n_pf = 0;
                     const int cap = std::min<int>(S_mtp, (int) drafts.size() + 1);
-                    for (int t = 1; t < cap && (req_spec_min_p <= 0.0 || dprob[(size_t) t - 1] >= (float) req_spec_min_p); ++t) ++n_pf;
+                    // STRATA_PLE_WINDOW_ONLY=1 (opt-in): only the drafts the next round's window rule keeps, --draft-conf included (as the CLI loop
+                    // does).  Without it the rows of the cut drafts are read too, and the window's gather waits for them.  A window that ends
+                    // up wider reads its other rows itself (Verifier::run).
+                    static const bool window_only = [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_PLE_WINDOW_ONLY"); return v != nullptr && std::atoi(v) != 0; }();
+                    if (window_only && o.draft_conf > 0.0) {
+                        static const bool said = std::fprintf(stderr, "strata serve: STRATA_PLE_WINDOW_ONLY=1: the PLE read-ahead stops where --draft-conf %.2f ends the window\n", o.draft_conf) > 0;
+                        (void) said;
+                        strata::spec::WindowRuleIn wr;
+                        wr.use_mtp = use_mtp; wr.draft_on = true; wr.df2_active = true;
+                        wr.cap = cap; wr.start = cap; wr.spec_min_p = req_spec_min_p; wr.draft_conf = o.draft_conf; wr.dprob = dprob.data();
+                        n_pf = strata::spec::choose_window(wr) - 1;
+                    } else {
+                        for (int t = 1; t < cap && (req_spec_min_p <= 0.0 || dprob[(size_t) t - 1] >= (float) req_spec_min_p); ++t) ++n_pf;
+                    }
                     int32_t prev[2] = {ss.ple_prev[0], ss.ple_prev[1]};
                     auto pf = [&](int32_t tok) {
                         uint32_t rows16[strata::kernels::PLE_N_HEADS];
@@ -41850,6 +41914,10 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "strata decode MTP lookup skip: of %lld windows %lld cut the chain after its first draft, %lld drafted nothing; "
                                          "%lld of these lookup windows were a close call the policy had dropped by the time they ran\n",
                                  (long long) dec_windows, (long long) mls_cut, (long long) mls_none, (long long) mls_late);
+                if (sfx_keep.on())
+                    std::fprintf(stderr, "strata decode lookup index: %zu tokens kept from earlier requests of this conversation, %zu in all, %.1f ms to set up, "
+                                         "%.1f MiB for the remembered conversations\n",
+                                 sfx_kept, sfx.size(), sfx_keep_ms, (double) sfx_keep.bytes() / (1024.0 * 1024.0));
                 if (aov)
                     std::fprintf(stderr, "strata decode adapt overlap: %lld windows took swaps still landing, a layer waited %.2f ms in all so far\n",
                                  (long long) aov_flips, ver.ms_gate);

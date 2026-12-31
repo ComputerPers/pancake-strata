@@ -88,6 +88,16 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - `STRATA_MTP_LOOKUP_SKIP`, no MTP draft before a prompt-lookup window: the idea is from
   [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/856) (MIT), no code taken.
 - `STRATA_SH_Q8_REUSE` on HIP: from [Alon-W/Strata](https://github.com/Alon-W/Strata) (commit `6a705feba`, MIT).
+- Saving a checkpoint where a prompt leaves a kept conversation (`STRATA_FORK_CKPT`) follows
+  [vLLM](https://github.com/vllm-project/vllm) and [SGLang](https://github.com/sgl-project/sglang) (both Apache-2.0). No
+  code was taken.
+- `STRATA_MMVF_ROWS_EXACT`, kernels of the window's own size for verify windows of 5, 6 and 16 tokens: the idea is from
+  [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/834) (MIT), no code taken.
+- The opt-in read-ahead of the next layer on AMD cards (`STRATA_L2_PF`,
+  [AMD_HIP.md](AMD_HIP.md#opt-in-read-ahead-of-the-next-layer-strata_l2_pf)) follows the MALL read-ahead of
+  [Gufo](https://github.com/gufo-org/gufo) (MIT, Copyright (c) 2026 gufo contributors); the code is Strata's own.
+- `STRATA_SUFFIX_KEEP`, a prompt-lookup index kept across requests: the idea is from [QEngine](https://github.com/bpx03/QEngine) (MIT) and
+  [Kinetic](https://github.com/Veloresearch/kinetic) (Apache-2.0), no code taken.
 
 ## License
 
