@@ -12,7 +12,9 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 - Bring the older open PRs to 0.2.48; split the closed grammar PR and send it again; bring back the PRs closed on 12-21/22.
 - Document all of it here, in the ledger and in the other docs, including what did not work.
 
-**Fork.** main is on 0.2.47 (9d4fb1106). The 0.2.48 port is branch port-v0248 (6b902b14b): both builds and 6 CPU tests pass (T-2500); speed against 0.2.47 is being measured. Before the merge: a neutral quality run, because 0.2.48 turns on STRATA_SCORES_THREAD_F16.
+**Fork.** main is on 0.2.47 (9d4fb1106). The 0.2.48 port is branch port-v0248: both builds and 6 CPU tests pass (T-2500); speed holds or gains against 0.2.47 (T-2501). It also has the device-hits default (#12825), the tier-reset change (#12802) and small fixes. Before the merge: a neutral quality run of the whole set (winners, device hits, threaded FP16 block scores) is queued.
+
+**What only the fork has** (map of 12-31, 46 features): 9 are open or in upstream, 7 being prepared, 9 belong to other authors, 8 are for the fork only, 1 measured flat, 11 were ours and missing. Of those 11: six are ported to small branches (model list read once; `seed: -1`; Hy4.1 GGUF rows; Qwen4 `--effort`; four outdated tests; STRATA_Q6_PACKED_MIN_COLS, only if it gains); five need no PR (three are covered by other people's open PRs #12694, #12660, #12026).
 
 **Upstream PRs**
 
