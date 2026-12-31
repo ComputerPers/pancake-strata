@@ -99477,6 +99477,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_RDNA_UNR",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/rdna_mmvq.cu",
+     "line": 272,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:339"
+   ],
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "HIP wave32 (gfx11, gfx12), where the RDNA dense decode GEMVs run: 1 = tuned loop unroll counts per format and column count (rdna_unr.hpp), 2 = count 2 everywhere. Written to be bitwise the same (test rdna_unr_parity). Kernel benchmark on an RX 7900 XT: up to +61 % at 1 to 4 columns; no end-to-end run yet. Off by default.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_READ_AHEAD",
    "backends": [
     "cuda-hip"
