@@ -72,3 +72,7 @@ Rule taken from this: an arm counts only with a log line or a counter that prove
 - **A control that changed nothing.** `STRATA_PF_FUSED=0 STRATA_PF_F16=0` was taken as another arithmetic for the experts. For the IQ4_XS / Q4_K pair both settings leave the path as it is. Rule: before a control counts, check in the code or the log that the path changed.
 - **A length rule from a split made after the fact.** The loss seemed to sit in prompts below 2K tokens; the neutral set did not show it. No threshold was built.
 - **One stock run as the reference for free text (T-2486).** The switch differed from the first stock run in 45 of 48 texts and looked like a bug; the second stock run differed from the first in 45 of 48 too. Rule: for text equality on a spilled card use `STRATA_REPEATABLE=1` in both arms, and always run stock twice.
+
+## Huge pages for the expert arena (T-2488)
+
+- `STRATA_ARENA_THP_SLACK=1` was written after two loads of Flash-Next stalled the box on 0.2.45. On 0.2.47 the stall could not be reproduced: Flash-Next no longer asks for huge pages in that state, and with Qwen4 the request cost 0.5 to 4.4 s of stalls but no load time. Not sent upstream.
