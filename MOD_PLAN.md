@@ -29,7 +29,7 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 | #11393 | gdn_gate fix | shipped in 0.2.48 with credit |
 | #11392 | CAPABILITIES.md | obsolete, closed by us |
 
-**The 27 PRs closed on 12-21/22** (9476 9478 9479 9480 9482 9488 9489 9491 9492 9494 9495 9496 9505 9506 9509 9515 9516 9517 9518 9520 9521 9528 9529 9530 9531 9573 9581): all conflict with 0.2.48, so none can simply be reopened. Each gets a verdict: shipped, superseded, negative, or ported again as a small PR (branches up/re-*). Verdicts so far, from reading the 0.2.48 code (the kernel PRs follow):
+**The 27 PRs closed on 12-21/22** (9476 9478 9479 9480 9482 9488 9489 9491 9492 9494 9495 9496 9505 9506 9509 9515 9516 9517 9518 9520 9521 9528 9529 9530 9531 9573 9581): all conflict with 0.2.48, so none can simply be reopened. Each gets a verdict: shipped, superseded, negative, or ported again as a small PR (branches up/re-*). Verdicts so far, from reading the 0.2.48 code :
 
 | PR | verdict |
 |---|---|
@@ -42,6 +42,15 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 | 9482 | negative (T-2488) |
 | 9530, 9496, 9494 (GEMM_WMMA) | another author's code, never measured here: not sent |
 | 9573 | nothing beyond #11419 |
+| 9495 | Inkling fused decode steps (INK_DEC_FUSE) ported again in two stacked parts, to be measured on 0.2.48 (old: +5.2 / +4.2 %, equal bits) |
+| 9581 | ported again in a smaller form (int8 kernel for IQ3 down experts), only for 3-bit Qwen4 packs, to be measured |
+| 9531, 9520 | ported again, HELD: SELECT_F16 was flat up to 10K tokens and is lossy; DPP shuffles were never measured |
+| 9518 | flat and lossy (T-2463): not sent |
+| 9488, 9492, 9509, 9515 | negative (T-2464; T-2468 for the small tiles; T-2463 for HEAD_Q4) |
+| 9506, 9516, 9517 | superseded by upstream's own kernels, or no gain |
+| 9489 | upstream has the same as a setting |
+| 9491 | all of it is in open #11480 |
+| 9505 | cannot be sent: contains vendored kernels that upstream's clean-room rule refuses |
 
 **Code audit of 12-29** (pancake-docs/research/code-audit-2026-12-29.md): done from it: lookup drafts thrown away (#12764, +2.6 / +4.0 % edit); ATTN_V3_AHEAD (0 %, closed). Coded without a verdict: STRATA_PCIE_SKIP_EMPTY (changes the text, mixed speed), STRATA_HIP_GFX11_DPP and STRATA_PLE_WINDOW_ONLY (no measurement found). The rest is estimated at 0 to 2 % each and refers to 0.2.45: check again on 0.2.48.
 
