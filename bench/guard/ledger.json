@@ -370,6 +370,30 @@
    ]
   },
   {
+   "id": "ink-q8-trunk",
+   "what": "Inkling 2: 8-bit copy of the dense attention weights for passes of 16 rows or fewer (lossy)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "inkling"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_INK_Q8_TRUNK": "1",
+    "STRATA_INK_Q8_TRUNK_WO": null
+   },
+   "where": {
+    "engine/src/inkling2/hip/ink_hip_strixhalo_cfg.hpp": "getenv(\"STRATA_INK_Q8_TRUNK\")"
+   },
+   "log_proof": "STRATA_INK_Q8_TRUNK=1 \\(LOSSY",
+   "gain": null,
+   "gain_note": "Plain decode +8.6 / +6.5 / +4.9 % at 4K / 32K / 64K on an older build; output difference not measured",
+   "protected_by": [
+    "code decode_tps"
+   ]
+  },
+  {
    "id": "q36-experts-used",
    "what": "Qwen3.6: fewer routed experts per token than the file asks for (lossy)",
    "status": "carried",

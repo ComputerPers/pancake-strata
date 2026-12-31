@@ -8,6 +8,7 @@ q6-packed-min-cols
 adapt-swaps-auto
 adapt-kmiss
 pin-park-tokens
+ink-q8-trunk
 q36-experts-used
 q36-spec-sample
 q36-pf-grouped
