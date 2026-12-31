@@ -427,6 +427,7 @@ from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
 from serve import tune as tune_api  # noqa: E402  (STRATA_TUNE)
 from serve import conv_router  # noqa: E402  (STRATA_CONV_ROUTE)
 from serve import gen_line  # noqa: E402  (STRATA_GEN_LINE_CACHE)
+from serve import prefill_warm  # noqa: E402  (STRATA_PREFILL_TYPING)
 from serve import async_compact  # noqa: E402  (STRATA_ASYNC_COMPACT)
 from serve import context_dedup  # noqa: E402  (STRATA_CONTEXT_DEDUP; ContextPilot port, Apache-2.0)
 from serve import prompt_kind  # noqa: E402  (STRATA_THINKING_POLICY)
@@ -11501,6 +11502,7 @@ def make_handler(svc: Service):
         disable_nagle_algorithm = tcp_nodelay               # STRATA_TCP_NODELAY (off by default: socketserver's own default)
 
         record = None                                       # #332: this request's monitor record, if kept
+        prefill_draft = False                               # STRATA_PREFILL_TYPING: this request reads a draft (POST /v1/prefill)
         watch_done = None                                   # #430 #431: stops this request's disconnect watcher
         watch_lock = None                                   # set with watch_done (_watch_client)
         cancel_event = None                                 # active generation owned by this handler
@@ -12133,6 +12135,7 @@ def make_handler(svc: Service):
                 body = {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
                         "family": svc.family,
                         "images": svc.has_vision(), "api_key": bool(svc.api_key),
+                        **({"prefill_typing": True} if prefill_warm.ON else {}),   # STRATA_PREFILL_TYPING: the page says so
                         "image_generation": svc.images is not None,
                         "loaded": svc.loaded(), "service": "strata"}
                 if getattr(svc.template, "hy4_efforts", ()):
@@ -12249,6 +12252,8 @@ def make_handler(svc: Service):
             path = V1_V1_ALIASES.get(path, path)         # an Anthropic client given ".../v1" as its base posts /v1/v1/messages
             if (path.startswith("/v1/") or path == "/completion") and self._foreign_page():
                 return
+            if path == "/v1/prefill" and prefill_warm.ON:    # STRATA_PREFILL_TYPING: else a 404 as before
+                path, self.prefill_draft = "/v1/chat/completions", True
             if path == "/settings":
                 self._settings()
                 return
@@ -12370,7 +12375,10 @@ def make_handler(svc: Service):
                                                                  code="model_not_found")
                                        if path == "/v1/responses" else {"error": model_err})
                             return
-                if path in ("/completion", "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses"):
+                if path in ("/completion", "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses") \
+                        and not self.prefill_draft:          # (a draft is not kept in the monitor and changes nothing else)
+                    if prefill_warm.ON:
+                        prefill_warm.GATE.note_real()        # a real request: the draft reads still queued give way
                     self.record = svc.begin_request(path, req)
                     rt = getattr(svc, "request_trace", None)
                     if async_compact.TOKENS:
@@ -13015,12 +13023,29 @@ def make_handler(svc: Service):
             # #12326: standalone NemoChonk engines do not implement logit_bias, so keeping tools in the prompt under
             # tool_choice="none" leaves nothing to ban [TOOL_CALLS] while parse_tools=False dumps raw markup as text.
             prompt_tools = None if (no_tools and getattr(svc, "nemochonk", False) and not svc._supports_logit_bias()) else tools
+            draft = None
+            if self.prefill_draft:                           # STRATA_PREFILL_TYPING: read the draft's stable prefix, answer nothing
+                draft = prefill_warm.Plan("the conversation has pictures") if images_of(messages) else \
+                    prefill_warm.plan(messages, prompt_tools, kw, lambda m, t, k: svc.encode_prompt(m, t, k, store=False))
+                if draft.skip:
+                    return self._json(200, draft.body())
+                req, max_req, max_new, use_mcp = prefill_warm.apply(req, draft), 1, 1, False   # (the MCP tools stay in the prompt)
+                prefill_warm.GATE.probe = lambda c: (getattr(c, "_strata_request_id", None) is None or
+                                                     (svc.terminal_requests.get(c._strata_request_id) or {}).get("state") == "queued")
+                prefill_warm.GATE.begin(cancel)
             ids, thinking, max_new = svc.prepare(messages, prompt_tools, kw, max_new, force=force, req=req, cancel=cancel)
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             run = run_with_mcp(svc, svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
                                {t["name"] for t in extra}) if use_mcp else None
             chunks = openai_chunks(svc, req, ids, thinking, None if no_tools else tools, max_new, cancel, run=run,
                                    force=force, parse_tools=not no_tools)
+            if draft is not None:                            # (never streamed: apply() turned it off)
+                try:
+                    out = openai_collect(chunks)
+                finally:
+                    prefill_warm.GATE.end(cancel)
+                out["strata_prefill"] = {"warmed": True, "stable_tokens": draft.tokens, "prompt_tokens": draft.prompt_tokens}
+                return self._json(200, out)
             if validator is not None:
                 chunks = structured_chunks(chunks, validator)
             chunks = self._capture(chunks, "openai")
@@ -15333,6 +15358,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     prompt_kind.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_THINKING_POLICY (off by default)
     context_dedup.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_CONTEXT_DEDUP (off by default, lossy)
     async_compact.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_ASYNC_COMPACT (off by default, lossy)
+    prefill_warm.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_PREFILL_TYPING (off by default)
     aux_placement.apply(env=switches)                   # STRATA_SERVER_CPUS (off by default): the server's threads move, its children do not
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned

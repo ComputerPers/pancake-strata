@@ -229,6 +229,7 @@
   "model.unloadingTitle": "모델을 해제하는 중입니다",
   "model.unsupported": "해제를 사용할 수 없습니다",
   "model.waiting": "서버를 기다리는 중",
+  "prefill.notice": "여기에 입력한 내용은 보내기를 누르기 전에 서버로 전송되어 미리 읽힙니다.",
   "pending.afterTool": "도구가 끝나기를 기다린 뒤 보냅니다: “{text}”",
   "pending.cutting": "답변을 멈춘 뒤 보냅니다: “{text}”",
   "pending.one": "이미 대기 중인 메시지가 있습니다",
