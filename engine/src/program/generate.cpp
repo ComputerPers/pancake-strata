@@ -2431,7 +2431,8 @@ void drive_pool_multi_impl(void* user, const float* x_f, const int32_t* ids, int
             std::fwrite(rec, sizeof rec, 1, t->routing);
             std::fwrite(ids + tok * k, sizeof(int32_t), (size_t) k, t->routing);
             static const float one[64] = {};   // k <= 64 in a verify window; zeros read as unit weights
-            std::fwrite(one, sizeof(float), (size_t) k, t->routing);
+            const float* pw = t->d.plan != nullptr ? t->d.plan->skip_w : nullptr;   // STRATA_MISS_BUDGET: the pool has the real weights
+            std::fwrite(pw != nullptr ? pw + tok * k : one, sizeof(float), (size_t) k, t->routing);
         }
     }
 }
@@ -42708,6 +42709,9 @@ int main(int argc, char** argv) {
             if (drive.d.ecap_experts > 0)   // pancake STRATA_VERIFY_ECAP, cumulative
                 std::fprintf(stderr, "strata serve: STRATA_VERIFY_ECAP: %lld draft-only CPU experts skipped (%lld entries) "
                                      "since the start\n", (long long) drive.d.ecap_experts, (long long) drive.d.ecap_entries);
+            if (drive.d.mbudget_experts > 0)   // STRATA_MISS_BUDGET, cumulative
+                std::fprintf(stderr, "strata serve: STRATA_MISS_BUDGET: %lld missed experts skipped (%lld entries) since the start\n",
+                             (long long) drive.d.mbudget_experts, (long long) drive.d.mbudget_entries);
             if (drive.d.tail_experts > 0)   // STRATA_ROUTE_TAIL_SKIP, cumulative
                 std::fprintf(stderr, "strata serve: route tail skip: %lld missed experts skipped (%lld entries) since the "
                                      "start\n", (long long) drive.d.tail_experts, (long long) drive.d.tail_skipped);

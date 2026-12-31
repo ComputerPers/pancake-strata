@@ -2,6 +2,7 @@
 #include "strata/core/expert_source.hpp"
 #include "strata/core/reference_placement.hpp"
 #include "strata/core/verify_ecap.hpp"
+#include "strata/core/miss_budget.hpp"
 #include "strata/core/expert_nibble.hpp"
 #include "strata/core/tail_skip_default.hpp"
 #include "strata/core/cgroup_mount.hpp"
@@ -6371,6 +6372,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
         return;
     }
     uint64_t ecap_bits[(kMaxWindowEntries + 63) / 64] = {};   // pancake STRATA_VERIFY_ECAP: the entries it skipped
+    uint64_t mbudget_bits[(kMaxWindowEntries + 63) / 64] = {};   // STRATA_MISS_BUDGET: the entries it skipped
     if (d.plan != nullptr && n <= kMaxWindowEntries && n <= d.plan->cap) {
         int64_t distinct[kMaxWindowEntries], first_of[kMaxWindowEntries];
         int nd = 0, nmiss = 0;
@@ -6449,6 +6451,32 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                     if (ecap_drop[i]) ecap_bits[i >> 6] |= 1ull << (i & 63);
             }
         }
+        // STRATA_MISS_BUDGET=<b> (opt-in, changes the output; core/miss_budget.hpp): each token's missed experts are skipped from
+        // the lightest routing weight up while the token loses at most b of its weight, the drops above included; an expert goes
+        // only when every token that routes it skips it.  A zero row (kind -2, below), no renormalisation.  Not with a peer or
+        // helper GPU, as the tail skip.
+        if (d.plan->skip_w != nullptr && d.plan->miss_budget > 0.0f && d.peer == nullptr && d.remote_count == 0 && !reference) {
+            int q_of[kMaxWindowEntries];
+            for (int q = 0; q < nd; ++q) q_of[distinct[q]] = q;
+            bool cand[kMaxWindowEntries], lost[kMaxWindowEntries], keep[kMaxWindowEntries], drop[kMaxWindowEntries];
+            for (int64_t i = 0; i < n; ++i) {
+                const int32_t e = ids[i];
+                const size_t le = (size_t) d.layers * (size_t) d.n_expert + (size_t) e;   // (read only when e is in range)
+                lost[i] = skip_d[q_of[first_of[i]]];
+                cand[i] = !lost[i] && e >= 0 && e < d.n_expert && d.host_res[le] < 0 &&
+                          (d.plan->miss_marks == nullptr || d.plan->miss_marks[le] != 0);
+            }
+            if (strata::core::miss_budget_window(d.plan->skip_w, first_of, cand, lost, n_tok, k, d.plan->miss_budget, keep, drop) > 0) {
+                for (int q = 0; q < nd; ++q)
+                    if (drop[distinct[q]]) {
+                        skip_d[q] = true;
+                        --nmiss;
+                        ++d.mbudget_experts;
+                    }
+                for (int64_t i = 0; i < n; ++i)
+                    if (drop[i]) mbudget_bits[i >> 6] |= 1ull << (i & 63);
+            }
+        }
         // STRATA_ROUTE_DUMP=<file> (bench only, off by default): one text line per layer-window, "layer n_tok nd nmiss | e:rows:res ..." in routing
         // order (res 1 = resident in the GPU cache, 0 = a miss the CPU computes unless the PCIe share takes it, 2 = tail-skipped), for replaying placement
         // policies offline on the routing the engine really produced (round 0216 P3.1).
@@ -6465,7 +6493,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             std::fputc(10, route_dump);
         }
         // STRATA_FS_RING: a landed copy is a hit, not a miss, before the PCIe share is cut from the misses
-        // (after STRATA_ROUTE_TAIL_SKIP and STRATA_VERIFY_ECAP: an expert they dropped is not asked for even when its copy landed,
+        // (after STRATA_ROUTE_TAIL_SKIP, STRATA_VERIFY_ECAP and STRATA_MISS_BUDGET: an expert they dropped is not asked for even when its copy landed,
         // so what is dropped does not depend on the ring)
         unsigned long long ring_ptr[kMaxWindowEntries];   // (set and read in ring mode only)
         if (fs_ring_on) {
@@ -6818,6 +6846,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             if (kind[i] == -2) {            // STRATA_ROUTE_TAIL_SKIP: a skipped tail expert contributes zero
                 std::memset(row, 0, (size_t) H * sizeof(float));
                 if ((ecap_bits[i >> 6] >> (i & 63)) & 1u) ++d.ecap_entries;   // pancake STRATA_VERIFY_ECAP: draft-only
+                else if ((mbudget_bits[i >> 6] >> (i & 63)) & 1u) ++d.mbudget_entries;   // STRATA_MISS_BUDGET
                 else ++d.tail_skipped;
                 continue;
             }

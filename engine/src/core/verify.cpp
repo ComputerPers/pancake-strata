@@ -30,6 +30,8 @@
 #include "strata/core/p2p_safe.hpp"
 #include "strata/core/pending_cuda_error.hpp"
 #include "strata/core/verify_ecap.hpp"   // pancake STRATA_VERIFY_ECAP
+#include "strata/core/miss_budget.hpp"   // STRATA_MISS_BUDGET
+#include "strata/program/tier_miss_budget.hpp"   // (its optional candidate table)
 #include "strata/core/window_evict.hpp"
 #include "strata/core/expert_nibble.hpp"
 #include "strata/core/pin_budget.hpp"
@@ -2338,6 +2340,34 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
     if (layer_ar_env_on_) refresh_ar();
 #endif
+    {   // STRATA_MISS_BUDGET=<b> (opt-in, changes the output; core/miss_budget.hpp)
+        const char* v = std::getenv("STRATA_MISS_BUDGET");
+        miss_budget_ = strata::core::miss_budget_parse(v);
+        sink_.miss_marks = nullptr;
+        const char* off = v == nullptr || v[0] == '\0'                              ? ""
+                          : miss_budget_ <= 0.0f                                    ? "not a share in (0, 1)"
+                          : all_resident_                                           ? "every expert is in the GPU cache"
+                          : remote_opt_ != nullptr                                  ? "not taken with --remote-expert-opt"
+                          : route_tail_renorm_env_on(std::getenv("STRATA_ROUTE_TAIL_RENORM")) ? "not taken with STRATA_ROUTE_TAIL_RENORM" : nullptr;
+        if (off != nullptr) {
+            miss_budget_ = 0.0f;
+            if (off[0] != '\0') std::fprintf(stderr, "strata verify: STRATA_MISS_BUDGET=%s: off: %s\n", v, off);
+        } else {
+            // STRATA_TIER_MISS_FILE with STRATA_TIER_MISS_BUDGET: only the experts the table marks are candidates
+            static strata::program::TierMissBudget table;
+            const char* f = std::getenv("STRATA_TIER_MISS_FILE");
+            const double tb = strata::program::TierMissBudget::parse_budget(std::getenv("STRATA_TIER_MISS_BUDGET"));
+            if (f != nullptr && f[0] != '\0' && tb > 0.0) {
+                if (!table.on() && table.load_file(f)) table.build(tb);
+                if (table.shape_matches(g.n_layers, g.n_expert)) sink_.miss_marks = table.marks();
+            }
+            std::fprintf(stderr, "strata verify: STRATA_MISS_BUDGET=%g (lossy: changes the output): per token the missed experts with the "
+                                 "smallest routing weights are neither copied nor computed, up to %.1f%% of the token's weight; %s.  Not with "
+                                 "--peer-device or STRATA_DEVICE_PCIE_FILL\n", (double) miss_budget_, 100.0 * (double) miss_budget_,
+                         sink_.miss_marks != nullptr ? "only the experts STRATA_TIER_MISS_FILE marks" : "every missed expert may go");
+        }
+        sink_.miss_budget = miss_budget_;
+    }
     std::fprintf(stderr, "strata verify: window up to %d tokens, %.1f MiB of device buffers%s\n", max_t,
                  (double) count.used / 1048576.0,
                  all_resident_ ? " (100% VRAM resident: zero-doorbell graph)" : "");
@@ -2530,8 +2560,12 @@ void Verifier::set_loop_cd_in_thinking(bool in_thinking) {
 
 #endif
 
+const float* Verifier::skip_weights(int first_row) const {
+    return miss_budget_ > 0.0f ? h_w_ + (size_t) first_row * ss_->k : nullptr;
+}
+
 void Verifier::init_res_check() {
-    const int32_t* res = remote_opt_ || always_publish_ ? nullptr : hits_.d_res;
+    const int32_t* res = remote_opt_ || always_publish_ || miss_budget_ > 0.0f ? nullptr : hits_.d_res;
 #if defined(STRATA_USE_HIP)
     if (g_doorbell_store) res = nullptr;
 #endif
@@ -5657,7 +5691,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 #endif
             bool rung = false;   // STRATA_XTX_FUSE & 128: the plan's launch published the ids and rang as well
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
-            if (dev_hits && (xtx_fuse() & 128) != 0 && layer_res != nullptr && !g_doorbell_store && remote_opt_ == nullptr && !always_publish_)
+            if (dev_hits && (xtx_fuse() & 128) != 0 && layer_res != nullptr && !g_doorbell_store && remote_opt_ == nullptr && !always_publish_ && miss_budget_ <= 0.0f)
                 rung = plan_and_ring(ids_ + tb * K, n * (int) K, (int) K, layer_res, (int) g.n_expert, hits_.cache_base,
                                      slot_off_d_, (long long) hits_.blob, plan_ + (size_t) grp * (size_t) (plan_i32_ + 16),
                                      (long long) max_t_ * K, xm, (int64_t) n * N, m_x_ + tb * N, m_ids_ + tb * K, m_seq_, cs);
@@ -5687,11 +5721,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             else
 #endif
             // #578: the helper GPUs reduce with the routing weights - publish them; set_always_publish: the rows
-            // whatever the device's residency table says (pipelined windows)
+            // whatever the device's residency table says (pipelined windows); STRATA_MISS_BUDGET: the pool reads the weights
             if (dev_pcie) {
                 doorbell_publish_skip(xm, ids_ + tb * K, (int64_t) n * N, (int64_t) n * K,
                                       m_x_ + tb * N, m_ids_ + tb * K, m_seq_, skip_ + grp, ring, cs);
-            } else if (remote_opt_ || always_publish_)
+            } else if (remote_opt_ || always_publish_ || miss_budget_ > 0.0f)
                 doorbell_publish(xm, ids_ + tb * K, w_ + tb * K, (int64_t) n * N, (int64_t) n * K, m_x_ + tb * N,
                                  m_ids_ + tb * K, m_w_ + tb * K, m_seq_, cs);
             else {
@@ -8252,6 +8286,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         // synchronous, so the sink carries the cap for this call only and every other pool call sees -1
         sink_.ecap = ecap_win ? ecap_ : -1;
         sink_.ecap_first = tb == 0 ? 1 : 0;
+        sink_.skip_w = dev_pcie_run ? nullptr : skip_weights(tb);   // STRATA_MISS_BUDGET
         if (pool != nullptr)
             pool(user, h_x_ + (size_t) tb * g.n_embd, h_ids_ + (size_t) tb * ss.k, n, ss.k,
                  h_ymiss_ + (size_t) tb * ss.k * g.n_embd, l);
@@ -11041,6 +11076,7 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
         // the solo graph does. Reset both and supply this layer's routing weights.
         if (remote_opt_) remote_opt_->begin(h_w_, 0, S);
         sink_.ecap = -1;   // (pancake STRATA_VERIFY_ECAP: a batch window's rows are every slot's committed row)
+        sink_.skip_w = dev_pcie_batch ? nullptr : skip_weights(0);   // STRATA_MISS_BUDGET
         if (pool != nullptr) pool(user, h_x_, h_ids_, S, ss_->k, h_ymiss_, l);
         if (remote_opt_) remote_opt_->end();
         progress_tick();
@@ -11567,6 +11603,7 @@ int Verifier::batch_serve(PoolMultiFn pool, void* user) {
         sink_.host_zeroes_hits = dev_pcie_batch;
         if (remote_opt_) remote_opt_->begin(h_w_, 0, S);
         sink_.ecap = -1;   // (pancake STRATA_VERIFY_ECAP: never in a batch window)
+        sink_.skip_w = dev_pcie_batch ? nullptr : skip_weights(0);   // STRATA_MISS_BUDGET
         if (pool != nullptr) pool(user, h_x_, h_ids_, S, ss_->k, h_ymiss_, l);
         if (remote_opt_) remote_opt_->end();
         progress_tick();
@@ -12114,6 +12151,7 @@ int Verifier::service(PoolMultiFn pool, void* user, std::string& err) {
         const int tb = gtb[grp], n = gte[grp] - gtb[grp];
         progress_at("verify window (pipelined): the CPU experts of layer", l);
         sink_.ecap = -1;   // (pancake STRATA_VERIFY_ECAP: no decode loop opts a pipelined window in)
+        sink_.skip_w = skip_weights(tb);   // STRATA_MISS_BUDGET
         if (pool != nullptr)
             pool(user, h_x_ + (size_t) tb * g.n_embd, h_ids_ + (size_t) tb * ss.k, n, ss.k,
                  h_ymiss_ + (size_t) tb * ss.k * g.n_embd, l);

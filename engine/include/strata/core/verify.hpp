@@ -871,6 +871,10 @@ private:
     bool head_sampling_ = true;          ///< set_head_sampling
     // pancake STRATA_VERIFY_ECAP=<n> (opt-in, changes the output): host side only (sink_.ecap around run's pool call); the
     // captured graphs do not change, so it costs no new capture
+    /// STRATA_MISS_BUDGET=<b> (opt-in, changes the output; core/miss_budget.hpp): init sets the share, 0 off.  The doorbell then
+    /// publishes the routing weights too, and each pool call gets its rows' (skip_weights).
+    float miss_budget_ = 0.0f;
+    const float* skip_weights(int first_row) const;
     int ecap_ = -1;                        ///< init: the cap per draft row, -1 off
     bool ecap_next_ = false;               ///< set_ecap_window: the next run's draft rows may be capped
 #if defined(STRATA_GPU_METAL)

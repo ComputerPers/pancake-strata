@@ -103,6 +103,9 @@ public:
         return out_[(size_t) (l * experts_ + e)] != 0;
     }
 
+    /// The marks, [layers * experts], 1 = may stay out; null when nothing is marked.
+    const uint8_t* marks() const { return on() ? out_.data() : nullptr; }
+
     /// The routing counts as the tier's round should see them: an expert that may stay out has -1, so it is below the
     /// admission floor and below every resident count.  Nothing marked: no change.
     void mask(std::vector<float>& usage) const {
