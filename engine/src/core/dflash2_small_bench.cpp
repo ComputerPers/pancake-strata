@@ -125,6 +125,7 @@ int main(int argc, char** argv) {
         }
         df2_topk_variant(-1);
     }
+    cudaMemset(tok, 0, 7 * 16 * 4);   // df2_topk left ids up to 106298 here, the codebook below has 1000 rows
     time("select (7 rows)", [&] { df2_select(hp, tv, tok, cb, cb, 256, 7, tok, outt, outp, nullptr); });
     time("conv (resid)", [&] { df2_conv(o, dyn, 640, base, h, h, B, N, 16, nullptr); });
     time("attention merge+quant only", [&] { df2_attention(q, kr, vr, kr, vr, pos, 2064, 2048, part, xq, xd, nullptr); });
