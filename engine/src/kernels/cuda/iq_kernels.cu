@@ -59,6 +59,16 @@
 #include "ggml-common-tq.h"   // APR trellis types (agention llama.cpp fork)
 #include "tq_lut_i8.cuh"       // int8 copy of the trellis codebook (one global scale) for the dp4a dot
 
+// STRATA_HIP_GLOBAL_WEIGHTS (CMake option, off by default; AMD, not gfx906): the grouped expert kernels read an expert's weights
+// through a pointer the compiler knows to be in device memory.  A grp_ptr[g] entry is a generic pointer to it, so a weight read is a
+// flat_load, which on RDNA3 counts as a local read too: a wait for local memory then also waits for the weights in flight.  Loads only,
+// the same bytes, so the same bits.  Unset, the macro is the plain cast.
+#if defined(STRATA_HIP_GLOBAL_WEIGHTS) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+#define STRATA_GBLOB(p) ((const uint8_t*) ((const __attribute__((address_space(1))) uint8_t*) (p)))
+#else
+#define STRATA_GBLOB(p) ((const uint8_t*) (p))
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -2673,7 +2683,7 @@ __global__ void __launch_bounds__(256) native_gu_kernel(const unsigned long long
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (blob == nullptr) {
             iq_record_null_expert();
             if (lane == 0) {
@@ -2727,7 +2737,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                 if (blob == nullptr) {
                     iq_record_null_expert();
                     if (t == 0) for (int e = e0; e < e1; ++e) dst[(size_t) e * L.n_ff + r] = 0.0f;
@@ -2774,7 +2784,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                 if (blob == nullptr) {
                     iq_record_null_expert();
                     if (t == 0) for (int e = e0; e < e1; ++e) dst[(size_t) e * L.n_ff + r] = 0.0f;
@@ -2823,7 +2833,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
                 for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                     const int e0 = grp_start[g], e1 = grp_start[g + 1];
                     if (e0 >= e1) continue;
-                    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                     if (blob == nullptr) {
                         iq_record_null_expert();
                         if (t == 0) for (int e = e0; e < e1; ++e) dst[(size_t) e * L.n_ff + r] = 0.0f;
@@ -2877,7 +2887,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                 if (blob == nullptr) {
                     iq_record_null_expert();
                     iq_zero_gu_rows(gate, up, (int) L.n_ff, (int) blockIdx.x * GU_ROWS, GU_ROWS, e0, e1, threadIdx.x, 256);
@@ -2935,7 +2945,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
             __shared__ uint32_t s_x[GRP_NC * 80 * 9];
             const block_q8_1* xs = reinterpret_cast<const block_q8_1*>(s_x);
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
-                const uint8_t* gp = (const uint8_t*) grp_ptr[g];
+                const uint8_t* gp = STRATA_GBLOB(grp_ptr[g]);
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
                 if (gp == nullptr) {
@@ -2999,7 +3009,7 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {   // the group stride, as native_gu_kernel
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (blob == nullptr) {
             iq_record_null_expert();
             if (lane == 0) for (int e = e0; e < e1; ++e) dst[(size_t) e * L.n_ff + r] = 0.0f;
@@ -3089,7 +3099,7 @@ __global__ void __launch_bounds__(256) native_down_kernel(const unsigned long lo
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {   // as native_gu_kernel
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (blob == nullptr) {
             iq_record_null_expert();
             if (lane == 0) for (int e = e0; e < e1; ++e) out[(size_t) ent_dst[e] * L.n_embd + r] = 0.0f;
@@ -3142,7 +3152,7 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                 if (blob == nullptr) {
                     iq_record_null_expert();
                     iq_zero_down_rows(out, ent_dst, (int) L.n_embd, (int) blockIdx.x * 32, 32, e0, e1, threadIdx.x, 256);
@@ -3200,7 +3210,7 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* gp = (const uint8_t*) grp_ptr[g];
+                const uint8_t* gp = STRATA_GBLOB(grp_ptr[g]);
                 if (gp == nullptr) {
                     iq_record_null_expert();
                     for (int rc = blockIdx.x; rc * 32 < L.n_embd; rc += gridDim.x) {
@@ -3257,7 +3267,7 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                 if (blob == nullptr) {
                     iq_record_null_expert();
                     iq_zero_down_rows(out, ent_dst, (int) L.n_embd, (int) blockIdx.x * 32, 32, e0, e1, threadIdx.x, 256);
@@ -3309,7 +3319,7 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
             for (int g = blockIdx.y; g < ng; g += gridDim.y) {
                 const int e0 = grp_start[g], e1 = grp_start[g + 1];
                 if (e0 >= e1) continue;
-                const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+                const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
                 if (blob == nullptr) {
                     iq_record_null_expert();
                     iq_zero_down_rows(out, ent_dst, (int) L.n_embd, (int) blockIdx.x * 16, 16, e0, e1, threadIdx.x, 256);
@@ -3359,7 +3369,7 @@ __global__ void __launch_bounds__(256) native_down_multi_kernel(const unsigned l
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {   // the group stride, as native_gu_kernel
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (blob == nullptr) {
             iq_record_null_expert();
             iq_zero_down_rows(out, ent_dst, (int) L.n_embd, (int) blockIdx.x * 8, 8, e0, e1, threadIdx.x, 256);
@@ -3639,7 +3649,7 @@ __global__ void __launch_bounds__(256, MINB) expdec_gu_kernel(
     const int nrow = 2 * (int) L.n_ff, n_ff = (int) L.n_ff;
     const int row_base = blockIdx.x * rb;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
         if (blob == nullptr) {
@@ -3862,7 +3872,7 @@ __global__ void __launch_bounds__(256, STRATA_EXPDEC_MINB) expdec_down_kernel(co
     const int nrow = (int) L.n_embd;
     const int row_base = blockIdx.x * rb;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
-        const uint8_t* raw_blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* raw_blob = STRATA_GBLOB(grp_ptr[g]);
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
         if (raw_blob == nullptr) {
@@ -3930,7 +3940,7 @@ __global__ void __launch_bounds__(256, 4) sm86_down_iq4nl_clean_kernel(const uns
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (blob == nullptr) {
             iq_record_null_expert();
             iq_zero_down_rows(out, ent_dst, (int) L.n_embd, (int) blockIdx.x * 32, 32, e0, e1, tid, 256);
@@ -4045,7 +4055,7 @@ __global__ void __launch_bounds__(512) native_gu_swiglu_kernel(const unsigned lo
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (blob == nullptr) {
             iq_record_null_expert();
             iq_zero_hq_tile(hq, (int) (L.n_ff / 32), (int) blockIdx.x, e0, e1, threadIdx.x, 512);
@@ -4897,7 +4907,7 @@ __global__ void __launch_bounds__(256) s26_gu_l_kernel(const unsigned long long*
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row0 = blockIdx.x * GU_ROWS * RPW + warp;
     const bool live = row0 + GU_ROWS * (RPW - 1) < 2 * L.n_ff;
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 < e1) {
@@ -4997,7 +5007,7 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int r0 = blockIdx.x * 8 * RPW + warp;
     const bool live = r0 + 8 * (RPW - 1) < L.n_embd;
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 < e1) {
@@ -5168,7 +5178,7 @@ __global__ void __launch_bounds__(256) s27_gu_kernel(const unsigned long long* _
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int row0 = blockIdx.x * GU_ROWS * RPW + warp;
     const bool live = row0 + GU_ROWS * (RPW - 1) < 2 * L.n_ff;
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 < e1) {
@@ -5267,7 +5277,7 @@ __global__ void __launch_bounds__(256) s27_down_kernel(const unsigned long long*
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
     const int r0 = blockIdx.x * 8 * RPW + warp;
     const bool live = r0 + 8 * (RPW - 1) < L.n_embd;
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 < e1) {
@@ -6320,7 +6330,7 @@ __global__ void __launch_bounds__(256) nib_gu_kernel(const unsigned long long* _
     const int r = is_up ? row - (int) nibk::kNFf : row;
     float* dst = is_up ? up : gate;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
-        const uint8_t* slot = (const uint8_t*) grp_ptr[g];
+        const uint8_t* slot = STRATA_GBLOB(grp_ptr[g]);
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         if (e0 >= e1) continue;
         if (slot == nullptr) {
@@ -7244,7 +7254,7 @@ __global__ void __launch_bounds__(256) native_gu_amd_kernel(const unsigned long 
                                                             float* __restrict__ gate, float* __restrict__ up) {
     const int g = blockIdx.y;
     if (g >= *n_groups) return;
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int nb = (int) (L.n_embd / Fmt<TG>::qk), xb = (int) (L.n_embd / 32);
     const int e0 = grp_start[g], e1 = grp_start[g + 1];
     if (e0 >= e1) return;
@@ -7308,7 +7318,7 @@ __global__ void __launch_bounds__(256) native_down_amd_kernel(const unsigned lon
                                                               float* __restrict__ out) {
     const int g = blockIdx.y;
     if (g >= *n_groups) return;
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int nb = (int) (L.n_ff / Fmt<TD>::qk), hb = (int) (L.n_ff / 32);
     const int e0 = grp_start[g], e1 = grp_start[g + 1];
     if (e0 >= e1) return;
@@ -7595,7 +7605,7 @@ __global__ void __launch_bounds__(256) native_gu_lds_kernel(const unsigned long 
     const GT* gsrc = GridOf<TG>::src();
     for (int i = tid; i < GridOf<TG>::N; i += 256) sgrid[i] = gsrc[i];
     if constexpr (kStageSigns) stage_iq3xxs_masks((uint32_t*) sgrid, tid, 256);
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int nb = (int) (L.n_embd / F::qk), xb = (int) (L.n_embd / 32);
     const int e0 = grp_start[g], e1 = grp_start[g + 1];
     if (e0 >= e1) return;
@@ -7763,7 +7773,7 @@ __global__ void __launch_bounds__(NT) native_down_lds_kernel(const unsigned long
     if constexpr (MAX_CNT < 99999) { if (e0 >= e1 || (e1 - e0) > MAX_CNT) continue; }
     else if (e0 >= e1) { if constexpr (SKIP_HOT) continue; else return; }
     if constexpr (SKIP_HOT) { if (cold_idx == nullptr && e1 - e0 > 8) continue; }
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         iq_record_null_expert();
         iq_zero_down_rows(out, ent_dst, nrow, (int) blockIdx.x * LDS_RB, LDS_RB, e0, e1, tid, NT);
@@ -8201,7 +8211,7 @@ __global__ void __launch_bounds__(256, 4) native_down_iq3s_r97_kernel(
     for (int i = tid; i < 512; i += 256) sgrid[i] = iq3s_grid[i];
     sgrid[512 + tid] = (uint32_t) nib_mask((uint32_t) tid);
     sgrid[768 + tid] = (uint32_t) nib_mask((uint32_t) tid >> 4);
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int nrow = (int) L.n_embd;
     const int sub_row = tid >> 4;
     const int t16 = tid & 15;
@@ -8273,7 +8283,7 @@ __global__ void __launch_bounds__(256, 2) native_gu_iq3_r97_kernel(
         sgrid[tid] = iq3xxs_grid[tid];
         stage_iq3xxs_masks(sgrid, tid, 256);
     }
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int hb = (int) (L.n_ff / 32);
     const int r0 = (int) blockIdx.x * 32;
     const int sub = tid >> 4;
@@ -8415,7 +8425,7 @@ __global__ void __launch_bounds__(256, (TD != 22 && TD != 12 && TD != 13) ? 4 : 
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         const int cnt = e1 - e0;
         if (cnt < MIN_CNT || cnt > MAX_CNT) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (cnt <= LNT) {
             const int cn = cnt;
             __syncthreads();
@@ -8588,7 +8598,7 @@ __global__ void __launch_bounds__(256, (TG == 22) ? 2 : 3) native_gu_iq_compact_
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         const int cnt = e1 - e0;
         if (cnt < MIN_CNT || cnt > MAX_CNT) continue;
-        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
         if (cnt <= LNT) {
             const int cn = cnt;
             __syncthreads();
@@ -8884,7 +8894,7 @@ __global__ void __launch_bounds__(NT) native_gu_fused_kernel(const unsigned long
     if constexpr (MAX_CNT < 99999) { if (e0 >= e1 || (e1 - e0) > MAX_CNT) continue; }
     else if (e0 >= e1) { if constexpr (SKIP_HOT) continue; else return; }
     if constexpr (SKIP_HOT) { if (cold_idx == nullptr && e1 - e0 > 8) continue; }
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     if (blob == nullptr) {
         iq_record_null_expert();
         iq_zero_hq_tile(hq, hb, (int) blockIdx.x, e0, e1, tid, NT);
@@ -9967,7 +9977,7 @@ __global__ void __launch_bounds__(256, 2) native_nvfp4_wide_tc_gu_kernel(
         const int e1 = grp_start[grp + 1];
         if (e0 >= e1) continue;
 
-        const uint8_t* const blob = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(grp_ptr[grp]));
+        const uint8_t* const blob = STRATA_GBLOB(static_cast<uintptr_t>(grp_ptr[grp]));
         if (blob == nullptr) {
             iq_record_null_expert();
             iq_zero_hq_tile(hq, HB, m_tile, e0, e1, tid, 256);
@@ -10128,7 +10138,7 @@ __global__ void __launch_bounds__(256, 2) native_nvfp4_wide_tc_down_kernel(
         const int e1 = grp_start[grp + 1];
         if (e0 >= e1) continue;
 
-        const uint8_t* const blob = reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(grp_ptr[grp]));
+        const uint8_t* const blob = STRATA_GBLOB(static_cast<uintptr_t>(grp_ptr[grp]));
         if (blob == nullptr) {
             iq_record_null_expert();
             iq_zero_down_rows(out, ent_dst, N_EMBD, m0, 32, e0, e1, tid, 256);
@@ -11105,7 +11115,7 @@ __global__ void __launch_bounds__(128) native_gu_wmma_iq3s_r97_kernel(
         sgrid[768 + i] = (uint32_t) nib_mask((uint32_t) i >> 4);
     }
 
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int nb256 = (int) (L.n_embd >> 8);
     const int xb    = (int) (L.n_embd >> 5);
     const int hb    = (int) (L.n_ff >> 5);
@@ -11259,7 +11269,7 @@ __global__ void __launch_bounds__(128) native_down_wmma_iq3s_r97_kernel(
         sgrid[768 + i] = (uint32_t) nib_mask((uint32_t) i >> 4);
     }
 
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int nb256 = (int) (L.n_ff >> 8);
     const int hb    = (int) (L.n_ff >> 5);
     const int row_w = (int) blockIdx.x * 64 + wave * 16;
@@ -11454,6 +11464,11 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
                            int64_t cap_entries, const void* x_q8_1, void* scratch, float* out, void* stream,
                            int64_t grid_groups) {
     if (cap_groups <= 0 || cap_entries <= 0) return;
+#if defined(STRATA_HIP_GLOBAL_WEIGHTS) && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    static const int global_weights_line = std::fprintf(stderr, "strata: STRATA_HIP_GLOBAL_WEIGHTS (build option): the grouped expert kernels read the weights with global loads "
+                                                                "instead of flat loads (the same bits)\n");
+    (void) global_weights_line;
+#endif
 #if STRATA_EXP_LAYOUTS && defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
     bool s8_converted = false;   // #10584: STRATA_HIP_EXP_STRIDED8 runs strided decode calls as full calls (keeping default down)
     if (grid_groups > 0 && grid_groups < cap_groups && g_exp_mode < 0 && hip_exp_strided8_on()) {
