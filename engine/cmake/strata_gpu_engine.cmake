@@ -1038,6 +1038,12 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   set_tests_properties(iq_multi_parity_kq_swiglu PROPERTIES ENVIRONMENT "STRATA_KQ_SPLIT=1;STRATA_GU_SWIGLU=1")
   add_test(NAME iq_multi_parity_kq_nosub16 COMMAND iq_multi_parity)
   set_tests_properties(iq_multi_parity_kq_nosub16 PROPERTIES ENVIRONMENT "STRATA_KQ_SPLIT=1;STRATA_NO_SUB16_GU=1")
+  # STRATA_Q4_GU_RPW / _SWIGLU_NOH / _GU_IQ4XS (upstream PR #8603): the 2048 x 512 branch of the V2K path against the old kernels
+  foreach(_rpw 1 2)
+    add_test(NAME iq_multi_parity_q4_gu_rpw${_rpw} COMMAND iq_multi_parity)
+    set_tests_properties(iq_multi_parity_q4_gu_rpw${_rpw} PROPERTIES ENVIRONMENT
+                         "STRATA_EXPERT_V2K=1;STRATA_Q4_GU_RPW=${_rpw};STRATA_Q4_SWIGLU_NOH=1;STRATA_Q4_GU_IQ4XS=1")
+  endforeach()
   # the prompt path's DeltaNet recurrence: gdn_rec_kh_kernel against gdn_rec_cols_pipe_kernel, bitwise (GPU,
   # synthetic, no model; --bench adds timings).  NVIDIA only: cp.async and the CUDA occupancy API (not on gfx906)
   if(STRATA_ENABLE_CUDA AND NOT STRATA_HIP_GFX906)

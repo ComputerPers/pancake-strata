@@ -521,6 +521,11 @@ int main(int argc, char** argv) {
     for (int gu : {19, 29, 18, 21})
         for (int dt : {16, 18, 21}) check_grouped_mode8(gu, dt, 2048, 512, s, rng);
     for (int t : {16, 17, 18, 19, 21, 22, 29}) check_mmvq(t, 2048, 67, s, rng);
+    // UD-IQ4_XS's experts at 2048 x 512, and Qwen3.6 UD-Q4_K_XL's again: with STRATA_EXPERT_V2K=1 and one of STRATA_Q4_GU_RPW,
+    // STRATA_Q4_SWIGLU_NOH, STRATA_Q4_GU_IQ4XS set, the old side runs the old kernels and the new side that path
+    for (int dt : {12, 13})
+        if (k::native_expert_supported(23, dt, 2048, 512)) check_grouped(23, dt, 2048, 512, s, rng);
+    for (int gu : {12, 13}) check_grouped(gu, 13, 2048, 512, s, rng);
     if (do_bench) bench(s, rng);
     std::printf("iq_multi_parity: %d failures\n", g_fail);
     cudaStreamDestroy(s);

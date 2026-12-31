@@ -1814,6 +1814,11 @@ template<> struct S27<13> {   // Q5_K
         return vec_dot_q5_K_q8_1_impl_vmmq(r.vl, r.vh, u, sc, m, r.dm, d8);
     }
 };
+template<> struct S27<23> {   // IQ4_XS (STRATA_Q4_GU_IQ4XS): Split<23>'s halves, the terms of Fmt<23>::dot
+    using W = Split<23>::W;
+    __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs) { return Split<23>::load<false>(vbq, kbx, iqs); }
+    __device__ static float apply(const W& r, const block_q8_1* __restrict__ bq8_1, int iqs) { return Split<23>::apply(r, bq8_1, iqs); }
+};
 template<> struct S27<7> {   // Q5_1
     struct W { int vl[VDR_Q5_1]; int qh; half2 dm; };
     __device__ static W load(const void* __restrict__ vbq, int kbx, int iqs) {
@@ -5148,7 +5153,9 @@ __global__ void __launch_bounds__(256) s26_down_l_kernel(const unsigned long lon
 
 
 // S26: swiglu_entries_kernel + quantize_q8_1_kernel in one launch (the same h expression, then the same block quantizer,
-// contraction off so the product cannot fuse into the first sum); h is still written (it is the scratch the old pair used)
+// contraction off so the product cannot fuse into the first sum); h is still written (it is the scratch the old pair used);
+// WH false (STRATA_Q4_SWIGLU_NOH, where nothing reads h): not written
+template<bool WH = true>
 __global__ void s26_swiglu_q8_1_kernel(const float* __restrict__ gate, const float* __restrict__ up, float* __restrict__ h,
                                        block_q8_1* __restrict__ y, long long n) {
 #if defined(__HIPCC__)
@@ -5162,7 +5169,7 @@ __global__ void s26_swiglu_q8_1_kernel(const float* __restrict__ gate, const flo
 #else
     const float xi = __fmul_rn(g / (1.0f + __expf(-g)), up[i]);   // nvcc ignores the clang pragma: the product is rounded by hand, as swiglu_q8_1_entries_kernel does (#5100)
 #endif
-    h[i] = xi;
+    if constexpr (WH) h[i] = xi;
     float amax = fabsf(xi), sum = xi;
 #pragma unroll
     for (int o = 16; o > 0; o >>= 1) {
@@ -5182,7 +5189,7 @@ void s26_launch_l(const NativeExpertLayout& L, int64_t cap_groups, cudaStream_t 
     const dim3 ggu((unsigned) (2 * L.n_ff / (GU_ROWS * RG)), (unsigned) cap_groups);
     s26_gu_l_kernel<LT, LX, RG, SL, TS><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
     if (FQ) {
-        s26_swiglu_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
+        s26_swiglu_q8_1_kernel<true><<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
     } else {
         swiglu_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, nh);
         quantize_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(h, hq, nh);
@@ -5392,7 +5399,7 @@ void s27_launch(const NativeExpertLayout& L, int64_t cap_groups, cudaStream_t s,
                 const block_q8_1* X, float* gate, float* up, float* h, block_q8_1* hq, float* out, long long nh) {
     const dim3 ggu((unsigned) (2 * L.n_ff / (GU_ROWS * RG)), (unsigned) cap_groups);
     s27_gu_kernel<TG, LX, RG, TS><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
-    s26_swiglu_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
+    s26_swiglu_q8_1_kernel<true><<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
     const dim3 gd((unsigned) (L.n_embd / (8 * RD)), (unsigned) cap_groups);
     s27_down_kernel<TD, LX, RD, TS><<<gd, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
 }
@@ -11520,6 +11527,32 @@ bool xtx_expert_shared(const NativeExpertLayout& L, const unsigned long long* gr
 #endif
 }
 
+// Upstream Strata PR #8603 (author MoFaye, MIT as the project; open, not merged): three switches, all off by default and each with the same
+// bits, for the V2K path's branch for experts of 2048 x 512 (Qwen3.6-35B-A3B, Qwen4-35B-A3B):
+//   STRATA_Q4_GU_RPW=1|2     rows per wave of the gate/up kernel (4 unset): more and smaller blocks
+//   STRATA_Q4_SWIGLU_NOH=1   the SwiGLU + q8_1 kernel leaves out its store of h, which nothing on this branch reads
+//   STRATA_Q4_GU_IQ4XS=1     an IQ4_XS gate/up over a Q4_K or Q5_K down takes this branch too
+struct Q4GuOpts { bool any = false, iq4xs = false, noh = false; int rpw = 4; };
+const Q4GuOpts& q4_gu_opts(bool v2k) {
+    static const Q4GuOpts opts = [v2k] {
+        Q4GuOpts o;
+        const auto on = [](const char* v) { return v != nullptr && v[0] == '1' && v[1] == '\0'; };
+        o.iq4xs = on(std::getenv("STRATA_Q4_GU_IQ4XS"));
+        o.noh = on(std::getenv("STRATA_Q4_SWIGLU_NOH"));
+        const char* e = std::getenv("STRATA_Q4_GU_RPW");
+        const int rpw = e != nullptr ? std::atoi(e) : 4;
+        o.rpw = rpw == 1 || rpw == 2 ? rpw : 4;
+        o.any = o.iq4xs || o.noh || o.rpw != 4;
+        const char* needs = v2k ? "" : "; no effect: it needs STRATA_EXPERT_V2K=1";
+        if (e != nullptr && e[0] != '\0' && rpw != o.rpw) std::fprintf(stderr, "strata: STRATA_Q4_GU_RPW=%s ignored (1, 2 or 4)\n", e);
+        if (o.rpw != 4) std::fprintf(stderr, "strata: STRATA_Q4_GU_RPW=%d: the gate/up kernel of 2048 x 512 experts takes %d rows a wave instead of 4 (the same bits%s)\n", o.rpw, o.rpw, needs);
+        if (o.noh) std::fprintf(stderr, "strata: STRATA_Q4_SWIGLU_NOH=1: the SwiGLU kernel of 2048 x 512 experts leaves out a store that nothing reads (the same bits%s)\n", needs);
+        if (o.iq4xs) std::fprintf(stderr, "strata: STRATA_Q4_GU_IQ4XS=1: IQ4_XS gate/up of 2048 x 512 experts runs on the V2K kernel (the same bits%s)\n", needs);
+        return o;
+    }();
+    return opts;
+}
+
 void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* grp_start,
                            const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups,
                            int64_t cap_entries, const void* x_q8_1, void* scratch, float* out, void* stream,
@@ -11651,20 +11684,34 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     // prefer 2-kernel fused EXP_MODE=8 + sub16 down over 3-kernel v2k unless STRATA_EXPERT_V2K=1 was set explicitly.
     const bool halo_skip_v2k = (strata::core::halo_q4_fast() || strata::core::r9700_q4_active()) && std::getenv("STRATA_EXPERT_V2K") == nullptr;
     const bool q36geo = L.n_embd == 2048 && L.n_ff == 512 && L.d_type == 13 && !halo_skip_v2k;
-    if (v2k && L.had_block == 0 && L.tail_off == 0 && (L.gu_type == 12 || L.gu_type == 13) &&
-        (((L.d_type == 7 || L.d_type == 8) && L.n_embd == 2560 && L.n_ff == 640) || q36geo)) {
+    // upstream Strata PR #8603 (MoFaye), three opt-in changes to this path's 2048 x 512 branch, each with the same bits; see q4_gu_opts
+    const Q4GuOpts& q4gu = q4_gu_opts(v2k);
+    // STRATA_Q4_GU_IQ4XS: UD-IQ4_XS's experts too (IQ4_XS gate/up over a Q4_K down; the PR took a Q5_K down only)
+    const bool q4gu_iq4xs = q4gu.iq4xs && L.gu_type == 23 && L.n_embd == 2048 && L.n_ff == 512 && (L.d_type == 12 || L.d_type == 13) && !halo_skip_v2k;
+    if (v2k && L.had_block == 0 && L.tail_off == 0 && !(q4gu.any && g_old_kernels) &&   // (the old kernels are the parity test's reference)
+        (((L.gu_type == 12 || L.gu_type == 13) &&
+          (((L.d_type == 7 || L.d_type == 8) && L.n_embd == 2560 && L.n_ff == 640) || q36geo)) || q4gu_iq4xs)) {
         static const bool ts = [] { const char* v = std::getenv("STRATA_TSUM"); return v && v[0] == '1'; }();
         const long long nh = (long long) cap_entries * L.n_ff;
 #define STRATA_V2K(G, D) s27_launch_ts<G, D>(ts, L, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, X, gate, up, h, hq, out, nh)
-        if (q36geo) {
+        if (q36geo || q4gu_iq4xs) {
             // the gate/up of the V2K path (4 rows per warp, the chunk's activations in LDS) + SwiGLU/q8_1, and the old down kernel:
             // for n_ff 512 the new down kernel measured slower (15.1 vs 13.4 us per layer on gfx1201, R9700)
-            const dim3 ggu((unsigned) (2 * L.n_ff / (GU_ROWS * 4)), (unsigned) cap_groups);
-            if (L.gu_type == 12) s27_gu_kernel<12, true, 4, false><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
-            else s27_gu_kernel<13, true, 4, false><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
-            s26_swiglu_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
+            // (STRATA_Q4_GU_RPW: 4 rows per warp by default, 2 or 1 for more and smaller blocks)
+            const dim3 ggu((unsigned) (2 * L.n_ff / (GU_ROWS * q4gu.rpw)), (unsigned) cap_groups);
+#define STRATA_Q4_GU(G) \
+            if (q4gu.rpw == 4) s27_gu_kernel<G, true, 4, false><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up); \
+            else if (q4gu.rpw == 2) s27_gu_kernel<G, true, 2, false><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up); \
+            else s27_gu_kernel<G, true, 1, false><<<ggu, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up)
+            if (L.gu_type == 12) { STRATA_Q4_GU(12); }
+            else if (L.gu_type == 23) { STRATA_Q4_GU(23); }
+            else { STRATA_Q4_GU(13); }
+#undef STRATA_Q4_GU
+            if (q4gu.noh) s26_swiglu_q8_1_kernel<false><<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
+            else s26_swiglu_q8_1_kernel<true><<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, h, hq, nh);
             const dim3 gd((unsigned) ((L.n_embd + 7) / 8), (unsigned) cap_groups);
-            launch_down<13>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+            if (L.d_type == 12) launch_down<12>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+            else launch_down<13>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
         }
         else if (L.gu_type == 12 && L.d_type == 7) STRATA_V2K(12, 7);
         else if (L.gu_type == 12) STRATA_V2K(12, 8);
