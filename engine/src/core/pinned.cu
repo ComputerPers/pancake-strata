@@ -705,6 +705,16 @@ bool arena_no_register() {
 #endif
 }
 
+uint64_t arena_pin_slice_bytes() {
+#if defined(__linux__)
+    const char* e = std::getenv("STRATA_ARENA_PIN_SLICE_MIB");
+    const long long v = e == nullptr ? 0 : std::atoll(e);
+    return v > 0 ? (uint64_t) v << 20 : 0;
+#else
+    return 0;
+#endif
+}
+
 int arena_pin_cap_gib() {
     const char* e = std::getenv("STRATA_ARENA_PIN_GIB");
     if (e == nullptr || *e == '\0') return -1;
@@ -1344,14 +1354,16 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
         }
 #endif
         const bool capped = !skip_ttm_register && cap > 0 && cap < bytes && bounds.size() >= 2;
-        const cudaError_t e = (skip_ttm_register || capped) ? cudaSuccess :
+        // STRATA_ARENA_PIN_SLICE_MIB: the caller's (small) slices from the start; a cap still ends them early
+        const bool sliced = capped || (arena_pin_slice_bytes() > 0 && !skip_ttm_register && bounds.size() >= 2);
+        const cudaError_t e = (skip_ttm_register || sliced) ? cudaSuccess :
             register_range(*this, base, bytes);
         if (skip_ttm_register) {
             note = "cudaHostRegister skipped (" + cap_why + "); " + note;
-        } else if (!capped && e == cudaSuccess) {
+        } else if (!sliced && e == cudaSuccess) {
             note = "cudaHostRegister PORTABLE ok; " + note;
             registered_bytes = bytes;
-        } else if (bounds.size() >= 2 && (capped || clear_error())) {
+        } else if (bounds.size() >= 2 && (sliced || clear_error())) {
             // Plan v0.3 P5: the whole range is refused, so pin it slice by slice from the start.  The rest stays
             // resident through the working-set lock below.  (P6: slices may differ in size, one per layer.)
             slice_bytes = 1;   // sliced; the uniform constructor records the size
@@ -1366,7 +1378,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
             if (sliced_fallback_needs_wddm_cap(true, capped, env_gib, strata::platform::total_physical_memory(), bytes))
                 limited = sliced_pin_limit(limit, limit_why);
 #elif defined(__linux__) && (defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906))
-            if (!capped && ttm_fallback_cap > 0) {
+            if (!sliced && ttm_fallback_cap > 0) {
                 limited = true;
                 limit = ttm_fallback_cap;
                 limit_why = ttm_fallback_why;
@@ -1411,6 +1423,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
             char gib[32];
             std::snprintf(gib, sizeof gib, "%.1f", (double) limit / (double) (1ull << 30));
             note = (capped ? "cudaHostRegister limited to " + std::to_string(cap >> 30) + " GiB " + cap_why + "; " :
+                    sliced ? "cudaHostRegister in slices (STRATA_ARENA_PIN_SLICE_MIB); " :
                              "cudaHostRegister of the whole arena FAILED (" + std::string(cudaGetErrorString(e)) + "); " +
                              (limited ? "slices capped at " + std::string(gib) + " GiB (" + limit_why +
                                         "; STRATA_ARENA_PIN_GIB=auto; N sets a cap; #243); " : std::string())) +

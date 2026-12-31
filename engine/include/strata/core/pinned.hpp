@@ -29,6 +29,21 @@ enum class PageBacking { LargePages, NormalPages, PinnedByCuda };
 /// -2 for "auto" (Windows: the sliced pin stays below the GPU's shared-memory budget).
 int arena_pin_cap_gib();
 
+/// STRATA_ARENA_PIN_SLICE_MIB=N (opt-in, Linux; 0 when unset): the arena is registered with the GPU in slices of about N MiB
+/// from the start instead of in one range.  On AMD a registered range is a userptr: when the kernel moves one of its pages, the
+/// driver stops the GPU queues and validates that whole range again, so a smaller range means a shorter stop.
+uint64_t arena_pin_slice_bytes();
+/// The slice bounds: the arena [0, end) cut at blob starts only (`blob_starts`, ascending), each slice at least `slice` bytes
+/// except the last.  A cut also has to lie on a 4 KiB page, since two registrations must not share one; a layout with few such
+/// blob starts gets larger slices.  No blob ever lies in two slices, so no copy of one spans two registrations.
+inline std::vector<uint64_t> arena_slice_bounds(const std::vector<uint64_t>& blob_starts, uint64_t end, uint64_t slice) {
+    std::vector<uint64_t> b{0};
+    for (const uint64_t at : blob_starts)
+        if (at < end && at % 4096 == 0 && at >= b.back() + slice) b.push_back(at);
+    b.push_back(end);
+    return b;
+}
+
 /// STRATA_ARENA_LOCK_FIRST: the RAM that must stay free beside a locked arena (the figure the whole-arena registration of #11607
 /// keeps free).  Locked pages can be neither swapped out nor reclaimed, so an arena that takes the last of the RAM would end in an
 /// out-of-memory kill where an unlocked one only gets slower.
@@ -82,6 +97,7 @@ struct PinnedArena {
     /// Plan v0.3 P6: slices of different sizes (one per layer of a native pack), given as their start offsets
     /// followed by the end of the last one.  `slice_starts` holds the registered ones.
     /// `max_pinned_bytes`: optional cap on CUDA registration. 0 preserves the normal unrestricted path.
+    /// STRATA_ARENA_PIN_SLICE_MIB: registered slice by slice, without trying the whole range first.
     /// `shared_file`: on Linux, use a file-backed MAP_SHARED mapping instead of anonymous memory.
     /// `shared_pack_hash` identifies the pack that is allowed to populate that backing.  The file carries a
     /// small header and is refused when its stored hash does not match.  Empty `shared_file` preserves the
