@@ -83,3 +83,12 @@ Rule taken from this: an arm counts only with a log line or a counter that prove
 - `STRATA_SH_STREAM=0 STRATA_SIDE_MIXER=0`, so that every group of `STRATA_XTX_FUSE` can run: loses 5 % in edits. The branches are worth more than the last joins.
 - `STRATA_ADAPT_OVERLAP=1` with `STRATA_VERIFY_DEVICE_HITS=1`: same speed as without the overlap.
 - A test that proved nothing: the first repeatable-text run of `STRATA_VERIFY_DEVICE_HITS` had `--pcie-frac 1` (the repeatable mode's default) and never printed the line that the switch prints when it plans hits. 32 of 32 equal answers there say nothing. Check the start-up line before reading a result.
+
+## Upstream 0.2.48 and the upstream PRs (T-2494 to T-2499)
+
+- `STRATA_Q4_TIER_RESET` (upstream default): about 100 ms more before the first token of a short new conversation. It only buys repeatable answers, so #12802 proposes it on request.
+- `STRATA_SPEC_FIXED=1`: -23 % in edits. Not for daily use.
+- A code comment of ours said that answers differ anyway without SPEC_FIXED. Wrong: the reset does make them repeat. Corrected before publishing and stated in the PR.
+- Speed runs beside other work: an agent downloaded 35 GB during T-2499, so that table has to be measured again. Rule: agents run no tests or downloads while a measurement runs.
+- PRs that were too large: #11390 (1,268 lines) and most of the 27 closed on 12-21/22 were closed for size or conflicts, not after a review of the idea. Rule: at most 600 lines and 15 files, one subject, a few at a time.
+- Coming too late: #11419 (install tiers) and #11390 (grammar) waited until upstream had shipped its own answer to most of the problem. Rule: check a waiting PR against each new release.
