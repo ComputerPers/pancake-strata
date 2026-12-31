@@ -337,6 +337,7 @@ them in the server config's `env`, or in the shell.
 | `STRATA_GDN_CHUNKED=1` | gfx11 | Off | Chunked prompt GDN (next section) |
 | `STRATA_PF_GEMM`, `STRATA_PF_PAD` | gfx11 only | Off | RDNA4 runs neither; the engine does not pad where no kernel reads the stride |
 | `STRATA_RDNA_UNR=1` | gfx11, gfx12, where the RDNA dense decode kernels run (`STRATA_RDNA23=1`, `STRATA_RDNA_Q6K=1`) | Off | Other loop unroll counts for the Q4_K, Q5_K, Q6_K, IQ4_XS and IQ3_S products of a decode step, chosen per format and window width; `=2` uses 2 everywhere. The same output bits. In a kernel benchmark on an RX 7900 XT products of 1 to 4 rows ran up to 61% faster; no end-to-end run yet |
+| `STRATA_INK_LOOKUP=4` | Inkling-2-Mini, every backend | Off | Drafts from text that is already in the conversation, for edits; `STRATA_INK_LOOKUP_MAX` (1 to 7, default 6) caps a window. Every token is still checked by the model. An edit was 17% faster in one screen, just above its noise |
 | `STRATA_HIP_ROUTER_OLD=1` | all HIP | Off | Run the portable MoE router kernel instead of the fast one |
 | `STRATA_PREFILL_WARM=0` | all | On | Turn off the warm-up BF16 and FP16 products run while the expert arena loads |
 | `STRATA_HIP_QUEUE_PRIME=0` | gfx1200, gfx1201, Linux | On | Turn off the ordered opening of two GPU queues at start (it avoids slow starts) |

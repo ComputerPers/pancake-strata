@@ -43098,6 +43098,66 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_INK_LOOKUP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/inkling2/ink_serve.h",
+     "line": 583,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:340"
+   ],
+   "status": "opt-in",
+   "owner": "inkling2",
+   "note": "Inkling-2-Mini, one conversation at a time: N (2 to 16; 1 = 4) = when the last N tokens of a request occurred before, the tokens that followed them are the draft and the drafter is not called. Verified as always. Off by default. One screen on an RX 7900 XT (v0.2.27 line, N 4, n=2): edit decode +17 % with a 16 % control spread, 4K / 32K prompts -0.9 / -3.1 %; not confirmed.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_INK_LOOKUP_MAX",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/inkling2/ink_serve.h",
+     "line": 583,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:340"
+   ],
+   "status": "opt-in",
+   "owner": "inkling2",
+   "note": "With STRATA_INK_LOOKUP: the most draft tokens of a lookup window, 1 to 7 (default 6).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_INK_M1_DNPF",
    "backends": [
     "cuda-hip"
