@@ -81,7 +81,7 @@ __global__ void __launch_bounds__(256) nibx_gu_kernel(const unsigned long long* 
     const int subwarp = threadIdx.x >> 4, t = threadIdx.x & 15;
     const int rb0 = blockIdx.x * RB;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
-        const uint8_t* slot = (const uint8_t*) grp_ptr[g];
+        const uint8_t* slot = STRATA_GBLOB(grp_ptr[g]);
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         const int nt = e1 - e0;
         if (nt <= 0) continue;   // an empty group: nothing to write (block-uniform, no barrier skipped unevenly)

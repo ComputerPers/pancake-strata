@@ -7,7 +7,7 @@
 // (18), IQ3_S (21), IQ2_S (22); down IQ4_NL (20), Q2_0 (42).  `pairs` is a comma list of gu/down type ids ("21/20,16/42")
 // or "all" (the 10 pairs).  `choices` is a comma list of kernel choices:
 //   def                     the default kernels (STRATA_EXPDEC off); the reference for the bitwise check
-//   dec[:r<n>][:d<n>][:b<n>][:w<n>][:x<n>][:g<n>][:h<n>][:m<n>]
+//   dec[:r<n>][:d<n>][:b<n>][:w<n>][:x<n>][:g<n>][:h<n>][:m<n>][:l<n>]
 //                           EXPDEC with r = gate/up rows per lane (1, 2), d = down rows per lane (1, 2, 4), b = the
 //                           gate/up kernel's min blocks per SM (2 | 4), w = 1 EXPDEC for the down too (the engine's
 //                           default is the gate/up only), x = 1 also for the IQ4_NL down, g / h = gate/up / down rows
@@ -78,10 +78,11 @@ K::NativeExpertExpdecParams resolve_choice_params(const K::NativeExpertExpdecPar
     if (c.p.gu_rows_per_block >= 0) p.gu_rows_per_block = c.p.gu_rows_per_block;
     if (c.p.down_rows_per_block >= 0) p.down_rows_per_block = c.p.down_rows_per_block;
     if (c.p.min_blocks > 0) p.min_blocks = c.p.min_blocks;
+    if (c.p.lut_dup >= 0) p.lut_dup = c.p.lut_dup;
     return p;
 }
 
-// "def" | "dec[:r<n>][:d<n>][:b<n>][:x<n>][:g<n>][:h<n>][:m<n>]"; false on anything else
+// "def" | "dec[:r<n>][:d<n>][:b<n>][:x<n>][:g<n>][:h<n>][:m<n>][:l<n>]"; false on anything else
 bool parse_choice(const std::string& s, Choice& c) {
     c = Choice{};
     c.name = s;
@@ -105,6 +106,7 @@ bool parse_choice(const std::string& s, Choice& c) {
             case 'g': if (v < 0) return false; c.p.gu_rows_per_block = v; break;
             case 'h': if (v < 0) return false; c.p.down_rows_per_block = v; break;
             case 'm': if (v <= 0) return false; c.p.min_blocks = v; break;
+            case 'l': if (v != 0 && v != 8 && v != 16) return false; c.p.lut_dup = v; break;   // STRATA_IQ_LUT_DUP: IQ2_XXS codebook copies
             default: return false;
         }
         i = j;
@@ -395,7 +397,7 @@ int main(int argc, char** argv) {
     for (const std::string& s : split_commas(argc > 5 ? argv[5] : "def,dec,dec:r2,dec:b4,dec:r2:b4")) {
         Choice c;
         if (!parse_choice(s, c)) {
-            std::printf("expdec_bench: choice '%s' is not def or dec[:r<1|2>][:d<1|2|4>][:b<2|4>][:x<0|1>][:g<n>][:h<n>][:m<n>]\n", s.c_str());
+            std::printf("expdec_bench: choice '%s' is not def or dec[:r<1|2>][:d<1|2|4>][:b<2|4>][:x<0|1>][:g<n>][:h<n>][:m<n>][:l<0|8|16>]\n", s.c_str());
             return 1;
         }
         choices.push_back(c);

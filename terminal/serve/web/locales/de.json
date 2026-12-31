@@ -234,6 +234,7 @@
   "model.unloadingTitle": "Das Modell wird entladen",
   "model.unsupported": "Entladen ist nicht verfügbar",
   "model.waiting": "Warten auf den Server",
+  "prefill.notice": "Was Sie hier tippen, wird schon vor dem Drücken auf Senden an den Server geschickt, damit er es vorab lesen kann.",
   "pending.afterTool": "Wartet, bis das Werkzeug fertig ist, dann wird gesendet: „{text}“",
   "pending.cutting": "Die Antwort wird gestoppt, dann wird gesendet: „{text}“",
   "pending.one": "Eine Nachricht wartet bereits",

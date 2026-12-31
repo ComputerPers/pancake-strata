@@ -201,6 +201,7 @@ bool conversation_session_zero_prefix(SessionState& s, const ModelGeometry& g, i
 #endif
 #include "strata/core/native_dense.hpp"
 #include "strata/program/adapt_cost_guard.hpp"
+#include "strata/kernels/cpu/iq_avx2.hpp"   // STRATA_CPU_IQ3S_MULTIROW: the start line and the per-request counters
 #include "strata/program/adapt_decay.hpp"
 #include "strata/program/kmiss_tier.hpp"   // STRATA_ADAPT_KMISS (LEADS.md Z14, MOD_PLAN item 14)
 #include "strata/program/prompt_tail.hpp"   // STRATA_PROMPT_TAIL (LEADS.md Part Q2)
@@ -239,6 +240,7 @@ bool conversation_session_zero_prefix(SessionState& s, const ModelGeometry& g, i
 #include "strata/program/prefill_plan.hpp"
 #include "strata/program/draft_kv_plan.hpp"
 #include "strata/program/fork_checkpoint.hpp"   // STRATA_FORK_CKPT
+#include "strata/program/tune_line.hpp"   // STRATA_TUNE
 #include "strata/program/message_boundary.hpp"
 #ifdef STRATA_Q4_LITE
 #include "strata/program/root_boundary.hpp"
@@ -24760,6 +24762,9 @@ int main(int argc, char** argv) {
                                  "(up to x%d) - %s\n", cgd.cfg().mode, 100.0 * cgd.cfg().share, cgd.cfg().lo, cgd.cfg().mult_max,
                          cgd.cfg().mode == 2 ? "in every mode" : "with the experts resident in RAM only");
         const auto cg_live = [&] { return cgd.on() && adapt_active_slots <= 1 && cgd.active(src.complement_ready()); };
+#ifdef STRATA_NATIVE_EXPERTS
+        const int iq3s_mr = strata::kernels::cpu::iq3s_mr_mode();   // STRATA_CPU_IQ3S_MULTIROW (off by default; iq_avx2.hpp): its start line, then one line per request
+#endif
         // the VRAM tier follows the conversation (the same rule as the speculative loop below)
         auto adapt = [&](const std::vector<float>& usage_all) -> bool {
             if (!pending.empty()) return true;   // the previous swaps are still in flight
@@ -31678,6 +31683,30 @@ int main(int argc, char** argv) {
                          std::chrono::duration<double, std::milli>(Clock::now() - w0).count());
         }
 #endif
+        // STRATA_TUNE=1 (off by default): `TUNE key=value ...` between requests changes a fixed list of settings that are
+        // read each time they are used (strata/program/tune_line.hpp).  Unset: a TUNE line is an unknown line, as before.
+        const bool tune_on = [] {
+            const char* v = ::strata::program::RuntimeConfig::value("STRATA_TUNE");
+            return v != nullptr && std::strcmp(v, "1") == 0;
+        }();
+        const auto tune_now = [&] {
+            ::strata::program::tune::Settings t;
+            t.adapt_every = o.adapt_every;
+            t.adapt_swaps = o.adapt_swaps;
+            t.adapt_decay = o.adapt_decay;
+            t.adapt_min_gain = o.adapt_min_gain;
+            t.spec_min_p = o.spec_min_p;
+            t.pcie_frac = o.pcie_frac;
+            t.prompt_cache = o.prompt_cache;
+            t.prompt_cache_every = o.prompt_cache_every;
+            t.short_read = o.short_read;
+            return t;
+        };
+        ::strata::program::tune::Facts tune_facts;
+        tune_facts.start = tune_now();   // the ceilings: nothing may ask for more than this start sized
+        if (tune_on)
+            std::fprintf(stderr, "strata serve: STRATA_TUNE=1: on: a TUNE line between requests may change adapt_every, adapt_swaps, "
+                                 "adapt_decay, adapt_min_gain, spec_min_p, pcie_frac, prompt_cache, prompt_cache_every, short_read\n");
         for (;;) {
             line_drain_ms = 0.0;
             park_cls = live_cls;   // STRATA_CLASS_POLICY: what the main session holds now is what the next park saves
@@ -31778,6 +31807,37 @@ int main(int argc, char** argv) {
             if (!adapt_tick(true)) {
                 std::printf("ERR an adaptive refill failed\n");
                 return 1;
+            }
+            if (tune_on && ::strata::program::tune::is_tune_line(line)) {   // STRATA_TUNE: not a request
+                std::string reply;
+                bool ok = false;
+                if (batch_on()) {
+                    reply = "not while batch slots are decoding";
+                } else {
+                    tune_facts.adaptive_tier = o.adapt_every > 0 && o.adapt_swaps > 0 && !drive.d.usage.empty();
+                    tune_facts.drafting = use_mtp || use_df2;
+                    tune_facts.pcie_fixed = o.pcie_frac_auto ? "the engine measures the share itself"
+                                            : g_deterministic ? "the deterministic mode fixes the share"
+                                            : reference_slots ? "reference placement needs a share of 1"
+                                            : all_experts_resident ? "every expert is on the GPU" : nullptr;
+                    ::strata::program::tune::Settings t = tune_now();
+                    ok = ::strata::program::tune::apply(line, tune_facts, t, reply);
+                    if (ok) {
+                        o.adapt_every = t.adapt_every;
+                        o.adapt_swaps = t.adapt_swaps;
+                        o.adapt_decay = (float) t.adapt_decay;
+                        o.adapt_min_gain = (float) t.adapt_min_gain;
+                        o.spec_min_p = t.spec_min_p;
+                        o.pcie_frac = t.pcie_frac;
+                        o.prompt_cache = t.prompt_cache;
+                        o.prompt_cache_every = t.prompt_cache_every;
+                        o.short_read = t.short_read;
+                    }
+                }
+                if (ok) std::printf("%s\n", reply.c_str());
+                else std::printf("ERR TUNE: %s\n", reply.c_str());
+                std::fflush(stdout);
+                continue;
             }
             admit_slot = -1;
             bool bgen_rewritten = false, bgen_img = false;
@@ -38533,6 +38593,9 @@ int main(int argc, char** argv) {
             double dt_run = 0, dt_commit = 0, dt_draft = 0;
             double dt_adapt_wait = 0, dt_adapt_join = 0;   // the tier's wait before a window / join after the draft (ms, summed)
             if (cgd.on()) cgd.request_begin();
+#ifdef STRATA_NATIVE_EXPERTS
+            const strata::kernels::cpu::Iq3sMrCounters iq3s_mr_from = iq3s_mr > 0 ? strata::kernels::cpu::iq3s_mr_counters() : strata::kernels::cpu::Iq3sMrCounters{};
+#endif
             const int64_t dt_sw0 = ajob ? a_swapped : adapt_nswaps;
             int64_t dec_windows = 0, dec_T = 0;
             // STRATA_MASK_STATS=1 (plan 3-4): this request's mask windows - MQ exchanges, the average rows asked
@@ -42217,6 +42280,12 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata serve: STRATA_ADAPT_COST_GUARD: %s\n",
                              strata::program::AdaptCostGuard::line(std::min(o.adapt_swaps, cgd.cap()), o.adapt_every * cgd.mult(), cgd.request_cost_pw(),
                                                                    cgd.request_share()).c_str());
+#ifdef STRATA_NATIVE_EXPERTS
+            if (iq3s_mr > 0) {   // STRATA_CPU_IQ3S_MULTIROW: nothing when no IQ3 expert ran on the CPU
+                char mr_buf[512];
+                if (strata::kernels::cpu::iq3s_mr_line(mr_buf, sizeof mr_buf, iq3s_mr_from) > 0) std::fprintf(stderr, "strata serve: %s\n", mr_buf);
+            }
+#endif
             if (dec_timing && dec_windows > 0) {
                 const DecSnap d1 = dec_snap();
                 const double w = (double) dec_windows, L = (double) g.n_layers;

@@ -207,9 +207,12 @@ int native_expert_expdec();
 /// block and down_iq4_nl) keeps the current value.
 /// `down` (STRATA_EXPDEC_DOWN, default 1 on gfx12 for Q2_0 down and 0 elsewhere; STRATA_EXPDEC_DOWN=0/1 overrides):
 /// EXPDEC for the down too; `down_iq4_nl` (STRATA_EXPDEC_D20, default 0) remains opt-in everywhere.
+/// `lut_dup` (STRATA_IQ_LUT_DUP, default off): the IQ2_XXS gate/up kernel's codebook in 16 (or 1) / 8 copies in LDS, the same
+/// bits; 0 = one copy, < 0 keeps the current value.
 struct NativeExpertExpdecParams {
     int gu_rows_per_lane = 0, down_rows_per_lane = 0, gu_min_blocks_per_sm = 0, down_iq4_nl = -1, down = -1;
     int gu_rows_per_block = -1, down_rows_per_block = -1, min_blocks = 0;
+    int lut_dup = -1;
 };
 void native_expert_set_expdec_params(const NativeExpertExpdecParams& p);
 NativeExpertExpdecParams native_expert_expdec_params();

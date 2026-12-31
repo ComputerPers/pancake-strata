@@ -229,6 +229,7 @@
   "model.unloadingTitle": "模型正在卸载",
   "model.unsupported": "无法卸载",
   "model.waiting": "正在等待服务器",
+  "prefill.notice": "你在这里输入的文字会在按下“发送”之前发到服务器，以便提前读取。",
   "pending.afterTool": "等工具完成后发送:“{text}”",
   "pending.cutting": "停止回答后发送:“{text}”",
   "pending.one": "已经有一条消息在等待",

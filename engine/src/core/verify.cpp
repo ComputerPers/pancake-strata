@@ -16,6 +16,9 @@
 #include "strata/core/doorbell_res.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/mmvq_wide_exact.hpp"
+#if defined(STRATA_HAVE_Q5K_HEAD)
+#include "strata/kernels/head_fmt.hpp"
+#endif
 #include "strata/core/verify.hpp"
 #if defined(STRATA_Q4_LITE) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
 #include "strata/core/tp2_comm.hpp"
@@ -340,6 +343,27 @@ inline bool g_sh_q8_reuse() {
 // fork F4 (Eddoursul): 2-4 token dense projections read an interleaved copy of the q8_1 activations (bitwise the same
 // outputs); STRATA_MMVQ_IL=0 keeps native_mmvq's multi-column kernels
 inline bool g_mmvq_il() { static const bool on = [] { const char* v = std::getenv("STRATA_MMVQ_IL"); return v == nullptr || v[0] != '0'; }(); return on; }
+#if defined(STRATA_HAVE_Q5K_HEAD)
+// STRATA_Q5K_HEAD=1 (NVIDIA builds, off by default): the window's head on the kernel of its format (head_fmt.hpp: Q5_K from basalt; IQ4_XS,
+// Q6_K and Q4_K on the same design), 1 to 8 columns, with the bits of native_mmvq's one-column kernel.  False: the kernels below run.  At 3 and
+// 4 columns those three formats stay on native_mmvq_il, which measured faster there (RTX 3060)
+bool q5k_head_window(int type, const void* weights, const void* xq, float* y, int n_in, int n_vocab, int cols, cudaStream_t cs) {
+    static const bool on = [] { const char* v = std::getenv("STRATA_Q5K_HEAD"); return v != nullptr && v[0] == '1'; }();
+    if (!on) return false;
+    const strata::kernels::HeadFmt* const f = strata::kernels::head_fmt(type);
+    static const bool said = [&] {
+        if (f != nullptr) std::fprintf(stderr, "strata verify: STRATA_Q5K_HEAD=1: the output head (ggml type %d) runs on its format's own kernel (the bits of the one-column kernel)\n", type);
+        else std::fprintf(stderr, "strata verify: STRATA_Q5K_HEAD=1 ignored (it serves Q5_K, IQ4_XS, Q6_K and Q4_K heads, not ggml type %d)\n", type);
+        return true;
+    }();
+    (void) said;
+    if (f == nullptr) return false;
+    if (type != 13 && (cols == 3 || cols == 4) && g_mmvq_il() && strata::kernels::native_mmvq_il_supported(type, cols, n_vocab)) return false;
+    if (!f->gemv(weights, xq, y, n_in, n_vocab, cols, cs)) return false;
+    strata::dispatch::kernel(strata::dispatch::kDense, 0, type, n_in, n_vocab, cols);
+    return true;
+}
+#endif
 // STRATA_SELECT_LONG=1 (opt-in): a window graph past select_long_at() cells takes the long-context QSA select
 // (qsa_block_topk_long's multi-CTA top-k through topk_scratch_, qsa_block_scores_long's shuffle-free decode scorer;
 // both compute capability 6.x by default, the same ids and score bits).  Each costs ~6 more kernels a call, which only
@@ -6871,6 +6895,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     } else if (use_bitplane && strata::kernels::vhead_bitplane_argmax(head_->bitplane(), xq_, HT, m_out_ + h0, cs,
                                                                                nf_dst, strata::kernels::kNonfiniteBlocks)) {
                         rec_bitplane = true;
+#if defined(STRATA_HAVE_Q5K_HEAD)
+                    } else if (q5k_head_window(head_->type(), head_->weights(), xq_, hl, (int) N, (int) n_vocab_, (int) HT, cs)) {
+#endif
                     } else if (g_mmvq_il() && strata::kernels::native_mmvq_il_supported(head_->type(), (int) HT, (int) n_vocab_)) {
                         if (HT >= 2) strata::kernels::native_q8_1_interleave(xq_, xil_, (int) N, (int) HT, cs);
                         strata::kernels::native_mmvq_il(head_->type(), head_->weights(), xq_, xil_, hl, (int) N,
