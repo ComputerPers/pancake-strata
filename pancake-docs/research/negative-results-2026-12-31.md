@@ -92,3 +92,4 @@ Rule taken from this: an arm counts only with a log line or a counter that prove
 - Speed runs beside other work: an agent downloaded 35 GB during T-2499, so that table has to be measured again. Rule: agents run no tests or downloads while a measurement runs.
 - PRs that were too large: #11390 (1,268 lines) and most of the 27 closed on 12-21/22 were closed for size or conflicts, not after a review of the idea. Rule: at most 600 lines and 15 files, one subject, a few at a time.
 - Coming too late: #11419 (install tiers) and #11390 (grammar) waited until upstream had shipped its own answer to most of the problem. Rule: check a waiting PR against each new release.
+- `STRATA_TOOL_GUARD` on 0.2.48 (T-2511): 412 requests per arm, no wrong call with or without it, so there was nothing to gain. It cost no measurable speed. Not sent upstream.
