@@ -12092,8 +12092,16 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
 #define STRATA_DOWN_LDS_IQ(T) \
     if (sub64) launch_pdl(native_down_lds_kernel<T, 256, false, true>, gl, dim3(256), sh, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, (const int32_t*) nullptr); \
     else STRATA_DOWN_LDS_PDL(T)
-#else
+#elif defined(STRATA_HIP_GFX906)
 #define STRATA_DOWN_LDS_IQ(T) STRATA_DOWN_LDS_PDL(T)
+#else
+        // STRATA_HIP_IQ_DOWN_SUB8=1 (wave32 Radeon, opt-in): the same 8-lane rows; without them the 16 calls of an FF 512 row
+        // take 16 lanes.  The same sums in the same tree
+        static const bool iq_sub8_env = env_on("STRATA_HIP_IQ_DOWN_SUB8");
+        const bool iq_sub8 = iq_sub8_env && L.n_ff == 512 && L.n_embd % 64 == 0;
+#define STRATA_DOWN_LDS_IQ(T) \
+    if (iq_sub8) launch_pdl(native_down_lds_kernel<T, 256, false, true>, gl, dim3(256), sh, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out, (const int32_t*) nullptr); \
+    else STRATA_DOWN_LDS_PDL(T)
 #endif
         switch (L.d_type) {
             case 8:  if (halo_sub512) STRATA_DOWN_LDS_PDL_H(8); else STRATA_DOWN_LDS_PDL(8); break;

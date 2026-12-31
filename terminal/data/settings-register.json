@@ -28417,6 +28417,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_HIP_IQ_DOWN_SUB8",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/iq_kernels.cu",
+     "line": 12100,
+     "backend": "hip",
+     "fn": "env_on"
+    }
+   ],
+   "parse": "int",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:335"
+   ],
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "wave32 Radeon: the grouped expert down kernel gives an IQ2/IQ3 row of FF 512 (16 calls) eight lanes instead of sixteen, as STRATA_IQ_SUB64 does on CUDA and gfx906 does for IQ3_XXS. The same sums in the same tree.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_HIP_KV_FP8_SMALL",
    "backends": [
     "hip"

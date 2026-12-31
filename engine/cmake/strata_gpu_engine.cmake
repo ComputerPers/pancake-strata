@@ -1168,6 +1168,11 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   target_link_libraries(mmvf_rows_parity PRIVATE strata_kernels ${_strata_gpu_runtime_target})
   add_test(NAME mmvf_rows_parity COMMAND mmvf_rows_parity)
   set_tests_properties(mmvf_rows_parity PROPERTIES ENVIRONMENT "STRATA_MMVF_ROWS=1" TIMEOUT 120)
+  if(STRATA_ENABLE_HIP AND NOT STRATA_HIP_GFX906)
+    # the IQ down rows of FF 512 on 8 lanes, bitwise as the launches before
+    add_test(NAME native_grouped_iq_down_sub8 COMMAND native_grouped_parity)
+    set_tests_properties(native_grouped_iq_down_sub8 PROPERTIES ENVIRONMENT "STRATA_HIP_IQ_DOWN_SUB8=1;STRATA_EXP_MODE=7" TIMEOUT 300)
+  endif()
   if(STRATA_HIP_GFX906)
     add_test(NAME native_grouped_fused_parity COMMAND native_grouped_parity)
     set_tests_properties(native_grouped_fused_parity PROPERTIES
