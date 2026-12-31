@@ -2060,7 +2060,7 @@
    "reads": [
     {
      "file": "engine/src/core/pinned.cu",
-     "line": 1055,
+     "line": 1057,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
@@ -2079,7 +2079,7 @@
    ],
    "status": "opt-in",
    "owner": "core",
-   "note": "1 (Linux): the expert arena is mlocked (MLOCK_ONFAULT) before any of it is registered with the GPU driver, so memory compaction does not move its pages and the AMD driver does not stop the GPU queues for them; needs vm.compact_unevictable_allowed=0 (printed) and a large enough memory-lock limit, else it says so and registers as before. Same bits. Unset: off.",
+   "note": "1 (Linux): the expert arena is mlocked (MLOCK_ONFAULT) before any of it is registered with the GPU driver, so memory compaction does not move its pages and the AMD driver does not stop the GPU queues for them; needs vm.compact_unevictable_allowed=0 (printed) and a large enough memory-lock limit; not locked when less than 8 GiB of the free RAM would stay free beside the arena (locked pages cannot be swapped or reclaimed); each refusal is printed and the arena is registered as before. Same bits. Unset: off.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -16774,7 +16774,7 @@
    ],
    "status": "opt-in",
    "owner": "program",
-   "note": "N > 0: when a text prompt shares its first tokens with the live or a parked conversation and leaves it at least N tokens past the last place its read stops at, the read also stops there and saves a checkpoint, so the next prompt that branches there resumes from it (experts outside VRAM: at the last whole prompt chunk before the branch when one fits). One log line per such prompt. One GPU, --prompt-cache 3 or more. Can change the last bits (an extra chunk boundary). Unset or 0: off.",
+   "note": "N > 0: when a text prompt shares its first tokens with the live or a parked conversation and leaves it at least N tokens past the last place its read stops at, the read also stops there and saves a checkpoint, so the next prompt that branches there resumes from it (experts outside VRAM: at the last whole prompt chunk before the branch when one fits). One log line per such prompt. One GPU, --prompt-cache 3 or more. The checkpoint takes one of the --prompt-cache places and, when the conversation is parked, part of --conversation-cache-mib, so older checkpoints and parked conversations can leave earlier. Can change the last bits (an extra chunk boundary). Unset or 0: off.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -69270,7 +69270,7 @@
    "reads": [
     {
      "file": "engine/src/program/generate.cpp",
-     "line": 21503,
+     "line": 21504,
      "backend": "cuda-hip",
      "fn": "value"
     }
