@@ -104,6 +104,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Kinetic](https://github.com/Veloresearch/kinetic) (Apache-2.0), no code taken.
 - The opt-in count of the whole card's free VRAM on Linux (`STRATA_VRAM_FREE=device`, `STRATA_VRAM_LIMIT_MIB`) is from
   [carrotciallo/strata-gfx1100](https://github.com/carrotciallo/strata-gfx1100) (commit `2e4feca98`, MIT).
+- The opt-in `STRATA_WARM_JOIN=1`, which joins the engine's library warm-up thread before `main()` returns (a hang at exit), follows
+  [android-imdad/Carnelian](https://github.com/android-imdad/Carnelian) (commit `5bdd64306`, MIT).
 
 ## License
 

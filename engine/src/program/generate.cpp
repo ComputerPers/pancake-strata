@@ -13174,6 +13174,15 @@ int main(int argc, char** argv) {
     bool io_pf_by_default = false;   // the Linux file-tier defaults turned io prefetch on (no STRATA_IO_PREFETCH given)
 #if defined(STRATA_Q4_LITE)
     strata::program::warmup::Join warm_join;   // an early `return 1` below must not leave the warm-up thread inside cuBLAS while exit() tears it down
+#else
+    // STRATA_WARM_JOIN=1 (opt-in): the same for this build.  g_warm_join alone joins too late: statics that hipBLAS / rocBLAS construct on that
+    // thread are destroyed before it, while the warm-up may still run (an early return), and the process can then hang at exit
+    // (reported on ROCm 10.2, not reproduced here).
+    std::optional<WarmJoin> warm_join;
+    if (const char* e = std::getenv("STRATA_WARM_JOIN"); e != nullptr && std::strcmp(e, "1") == 0) {
+        warm_join.emplace();
+        std::fprintf(stderr, "strata generate: STRATA_WARM_JOIN=1: main() waits for the library warm-up thread before it returns\n");
+    }
 #endif
     {   // the card, and whether this build has code for it (a binary built for other GPUs fails at its first kernel
         // otherwise, after the whole expert arena has loaded) - before the arena starts loading
