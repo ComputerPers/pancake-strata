@@ -4,11 +4,13 @@
 // The server reads the schemas and sends what a call may hold (`tool_guard=` on GEN, the text begin() takes):
 //     <call>:<think>!<function>;<function>...      the ids of <tool_call> and, inside the thinking, of </think> (else -1)
 //     <function> = <name>*  or  <name>[,<parameter>...]      * : only the name is held, its parameters are free
-//     <parameter> = <name>[:r]                               r : required
+//     <parameter> = <name>[:<kinds>[:<word>|...]]            r : required; the value is an integer (i), a number (n) or one
+//                                                            of the words (w); free without any of the three
+// with every word percent-encoded.
 // From the <tool_call> token on, a byte-level walk follows
 //     <function=NAME> <parameter=NAME> VALUE </parameter> ... </function> </tool_call>
 // and scan() names the first token that leaves it; the caller draws that row again under mask() (Verifier::redraw_row).
-// Outside a call, inside a value, and behind a <tool_call> that no `<` follows (an answer that shows the tag), all is free.
+// Outside a call, inside a free value, and behind a <tool_call> that no `<` follows (an answer that shows the tag), all is free.
 #pragma once
 #include <bitset>
 #include <cstdint>
@@ -41,8 +43,13 @@ public:
             f.tag = "<function=" + parts[0] + ">";
             for (size_t i = 1; i < parts.size(); ++i) {
                 const std::vector<std::string> field = split(parts[i], ':');
-                if (field.size() > 1 && field[1] != "r") { err = "an unknown kind of parameter"; return false; }
-                f.parameters.push_back({"<parameter=" + field[0] + ">", field.size() > 1});
+                const std::string kinds = field.size() > 1 ? field[1] : "";
+                if (kinds.find_first_not_of("rinw") != std::string::npos) { err = "an unknown kind of parameter"; return false; }
+                const auto has = [&](char k) { return kinds.find(k) != std::string::npos; };
+                Parameter p{"<parameter=" + field[0] + ">", has('r'), has('i'), has('n'), {}};
+                if (has('w') && field.size() > 2)
+                    for (const std::string& w : split(field[2], '|')) p.words.push_back(decoded(w));
+                f.parameters.push_back(std::move(p));
             }
             if (parts[0].empty() || f.parameters.size() > kMaxParameters) { err = "a bad function"; return false; }
             functions_.push_back(std::move(f));
@@ -83,20 +90,26 @@ public:
     int64_t calls = 0, redraws = 0;
 private:
     static constexpr size_t kMaxParameters = 256;
-    static constexpr int kMaxRun = 64;   // whitespace between two parts may not go on for ever
-    struct Parameter { std::string tag; bool required; };                                    // <parameter=NAME>
+    static constexpr int kMaxRun = 64;   // whitespace between two parts, and the characters of a number: neither may go on for ever
+    struct Parameter {
+        std::string tag;                 // <parameter=NAME>
+        bool required, integer, number;
+        std::vector<std::string> words;
+        bool free() const { return !integer && !number && words.empty(); }
+    };
     struct Function { std::string tag; bool open = false; std::vector<Parameter> parameters; };   // <function=NAME>
-    enum class At : uint8_t { Idle, Name, Body, Value, CallEnd, Free };
+    enum class At : uint8_t { Idle, Name, Body, Value, CallEnd, Free, Typed, Word, Number, ValueEnd };
     struct State {
         At at = At::Idle;
         bool after_value = false;  // Body: a value's </parameter> was just read; it may have been part of the value
-        uint8_t k = 0;             // Value, Free: matched bytes of the tag that ends it
-        int run = 0, function = 0;
+        uint8_t k = 0;             // Value, Free: matched bytes of the tag that ends it.  Number: where in it (see number())
+        int run = 0, function = 0, parameter = 0;
         std::bitset<kMaxParameters> used;
-        std::string buf;           // the tag being written
+        std::string buf;           // the tag or word being written
     };
 
     static bool space(char c) { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; }
+    static bool digit(char c) { return c >= '0' && c <= '9'; }
     /// Whether buf + c begins `full`.
     static bool begins(std::string_view full, const std::string& buf, char c) {
         return full.size() > buf.size() && full[buf.size()] == c && full.substr(0, buf.size()) == buf;
@@ -108,6 +121,16 @@ private:
             else out.back() += c;
         return out;
     }
+    static std::string decoded(const std::string& s) {
+        std::string out;
+        for (size_t i = 0; i < s.size(); ++i)
+            if (s[i] == '%' && i + 2 < s.size()) {
+                out += (char) std::strtol(s.substr(i + 1, 2).c_str(), nullptr, 16);
+                i += 2;
+            } else out += s[i];
+        return out;
+    }
+    const Parameter& parameter(const State& s) const { return functions_[(size_t) s.function].parameters[(size_t) s.parameter]; }
     bool ends(int64_t id) const {
         for (const int64_t e : ends_) if (e == id) return true;
         return false;
@@ -131,7 +154,7 @@ private:
     }
 
     bool step(State& s, char c) const {
-        const char* tag = s.at == At::Value ? "</parameter>" : "</tool_call>";
+        const char* tag = s.at == At::Value || s.at == At::ValueEnd ? "</parameter>" : "</tool_call>";
         bool found = false;
         switch (s.at) {
         case At::Idle: return true;
@@ -153,11 +176,27 @@ private:
             s.k = (uint8_t) (c == tag[s.k] ? s.k + 1 : c == '<' ? 1 : 0);   // (either tag has one '<')
             if (tag[s.k] == '\0') { s.after_value = true; go(s, s.at == At::Value ? At::Body : At::Idle); }
             return true;
-        case At::CallEnd:
+        case At::Typed:
+            if (space(c)) return ++s.run <= kMaxRun;
+            if ((parameter(s).integer || parameter(s).number) && (digit(c) || c == '-')) {
+                go(s, At::Number);
+                s.k = c == '-' ? 0 : c == '0' ? 1 : 2;
+                return true;
+            }
+            go(s, At::Word);
+            return step(s, c);
+        case At::Word:
+            for (const std::string& w : parameter(s).words)
+                if (begins(w, s.buf, c)) { s.buf += c; return true; }
+            for (const std::string& w : parameter(s).words)
+                if (w == s.buf) { go(s, At::ValueEnd); return step(s, c); }
+            return false;
+        case At::Number: return number(s, c);
+        case At::ValueEnd: case At::CallEnd:
             if (s.buf.empty() && space(c)) return ++s.run <= kMaxRun;
             if (!begins(tag, s.buf, c)) return false;
             s.buf += c;
-            if (s.buf == tag) go(s, At::Idle);
+            if (s.buf == tag) { s.after_value = false; go(s, s.at == At::ValueEnd ? At::Body : At::Idle); }
             return true;
         }
         return false;
@@ -179,7 +218,8 @@ private:
             found = true;
             if (p.tag.size() != s.buf.size() + 1) continue;
             s.used.set(i);
-            go(s, At::Value);
+            s.parameter = (int) i;
+            go(s, p.free() ? At::Value : At::Typed);
             return true;
         }
         if (complete && begins("</function>", s.buf, c)) {
@@ -194,6 +234,20 @@ private:
         go(s, At::Value);
         s.k = k;
         return true;
+    }
+
+    /// k: 0 after '-', 1 a leading 0, 2 whole digits, 3 after '.', 4 decimals, 5 after e, 6 after e+, 7 the exponent's digits
+    bool number(State& s, char c) const {
+        const bool real = parameter(s).number;
+        int k = -1;
+        if (digit(c)) k = s.k == 0 ? (c == '0' ? 1 : 2) : s.k == 1 ? -1 : s.k == 2 ? 2 : s.k <= 4 ? 4 : 7;
+        else if (c == '.' && real && (s.k == 1 || s.k == 2)) k = 3;
+        else if ((c == 'e' || c == 'E') && real && (s.k == 1 || s.k == 2 || s.k == 4)) k = 5;
+        else if ((c == '+' || c == '-') && s.k == 5) k = 6;
+        if (k >= 0) { s.k = (uint8_t) k; return ++s.run <= kMaxRun; }
+        if (s.k != 1 && s.k != 2 && s.k != 4 && s.k != 7) return false;
+        go(s, At::ValueEnd);
+        return step(s, c);
     }
 
     std::vector<Function> functions_;

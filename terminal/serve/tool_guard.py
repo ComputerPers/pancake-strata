@@ -2,27 +2,82 @@
 
 The masks of serve/constrain.py free the turn once a tool call has opened.  Here the server turns the tools into a short
 text, `tool_guard=` on GEN, and the engine follows each call with it (program/tool_guard.hpp has the format): a token that
-leaves it is drawn again from those that stay.  Held: the tool's name, the parameters' names (each once), the required ones.
+leaves it is drawn again from those that stay.  Held: the tool's name, the parameters' names (each once), the required ones,
+and the values of the types integer, number, boolean and null and of enum / const; any other value is free.
 A tool that lists `properties` and says nothing about others takes only those; with `additionalProperties` other than false,
 or arguments that are not one plain object, only its name is held.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 from typing import NamedTuple
+from urllib.parse import quote, unquote
 
 from serve import constrain
 from serve.frontend import CALL_START, OutputParser
 
 KEY = "_strata_tool_guard"          # the sampling dict's key (a Spec: a client's own value under it is never one)
-MAX_PARAMETERS = 256
+MAX_PARAMETERS, MAX_WORDS, MAX_DEPTH = 256, 256, 4
 _NAME = re.compile(r"[A-Za-z0-9_.-]{1,100}")
 _WIDER = ("$ref", "anyOf", "oneOf", "allOf", "patternProperties")
 
 
 class Spec(str):
     """The text of one pass's guard."""
+
+
+def _words(values) -> list[str] | None:
+    """An enum's values as a call's tags write them; None: one they cannot write so that it is read back as itself."""
+    out = []
+    for v in values if isinstance(values, list) and 0 < len(values) <= MAX_WORDS else [""]:
+        if v is None or isinstance(v, bool):
+            out += [json.dumps(v), str(v)]                  # the parser reads the Python spelling too
+        elif isinstance(v, int) or (isinstance(v, str) and v and v == v.strip() and "<" not in v):
+            out.append(str(v))
+        else:
+            return None
+    return out
+
+
+def _value(schema, root, depth=0) -> tuple[set, list[str]] | None:
+    """A parameter's schema -> (kinds, words) as the engine reads them; None: a free value.  `root` holds what a $ref names."""
+    if not isinstance(schema, dict) or depth > MAX_DEPTH or "allOf" in schema or "not" in schema:
+        return None
+    if "$ref" in schema:                                    # its target alone; what stands beside it only narrows
+        at = root
+        for part in str(schema["$ref"]).split("/")[1:]:
+            at = at.get(unquote(part).replace("~1", "/").replace("~0", "~")) if isinstance(at, dict) else None
+        return _value(at, root, depth + 1) if str(schema["$ref"]).startswith("#/") else None
+    if "const" in schema or "enum" in schema:
+        words = _words([schema["const"]] if "const" in schema else schema["enum"])
+        return None if words is None else (set(), words)
+    kinds, words, types = set(), [], schema.get("type")
+    parts = schema.get("anyOf") or schema.get("oneOf")
+    if types is None and isinstance(parts, list):           # an optional value: any of them
+        for part in parts:
+            found = _value(part, root, depth + 1)
+            if found is None:
+                return None
+            kinds, words = kinds | found[0], words + found[1]
+        return kinds, words
+    for t in types if isinstance(types, list) and types else [types]:
+        if t in ("integer", "number"):
+            kinds.add(t[0])
+        elif t in ("boolean", "null"):
+            words += _words([True, False] if t == "boolean" else [None])
+        else:
+            return None
+    return kinds, words
+
+
+def _parameter(name: str, schema, root, required: bool) -> str:
+    kinds, words = _value(schema, root) or (set(), [])
+    if kinds and any(w[0] in "-0123456789" for w in words):  # a word that begins like a number: the engine tells them by that
+        kinds, words = set(), []
+    text = "r" * required + "".join(sorted(kinds)) + "w" * bool(words)
+    return f",{name}" + (f":{text}" if text else "") + (":" + "|".join(quote(w, safe="") for w in words) if words else "")
 
 
 def _function(name: str, params) -> str:
@@ -32,7 +87,8 @@ def _function(name: str, params) -> str:
             or params.get("additionalProperties") not in (None, False) or any(k in params for k in _WIDER)):
         return name + "*"
     required = params.get("required")
-    return name + "".join(f",{p}:r" if isinstance(required, list) and p in required else f",{p}" for p in props)
+    required = required if isinstance(required, list) else []
+    return name + "".join(_parameter(p, schema, params, p in required) for p, schema in props.items())
 
 
 def functions(tools, called=()) -> str | None:
@@ -75,7 +131,10 @@ def for_request(svc, sampling, tools, declared, forced, any_name) -> Guard | Non
     def one(text):
         ids = svc.tok.encode(text, parse_special=True)
         return int(ids[0]) if len(ids) == 1 else None
-    call, text = one(CALL_START), functions(tools, declared)
+    try:
+        call, text = one(CALL_START), functions(tools, declared)
+    except Exception as e:                                  # noqa: BLE001 - a schema nobody thought of: this request runs unguarded
+        return constrain.note_once(f"STRATA_TOOL_GUARD: off for a request: {str(e)[:200]}")
     return Guard(call, one(svc.think_end), text) if call is not None and text else None
 
 
