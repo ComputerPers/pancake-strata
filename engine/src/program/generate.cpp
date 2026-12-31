@@ -21840,6 +21840,13 @@ int main(int argc, char** argv) {
         bool nf_prompt_windows = false, short_read_off_once = false;
         // --short-read's default (64) is a class default where the staged fused entry takes the pieces the windows would otherwise read (Prefill::short_read_default); the user's own value wins
         if (!o.short_read_set) o.short_read = strata::prefill::Prefill::short_read_default(o.short_read);
+#if defined(STRATA_USE_HIP)
+        if (const char* st = ::strata::program::RuntimeConfig::value("STRATA_WMMA_SMALL_T"); st != nullptr && st[0] == '1')
+            std::fprintf(stderr, "strata serve: STRATA_WMMA_SMALL_T=1: prompt products of 9 to 14 tokens go to the matrix cores (other last bits)%s; another line "
+                                 "says when the first one ran\n",
+                         o.short_read >= 14 ? ". The verify windows read a new piece of up to --short-read tokens, so with this value only the last chunk of a longer "
+                                              "prompt can be one: --short-read 8 lets short pieces take it" : "");
+#endif
         std::vector<ConvCheckpoint> checks;
         // KVA: which prefixes of token ids a KVA read approximated, so the draft layer knows, for whatever state a request
         // continues from, the first cell built from a real row (kva_floor.hpp).  Empty without KVA.
