@@ -608,6 +608,7 @@ int main(int argc, char** argv) {
 #endif
         int n = 0;
         if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) { std::printf("no CUDA device: skipped\n"); return 77; }
+        bool gfx11 = false;
 #if defined(__HIPCC__) || defined(__HIP_PLATFORM_AMD__)
         {   // HIP: the Qwen3.6 copy's kernels are gfx12's (native_w11_kernel); another AMD card skips
             cudaDeviceProp prop{};
@@ -618,6 +619,7 @@ int main(int argc, char** argv) {
                 std::printf("the Qwen3.6 fused kernels on HIP are gfx12's, or gfx11's with STRATA_Q36_FUSED_W11=1 (%s: skipped)\n", prop.gcnArchName);
                 return 77;
             }
+            gfx11 = std::strncmp(prop.gcnArchName, "gfx11", 5) == 0;
         }
 #else
         int major = 0;
@@ -659,12 +661,15 @@ int main(int argc, char** argv) {
         }
         cudaStream_t s = nullptr;
         ck(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking), "stream");
+        int checked = 0;
         for (const Pair& p : pairs) {
             if (only ? std::string(p.name).find(only) == std::string::npos : std::strncmp(p.name, "IQD ", 4) == 0) continue;
             if (!fq::native_supported_ext((int) p.gu, (int) p.d)) {
-                if (p.optional) { std::printf("%s: not covered by this build of the Qwen3.6 kernels (skipped)\n", p.name); continue; }
+                if (p.optional || (gfx11 && (p.gu == GGML_TYPE_Q6_K || p.gu == GGML_TYPE_Q8_0))) {   // gfx11 leaves the Q6_K / Q8_0 gate/up to other kernels
+                    std::printf("%s: not covered by this build of the Qwen3.6 kernels (skipped)\n", p.name); continue; }
                 throw std::runtime_error(std::string(p.name) + ": not covered by the Qwen3.6 copy of the kernels");
             }
+            ++checked;
             if (ref) {
                 reference_part(p, s);
                 // the tails and tile edges: a handful of tokens, one token, 130 and 517 tokens (the counts follow the routing)
@@ -677,7 +682,8 @@ int main(int argc, char** argv) {
                 for (int T : chunks) timing_part(p, T, s);
         }
         ck(cudaStreamDestroy(s), "destroy");
-        std::printf("prefill fused MoE (Qwen3.6 shape) parity passed\n");
+        if (checked == 0) throw std::runtime_error("no pair was checked");
+        std::printf("prefill fused MoE (Qwen3.6 shape) parity passed: %d pairs\n", checked);
         return 0;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "prefill fused MoE (Qwen3.6 shape) parity failed: %s\n", e.what());
