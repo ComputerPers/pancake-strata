@@ -23714,6 +23714,7 @@ int main(int argc, char** argv) {
             }
         }
         drive.d.plan = ver.plan_sink();
+        ver.set_standin_source(srcp);   // STRATA_STANDIN_LEARN
         // Foresight swap space (STRATA_FS_SLOTS, or auto-sized compact async layer l+1 DMA ring under STRATA_KQP_SPILL=1)
         std::unique_ptr<strata::core::ForesightSwap> fs_swap;
         {
@@ -42755,6 +42756,7 @@ int main(int argc, char** argv) {
             if (drive.d.mbudget_experts > 0)   // STRATA_MISS_BUDGET, cumulative
                 std::fprintf(stderr, "strata serve: STRATA_MISS_BUDGET: %lld missed experts skipped (%lld entries) since the start\n",
                              (long long) drive.d.mbudget_experts, (long long) drive.d.mbudget_entries);
+            if (const std::string sl = ver.standin_report(); !sl.empty()) std::fputs(sl.c_str(), stderr);   // STRATA_STANDIN_LEARN, cumulative
             if (drive.d.tail_experts > 0)   // STRATA_ROUTE_TAIL_SKIP, cumulative
                 std::fprintf(stderr, "strata serve: route tail skip: %lld missed experts skipped (%lld entries) since the "
                                      "start\n", (long long) drive.d.tail_experts, (long long) drive.d.tail_skipped);
@@ -43882,6 +43884,7 @@ int main(int argc, char** argv) {
         if (adapt_fetch_dma() && o.pcie_mode == "auto") o.pcie_mode = "dma";
         ver.set_pcie_mode(o.pcie_mode == "dma" ? 0 : o.pcie_mode == "direct" ? 1 : 2);
         drive.d.plan = ver.plan_sink();
+        ver.set_standin_source(srcp);   // STRATA_STANDIN_LEARN
         {
             const int64_t total_pairs_cli = g.n_layers * g.n_expert;
             int64_t live_slots_cli = xcache.slots();

@@ -342,9 +342,12 @@ void native_router_topk_logits(const float* logits, int32_t* ids, float* weights
 // (a swap changes the set already picked), but the scan is coalesced (lane j reads f = j, j + 32, ...) and reduced
 // within the warp.  The bits are unchanged: a strictly greater logit wins, the smallest expert index breaks ties,
 // and the softmax is the same expression.
+// LEARN (STRATA_STANDIN_LEARN / _APPLY): `was` gets the expert a stand-in replaced (-1: a kept pick), and a stand-in's weight is
+// multiplied by scale[replaced expert] (null: not).
+template <bool LEARN>
 __global__ void route_resident_k(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
                                  const int32_t* __restrict__ res, int n_tok, float margin, int lo, int hi,
-                                 unsigned long long* __restrict__ stats) {
+                                 unsigned long long* __restrict__ stats, const float* scale, int32_t* was) {
     const int t = blockIdx.x;
     if (t >= n_tok) return;
     const int lane = (int) threadIdx.x;
@@ -352,6 +355,9 @@ __global__ void route_resident_k(const float* __restrict__ logits, int32_t* __re
     int32_t* id = ids + (size_t) t * 10;
     int32_t my[10];
     for (int r = 0; r < 10; ++r) my[r] = id[r];
+    int32_t pick[LEARN ? 10 : 1];
+    if constexpr (LEARN)
+        for (int r = 0; r < 10; ++r) pick[r] = my[r];
     int swaps = 0, tail = 0, before = 0;
     if (lane == 0)
         for (int r = 0; r < 10; ++r) before += res[my[r]] < 0;
@@ -386,9 +392,16 @@ __global__ void route_resident_k(const float* __restrict__ logits, int32_t* __re
         for (int r = 0; r < 10; ++r) m = fmaxf(m, l[my[r]]);
         float ex[10], sum = 0.0f;
         for (int r = 0; r < 10; ++r) { ex[r] = expf(l[my[r]] - m); sum += ex[r]; }
-        for (int r = 0; r < 10; ++r) weights[(size_t) t * 10 + r] = ex[r] / sum;
+        for (int r = 0; r < 10; ++r) {
+            float w = ex[r] / sum;
+            if constexpr (LEARN)
+                if (scale != nullptr && my[r] != pick[r]) w *= scale[pick[r]];
+            weights[(size_t) t * 10 + r] = w;
+        }
     }
     if (lane == 0) {
+        if constexpr (LEARN)
+            for (int r = 0; r < 10; ++r) was[(size_t) t * 10 + r] = my[r] != pick[r] ? pick[r] : -1;
         for (int r = 0; r < 10; ++r) id[r] = my[r];
         if (stats) {
             atomicAdd(stats + 0, (unsigned long long) tail);
@@ -401,8 +414,16 @@ __global__ void route_resident_k(const float* __restrict__ logits, int32_t* __re
 void native_route_resident(const float* logits, int32_t* ids, float* weights, const int32_t* res_layer, int n_tok, float margin,
                            int rank_lo, int rank_hi, unsigned long long* stats, void* stream) {
     if (!stream || n_tok < 1 || !res_layer) throw std::invalid_argument("native_route_resident: bad arguments");
-    route_resident_k<<<(unsigned) n_tok, 32, 0, static_cast<cudaStream_t>(stream)>>>(
-        logits, ids, weights, res_layer, n_tok, margin, rank_lo, rank_hi, stats);
+    route_resident_k<false><<<(unsigned) n_tok, 32, 0, static_cast<cudaStream_t>(stream)>>>(
+        logits, ids, weights, res_layer, n_tok, margin, rank_lo, rank_hi, stats, nullptr, nullptr);
+    const auto error = cudaGetLastError();
+    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+}
+void native_route_resident_learn(const float* logits, int32_t* ids, float* weights, const int32_t* res_layer, int n_tok, float margin,
+                                 int rank_lo, int rank_hi, unsigned long long* stats, const float* scale, int32_t* was, void* stream) {
+    if (!stream || n_tok < 1 || !res_layer || !was) throw std::invalid_argument("native_route_resident_learn: bad arguments");
+    route_resident_k<true><<<(unsigned) n_tok, 32, 0, static_cast<cudaStream_t>(stream)>>>(
+        logits, ids, weights, res_layer, n_tok, margin, rank_lo, rank_hi, stats, scale, was);
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
 }

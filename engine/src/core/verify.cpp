@@ -2383,6 +2383,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         }
         sink_.miss_budget = miss_budget_;
     }
+    if (!standin_init(g, T, err)) return false;   // STRATA_STANDIN_LEARN / _APPLY
     std::fprintf(stderr, "strata verify: window up to %d tokens, %.1f MiB of device buffers%s\n", max_t,
                  (double) count.used / 1048576.0,
                  all_resident_ ? " (100% VRAM resident: zero-doorbell graph)" : "");
@@ -2579,8 +2580,89 @@ const float* Verifier::skip_weights(int first_row) const {
     return miss_budget_ > 0.0f ? h_w_ + (size_t) first_row * ss_->k : nullptr;
 }
 
+Verifier::Standin::~Standin() {
+    learner.reset();
+    if (h_was) cudaFreeHost(h_was);
+    if (h_scale) cudaFreeHost(h_scale);
+}
+
+// STRATA_STANDIN_LEARN=n (every n-th stand-in of STRATA_ROUTE_RESIDENT is a sample) and STRATA_STANDIN_APPLY=1 (the learned scale
+// goes on the stand-in's weight; without a STRATA_STANDIN_LEARN it learns from every 64th)
+bool Verifier::standin_init(const ModelGeometry& g, int64_t T, std::string& err) {
+    const char* v = std::getenv("STRATA_STANDIN_LEARN");
+    const char* a = std::getenv("STRATA_STANDIN_APPLY");
+    const bool apply = a != nullptr && std::atoi(a) != 0;
+    const int every = v != nullptr && std::atoi(v) > 0 ? std::atoi(v) : apply ? 64 : 0;
+    standin_.reset();
+    if (every == 0) return true;
+    const char* off = !(route_resident_cfg().margin > 0.0f)     ? "it needs STRATA_ROUTE_RESIDENT=<margin in logits> above 0; without it no expert is replaced"
+                      : g.n_expert != 512 || ss_->k != 10       ? "it needs a model with 512 experts, 10 a token"
+                      : hits_.d_res == nullptr || all_resident_ ? "no expert is ever missed" : nullptr;
+#if defined(STRATA_GPU_METAL)
+    if (off == nullptr) off = "not on Metal";
+#endif
+    if (off != nullptr) {
+        std::fprintf(stderr, "strata verify: STRATA_STANDIN_LEARN / _APPLY: off: %s\n", off);
+        return true;
+    }
+    auto s = std::make_unique<Standin>();
+    const size_t n = (size_t) (g.n_layers * g.n_expert);
+    if (!mapped((size_t) (T * ss_->k) * 4, (void**) &s->h_was, (void**) &s->m_was) ||
+        (apply && !mapped(n * 4, (void**) &s->h_scale, (void**) &s->m_scale))) {
+        (void) cudaGetLastError();
+        err = "verify: the buffers of STRATA_STANDIN_LEARN could not be allocated " + strata::core::pin_exhausted_hint();
+        return false;
+    }
+    std::fill(s->h_was, s->h_was + T * ss_->k, -1);
+    if (apply) std::fill(s->h_scale, s->h_scale + n, 1.0f);
+    standin_ = std::move(s);
+    std::fprintf(stderr, "strata verify: STRATA_STANDIN_LEARN=%d%s: every %d%s expert that STRATA_ROUTE_RESIDENT replaced is computed on a CPU "
+                         "thread beside its stand-in, %s\n", every, apply ? ", STRATA_STANDIN_APPLY=1 (lossy: changes the output)" : "", every,
+                 every == 1 ? "st" : every == 2 ? "nd" : every == 3 ? "rd" : "th",
+                 apply ? "and the scale that brings the two closest goes on the stand-in's weight" : "to measure how far apart they are");
+    const int64_t E = g.n_expert, N = g.n_embd;
+    Standin* const p = standin_.get();
+    p->learner = std::make_unique<StandinLearner>(g.n_layers, E, N, every, [p, N](int64_t l, int32_t e, const float* x, float* y) {
+        using namespace strata::kernels::cpu;
+        const auto& lay = expert_layout();
+        if (p->src == nullptr || !lay.native || (size_t) l >= lay.fmt.size()) return false;
+        const NativeFmt& f = lay.fmt[(size_t) l];
+        if (f.tail_off != 0 || f.bytes == 0 || f.n_embd != N) return false;
+        thread_local std::vector<uint8_t> blob, act, hq;
+        thread_local std::vector<float> ff;
+        blob.resize(std::max((size_t) lay.blob_bytes(l), f.bytes));
+        act.resize(std::max<size_t>(f.act_bytes, 1));
+        hq.resize(std::max<size_t>(f.h_bytes, 1));
+        ff.resize((size_t) f.n_ff);
+        if (!p->src->copy_blob(l, e, blob.data())) return false;
+        native_quant_act(f, x, act.data());
+        const void* in[1] = {act.data()};
+        float* mid[1] = {ff.data()};
+        native_gu_rows(f, blob.data(), in, 1, mid, 0, (int) f.n_ff);
+        native_quant_h(f, ff.data(), hq.data());
+        in[0] = hq.data();
+        float* out[1] = {y};
+        native_down_rows(f, blob.data(), in, 1, out, 0, (int) N);
+        return true;
+    });
+    return true;
+}
+
+void Verifier::set_standin_source(ExpertSource* src) {
+    for (Verifier* v = this; v != nullptr; v = v->next_)
+        if (v->standin_ != nullptr) v->standin_->src = src;
+}
+
+std::string Verifier::standin_report() const {
+    std::string r;
+    for (const Verifier* v = this; v != nullptr; v = v->next_)
+        if (v->standin_ != nullptr && v->standin_->learner)
+            r += "strata serve: STRATA_STANDIN_LEARN since the start: " + v->standin_->learner->report() + "\n";
+    return r;
+}
+
 void Verifier::init_res_check() {
-    const int32_t* res = remote_opt_ || always_publish_ || miss_budget_ > 0.0f ? nullptr : hits_.d_res;
+    const int32_t* res = remote_opt_ || always_publish_ || publish_all() ? nullptr : hits_.d_res;
 #if defined(STRATA_USE_HIP)
     if (g_doorbell_store) res = nullptr;
 #endif
@@ -5661,6 +5743,12 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         if (route_resident_cfg().margin > 0.0f && NE == 512 && K == 10 && hits_.d_res != nullptr) {
             // STRATA_ROUTE_RESIDENT: after the router, before the plan/doorbell read ids_/w_ (opt-in, changes the output)
             try {
+                if (standin_ != nullptr)   // STRATA_STANDIN_LEARN / _APPLY: the same picks, and which experts they replaced
+                    native_route_resident_learn(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, hits_.d_res + l * g.n_expert, n,
+                                                route_resident_cfg().margin, route_resident_cfg().lo, route_resident_cfg().hi,
+                                                rr_stats_ != nullptr ? rr_stats_ + (n <= 8 ? 4 : 0) : nullptr,
+                                                standin_->m_scale != nullptr ? standin_->m_scale + l * NE : nullptr, standin_->m_was + tb * K, cs);
+                else
                 native_route_resident(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, hits_.d_res + l * g.n_expert, n,
                                       route_resident_cfg().margin, route_resident_cfg().lo, route_resident_cfg().hi,
                                       rr_stats_ != nullptr ? rr_stats_ + (n <= 8 ? 4 : 0) : nullptr, cs);
@@ -5706,7 +5794,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 #endif
             bool rung = false;   // STRATA_XTX_FUSE & 128: the plan's launch published the ids and rang as well
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
-            if (dev_hits && (xtx_fuse() & 128) != 0 && layer_res != nullptr && !g_doorbell_store && remote_opt_ == nullptr && !always_publish_ && miss_budget_ <= 0.0f)
+            if (dev_hits && (xtx_fuse() & 128) != 0 && layer_res != nullptr && !g_doorbell_store && remote_opt_ == nullptr && !always_publish_ && !publish_all())
                 rung = plan_and_ring(ids_ + tb * K, n * (int) K, (int) K, layer_res, (int) g.n_expert, hits_.cache_base,
                                      slot_off_d_, (long long) hits_.blob, plan_ + (size_t) grp * (size_t) (plan_i32_ + 16),
                                      (long long) max_t_ * K, xm, (int64_t) n * N, m_x_ + tb * N, m_ids_ + tb * K, m_seq_, cs);
@@ -5736,11 +5824,12 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             else
 #endif
             // #578: the helper GPUs reduce with the routing weights - publish them; set_always_publish: the rows
-            // whatever the device's residency table says (pipelined windows); STRATA_MISS_BUDGET: the pool reads the weights
+            // whatever the device's residency table says (pipelined windows); STRATA_MISS_BUDGET: the pool reads the weights;
+            // STRATA_STANDIN_LEARN: a row whose misses all got a stand-in is read too
             if (dev_pcie) {
                 doorbell_publish_skip(xm, ids_ + tb * K, (int64_t) n * N, (int64_t) n * K,
                                       m_x_ + tb * N, m_ids_ + tb * K, m_seq_, skip_ + grp, ring, cs);
-            } else if (remote_opt_ || always_publish_ || miss_budget_ > 0.0f)
+            } else if (remote_opt_ || always_publish_ || publish_all())
                 doorbell_publish(xm, ids_ + tb * K, w_ + tb * K, (int64_t) n * N, (int64_t) n * K, m_x_ + tb * N,
                                  m_ids_ + tb * K, m_w_ + tb * K, m_seq_, cs);
             else {
@@ -7779,6 +7868,7 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         err = "verify: solo run() cannot execute on a metadata-only session (use run_slot_rows)";
         return false;
     }
+    if (standin_ != nullptr && standin_->learner && standin_->h_scale != nullptr) (void) standin_->learner->scales(standin_->h_scale);   // STRATA_STANDIN_APPLY
     const bool measure = spec_measure_;
     // Clear this borrow and propagated stage borrows on every exit.
     struct ProposalBorrow {
@@ -8303,6 +8393,8 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         sink_.ecap = ecap_win ? ecap() : -1;
         sink_.ecap_first = std::max(0, ecap_kept - tb);
         sink_.skip_w = dev_pcie_run ? nullptr : skip_weights(tb);   // STRATA_MISS_BUDGET
+        if (standin_ != nullptr && standin_->learner)   // STRATA_STANDIN_LEARN: before the plan lets the GPU go on (it writes these rows again)
+            standin_->learner->moved(l, standin_->h_was + (size_t) tb * ss.k, h_ids_ + (size_t) tb * ss.k, h_x_ + (size_t) tb * g.n_embd, n, ss.k);
         if (pool != nullptr)
             pool(user, h_x_ + (size_t) tb * g.n_embd, h_ids_ + (size_t) tb * ss.k, n, ss.k,
                  h_ymiss_ + (size_t) tb * ss.k * g.n_embd, l);
@@ -12173,6 +12265,8 @@ int Verifier::service(PoolMultiFn pool, void* user, std::string& err) {
         progress_at("verify window (pipelined): the CPU experts of layer", l);
         sink_.ecap = -1;   // (pancake STRATA_VERIFY_ECAP: no decode loop opts a pipelined window in)
         sink_.skip_w = skip_weights(tb);   // STRATA_MISS_BUDGET
+        if (standin_ != nullptr && standin_->learner)   // STRATA_STANDIN_LEARN
+            standin_->learner->moved(l, standin_->h_was + (size_t) tb * ss.k, h_ids_ + (size_t) tb * ss.k, h_x_ + (size_t) tb * g.n_embd, n, ss.k);
         if (pool != nullptr)
             pool(user, h_x_ + (size_t) tb * g.n_embd, h_ids_ + (size_t) tb * ss.k, n, ss.k,
                  h_ymiss_ + (size_t) tb * ss.k * g.n_embd, l);

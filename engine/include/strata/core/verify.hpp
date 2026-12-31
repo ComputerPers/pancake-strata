@@ -32,6 +32,7 @@
 #include "strata/core/layer.hpp"
 #include "strata/core/layer_ar_plan.hpp"
 #include "strata/core/session.hpp"
+#include "strata/core/standin_learn.hpp"
 #include "strata/core/verify_bitplane_state.hpp"
 #include "strata/program/batch_direct_slot.hpp"
 #ifdef STRATA_WITH_LOOP
@@ -49,6 +50,7 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <memory>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -637,6 +639,10 @@ public:
     /// The GPU plan the pool writes each layer (VRAM hits + the PCIe share of the misses); give it to the
     /// dispatch (`ExpertDispatch::plan`) before the first `run`.
     GpuPlanSink* plan_sink() { return &sink_; }
+    /// STRATA_STANDIN_LEARN, after init: where the learner reads the experts, on every stage.  `src` outlives this Verifier.
+    void set_standin_source(ExpertSource* src);
+    /// Its line for the end of a request; empty when it is off.
+    std::string standin_report() const;
     uint32_t* h_flag() const { return h_flag_; }
     /// Plan v0.3 P6: split the window into two token groups and pipeline the CPU experts of one with the GPU work
     /// of the other (default on).  Set before the first `run`.
@@ -876,6 +882,18 @@ private:
     /// publishes the routing weights too, and each pool call gets its rows' (skip_weights).
     float miss_budget_ = 0.0f;
     const float* skip_weights(int first_row) const;
+    /// STRATA_STANDIN_LEARN=n / STRATA_STANDIN_APPLY=1 (opt-in, with STRATA_ROUTE_RESIDENT; core/standin_learn.hpp): null, off.
+    /// was: [T][10] the experts the stand-ins replaced; scale: [layers][512], null without _APPLY.  The learner ends first.
+    struct Standin {
+        int32_t *h_was = nullptr, *m_was = nullptr;
+        float *h_scale = nullptr, *m_scale = nullptr;
+        ExpertSource* src = nullptr;
+        std::unique_ptr<StandinLearner> learner;
+        ~Standin();
+    };
+    std::unique_ptr<Standin> standin_;
+    bool standin_init(const ModelGeometry& g, int64_t T, std::string& err);
+    bool publish_all() const { return miss_budget_ > 0.0f || standin_ != nullptr; }   ///< the host reads every row and the weights
     int ecap_ = -1;                        ///< init: the cap per draft row, -1 off
     bool ecap_next_ = false;               ///< set_ecap_window: the next run's draft rows may be capped
     strata::spec::WindowPolicy wpol_;      ///< STRATA_WINDOW_POLICY (spec/window_policy.hpp, opt-in, changes the output): in place of ecap_, a cap only past the rows the last windows accepted
