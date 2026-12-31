@@ -243,6 +243,7 @@ bool conversation_session_zero_prefix(SessionState& s, const ModelGeometry& g, i
 #include "strata/program/root_boundary.hpp"
 #endif
 #include "strata/program/reply_branch.hpp"
+#include "strata/spec/copy_lane.hpp"
 #include "strata/spec/draft_policy.hpp"
 #include "strata/spec/draft_vocab.hpp"
 #include "strata/spec/window_rule.hpp"
@@ -4986,6 +4987,22 @@ int main(int argc, char** argv) {
                          det && rep ? "--deterministic + STRATA_REPEATABLE=1" : det ? "--deterministic" : "STRATA_REPEATABLE=1",
                          share_note.c_str());
         }
+    }
+    // STRATA_COPY_LANE=1 (opt-in): the parts of the copy lane by one name; a part set by hand keeps its value (spec/copy_lane.hpp).  Before any of
+    // them is read.
+    if (strata::spec::copy_lane::requested(::strata::program::RuntimeConfig::value("STRATA_COPY_LANE"))) {
+        std::string lane;
+        const int n = strata::spec::copy_lane::apply(
+            [](const char* k) { return ::strata::program::RuntimeConfig::value(k); },
+            [&](const char* k, const char* v) {
+#if defined(_WIN32)
+                _putenv_s(k, v);
+#else
+                setenv(k, v, 0);
+#endif
+                lane += std::string(" ") + k + "=" + v;
+            });
+        std::fprintf(stderr, "strata spec: STRATA_COPY_LANE=1 sets %d of its %zu parts:%s\n", n, strata::spec::copy_lane::kPartCount, lane.c_str());
     }
     // Dispatch models with dedicated engines before entering the Flash-Next path.
     for (int i = 1; i + 1 < argc; ++i) {

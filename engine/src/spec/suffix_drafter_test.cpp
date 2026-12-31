@@ -14,6 +14,7 @@
 #include "strata/spec/pack_bpe_codec.hpp"
 #include "strata/spec/draft_copy.hpp"
 #include "strata/spec/draft_policy.hpp"
+#include "strata/spec/copy_lane.hpp"
 #include "strata/spec/copy_prompt_probe.hpp"
 
 #include <algorithm>
@@ -1682,6 +1683,17 @@ void draft_file_tests() {
         check(r.first == 3 && out[0] == 18 && out[2] == 20, "with it the copy goes on in the same file, not at the later place that fits too");
         check(r.second == 6, "a match at the cursor counts four tokens more");
         check(run(true, false, out).first == 0, "no accepted copy, no cursor");
+    }
+    {   // STRATA_COPY_LANE: a part set by hand keeps its value
+        std::vector<std::pair<std::string, std::string>> env = {{"STRATA_SUFFIX_KEEP", "0"}};
+        const auto get = [&](const char* k) -> const char* {
+            for (const auto& e : env) if (e.first == k) return e.second.c_str();
+            return nullptr;
+        };
+        const int n = strata::spec::copy_lane::apply(get, [&](const char* k, const char* v) { env.emplace_back(k, v); });
+        check(n == (int) strata::spec::copy_lane::kPartCount - 1 && std::string(get("STRATA_SUFFIX_KEEP")) == "0", "the lane leaves a set switch alone");
+        check(std::string(get("STRATA_MTP_LOOKUP_SKIP")) == "8", "the lane sets the others");
+        check(strata::spec::copy_lane::requested("1") && !strata::spec::copy_lane::requested("0") && !strata::spec::copy_lane::requested(nullptr), "only 1 turns it on");
     }
     {   // randomized: every proposal continues the history, or the file within one segment
         uint64_t rng = 0x13198A2E03707344ull;
