@@ -19267,6 +19267,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_GDN_FUSE_GFX11",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/prefill/kernels.cu",
+     "line": 4238,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:338"
+   ],
+   "status": "opt-in",
+   "owner": "prefill",
+   "note": "gfx11 with STRATA_GDN_CHUNKED=1 only: the prompt's GDN conv + L2 norm writes FP16 rows (half the traffic) and the chunked recurrence reads them, as STRATA_GDN_FUSE does on gfx12. LOSSY: v is rounded to FP16 as well.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_GDN_FUSE_QK",
    "backends": [
     "cuda-hip"
