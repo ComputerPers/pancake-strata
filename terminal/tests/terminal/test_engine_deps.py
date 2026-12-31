@@ -4,7 +4,6 @@ Tester report 2026-10-17: a clean Windows 11 PC failed with 0xC0000135 because s
 did not hold it (the build PC had the CUDA Toolkit on PATH, which hid the problem). These tests build tiny real PE files, so they
 run anywhere and need no GPU or toolkit."""
 
-import importlib.util
 import os
 import struct
 import sys
@@ -98,11 +97,7 @@ class Rule(unittest.TestCase):
     def test_windows_archive_uncovered_flags_missing_amdhip64_and_glimmer_verify_enforces_zero_blas(self):
         import io
         import tarfile
-        # loaded by path under its own name: four packaging folders have a verify_pkg.py, and a plain import takes whichever
-        # another test module loaded first (test_ling32_package.py imports Ling's at collection time)
-        spec = importlib.util.spec_from_file_location("glimmer_verify_pkg", ROOT.parent / "tools" / "packaging" / "glimmer" / "verify_pkg.py")
-        glimmer_verify = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(glimmer_verify)
+        from glimmer import verify_pkg as glimmer_verify
         ver = glimmer_verify.source_version() or "0.1.91"
 
         def make_tar(path: Path, entries: dict[str, bytes]) -> None:

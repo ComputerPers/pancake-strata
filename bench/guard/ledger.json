@@ -1,6 +1,6 @@
 {
  "about": "Every speed feature that this fork carries or rests on: its switch, its measured gain and the case of bench/guard/cases.json that notices its loss. Checked by tools/perf_guard.py check; how to keep it: bench/guard/README.md. T-numbers are rows of TEST_LEDGER.md.",
- "upstream_base": "464a7bde8",
+ "upstream_base": "03bfd7fa6",
  "backends": [
   "cuda-hip",
   "hip",

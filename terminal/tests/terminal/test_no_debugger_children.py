@@ -185,7 +185,8 @@ STRATA_PROGRAMS = {
     "strata_control/native_helpers.py": 1,  # an opted-in native helper (strata-<name>, no ggml; inherits)
     "strata_control/local_engine.py": 3,  # the added build's --version check (#5114), its --geometry and its --expert-support question, all quiet_crash_env
     "strata_control/engine_update.py": 1, # post-control-update handover child: the newly installed Control's `strata.py update` (handover._child_env through quiet_crash_env)
-    "strata_control/updater.py": 4,       # --version probes and the AMD test start's strata-device probe (inherit)
+    "strata_control/updater.py": 6,       # --version probes, rocminfo / hipInfo (the card's name) and the AMD test start's strata-device probe (inherit); the GPU
+                                          # runtime probe: strata-device and a child Python that asks HIP for the device count (quiet_crash_env)
     "strata_cli/bench_standard.py": 2,    # `strata.py serve` (inherits: cli.main sets it) + taskkill
     "strata_cli/topo_cmd.py": 1,          # `strata topo`: the engine package's strata-topo probe (quiet_crash_env on its environment)
     "strata_cli/launch/runner.py": 2,     # setup.py and the other children (_env)
@@ -203,7 +204,7 @@ STRATA_PROGRAMS = {
 OTHER_PROGRAMS = {
     "serve/oomd_pacer.py": 1,            # systemctl (read-only: is systemd-oomd active, its limit)
     "serve/mcp.py": 2,                 # the person's MCP servers and taskkill
-    "serve/telemetry.py": 4,           # sysctl, a Metal tool, PowerShell's Get-PnpDevice (the Windows AMD PCIe link, #4884), GPU telemetry probe
+    "serve/telemetry.py": 3,           # sysctl, a Metal tool, GPU telemetry probe
     "strata_control/doctor.py": 2,
     "strata_control/engine_component.py": 4,   # nvidia-smi, powershell, lspci-style probes
     "strata_control/gpu_roles.py": 1,          # python -c
@@ -215,7 +216,7 @@ OTHER_PROGRAMS = {
     "strata_control/time_skip.py": 3,          # the person's check commands
     "strata_control/tune_machine.py": 3,       # sysctl, vm_stat, a probe
     "strata_cli/bench_facts.py": 1,            # a tool for the facts
-    "strata_cli/launch/access.py": 5,          # tunnel programs, powershell, ps
+    "strata_cli/launch/access.py": 4,          # tunnel programs, ps
     "strata_control/hy4_flash.py": 2,          # xpu-smi and nvidia-smi free VRAM probes
 }
 
