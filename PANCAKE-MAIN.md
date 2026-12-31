@@ -24,6 +24,7 @@ To use them: `winners` in [bench/pancake/profile-qwen4-gfx1100.json](bench/panca
 ## Where things are
 
 - [bench/pancake/README.md](bench/pancake/README.md): every feature, its switch, its source and what was measured
+- [bench/pancake/OPTIONS.md](bench/pancake/OPTIONS.md): all options carried over from the older branches, one line each, with their old figures
 - [bench/guard/README.md](bench/guard/README.md): the performance guard. Every port runs `python tools/perf_guard.py check`, then
   `python tools/perf_guard.py run --model NAME --exe ENGINE`, and is merged on exit code 0 only
 - [MOD_PLAN.md](MOD_PLAN.md): the plan; [TEST_LEDGER.md](TEST_LEDGER.md): all measurements;

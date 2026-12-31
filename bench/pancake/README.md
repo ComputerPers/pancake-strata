@@ -48,6 +48,8 @@ Options of the earlier fork that were missing here. All off by default. The figu
 | tool calls a client merged are split back into steps | `STRATA_TOOL_STEP_SPLIT=1` | none | other prompt form | idea: DevDock-AI/Speedy |
 | a last message of reminders goes into the system turn | `STRATA_TRAILING_REMINDER=1` | none | other prompt form | pancake |
 
+The other options of the older branches came in on the same day. [OPTIONS.md](OPTIONS.md) lists all of them with their old figures.
+
 The list that ports are checked against is [bench/guard/ledger.json](../guard/ledger.json). A new feature adds its entry there in the same pull
 request; see [bench/guard/README.md](../guard/README.md).
 
