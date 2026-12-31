@@ -24,7 +24,7 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 | #12728 | gfx906 build without hipBLASLt | open, ready |
 | #11391, #11478 | JSON watcher; stdin lock | 0.2.48 merged in, own tests pass, pushed |
 | #11480, #11481, #11483 | Qwen3.6 flash attention; Inkling (2) | 0.2.48 merged in locally without conflict; build and speed run queued |
-| #11390 | grammar guard, 1,268 lines | closed 12-31: too large, and upstream shipped a mask protocol that needs the optional llguidance package. Being split; the new pieces target what that does not check (the arguments of tool calls) |
+| #11390 | grammar guard, 1,268 lines | closed 12-31: too large, and upstream shipped a mask protocol that needs the optional llguidance package. Split into four stacked branches (up/toolguard-1 to -4) for what that does not check: arguments of tool calls and forced tool_choice. Builds and a live test are queued. Upstream does not accept a declined proposal under a new title, so the figures go to #11390 first; a new PR follows only if the maintainer agrees |
 | #11419 | install tiers | closed 12-31 in the release cleanup. Most of it is a default in 0.2.48; our hipBLASLt table is measured again before a new, smaller PR |
 | #11393 | gdn_gate fix | shipped in 0.2.48 with credit |
 | #11392 | CAPABILITIES.md | obsolete, closed by us |
