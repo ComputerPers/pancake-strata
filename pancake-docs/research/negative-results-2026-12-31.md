@@ -23,10 +23,12 @@ Qwen4 arms ran off / on / on / off, two starts each; repeats agree to about 1 %.
 | One-pass matrix-vector | `STRATA_MMVQ_ONE_PASS=1,2` | Qwen4 | edit -0.1 / +0.1 % | no effect | - |
 | CPU matrix kernels in AVX2 | E6 | CPU part | 1.13 to 1.15x in the kernel test, 1.5x was the bar | too small to show in a window | a CPU with AVX-512 or AMX |
 | 4-bit KV cache | `--kv k8v4`, `--kv q4_0` | Qwen4 | long prompts -27 to -32 %, edit decode -4.3 / -2.2 % (two starts, both agree) | slower; only saves VRAM. Already in the do-not-repeat list from an older base, now seen again on 0.2.45 | only when VRAM at very long context is the limit |
+| Drop weak MTP tail drafts | `STRATA_MTP_MIN_CUM_P=0.3`, with and without `STRATA_MTP_DROP_TAIL=1` | Qwen4 | two starts per arm; both switches: edit -0.2 %, code +0.7 %, explain -1.6 %; cumulative limit alone: edit -1.0 %, code -0.5 %, explain -9.6 % (one slow start); prompts unchanged | the drafts on edits are nearly all accepted (651 of 660), so there is no tail to drop; elsewhere the saved draft time is lost in shorter windows | a drafter with a much lower acceptance |
 | Larger PCIe staging | `STRATA_PCIE_STAGING=64` | Flash-Next | -13 to -26 % | slower | - |
 | Pool: small calls on half the CPU, grouping | small1, small2, depq2 | Flash-Next | -2.5 to +3.4 % on average | inside the noise | - |
 | Deferred CPU experts | `STRATA_VERIFY_DEFER_CPU` (also with TOP=2) | Flash-Next | +6 / +9 % on average against a base that includes one slow start; nothing on top of ECAP=1 (+22.1 against +22.0 %) | not separated from noise alone, useless beside ECAP | ECAP being rejected for quality |
 | Expert prefetch into the VRAM ring | `STRATA_FS_RING=16` | Flash-Next | against the served default, four starts per arm: median edit -0.4 %, code -0.4 %, explain +1.1 %, list -0.3 % | the +21 .. +24 % of the first screen came from its control, which forced `--pcie-frac 0`. 38.9 % of the predicted experts were right and 61.5 % of the ring was used, but only 13.2 % of the misses were served, and the expert cache already hits 94 % | a machine with a slower PCIe link or a much lower hit rate; a predictor that serves far more of the misses |
+| ECAP alone on the default drafter | `STRATA_VERIFY_ECAP=2` | Flash-Next | DFlash2: edit +0.7 %, code -0.7 %, explain -2.0 %, list -2.7 %; MTP: -7.5 .. +11.6 %, overlapping | the earlier +33 % was ECAP=1 with the MTP drafter; plain DFlash2 is already faster than that base | only together with `STRATA_ROUTE_TAIL_SKIP=7` |
 
 ## 2. Works as designed, but the effect cannot be seen
 
@@ -52,7 +54,7 @@ Rule taken from this: an arm counts only with a log line or a counter that prove
 
 | idea | first number | what is wrong with it | what settles it |
 |---|---|---|---|
-| ECAP on Flash-Next (`STRATA_VERIFY_ECAP`) | ECAP=1, MTP drafter: edit +33 %, list +19 %, code +15 %, explain +11 % against four control starts | quality is settled for ECAP=2 (PASS twice: +0.154 and +0.090 points, no events); ECAP=1 was INCONCLUSIVE once and PASS once (+0.228, +0.154, one event each). The speed was measured with the MTP drafter only; the default drafter here is DFlash2, whose plain runs are already as fast on the edit case (about 98 tokens/s) | speed of ECAP=2 with both drafters (queued) |
+| ECAP=2 with the route tail skip, Flash-Next (`STRATA_VERIFY_ECAP=2` + `STRATA_ROUTE_TAIL_SKIP=7`) | default DFlash2 drafter: edit +13.8 %, code +17.6 %, explain +13.2 %, list +12.6 %; MTP drafter: +25.2, +27.4, +26.4, +22.1 % (two starts per arm and drafter; every start with the pair beat every base start) | each switch passed quality alone, the pair not yet | quality of the pair, two runs (running) |
 | `STRATA_PCIE_SKIP_EMPTY`, `STRATA_MTP_LOOKUP_HOLD` | edit -2.7 % and +1.7 % | the measurement was disturbed, and SKIP_EMPTY changes the text for an unknown reason | a repeat, and the cause of the text change |
 | `STRATA_GDN_CHUNKED=1` | agent decode +6.9 % | the other cases are mixed | a precise repeat |
 
