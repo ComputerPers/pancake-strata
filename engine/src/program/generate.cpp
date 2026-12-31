@@ -23749,6 +23749,8 @@ int main(int argc, char** argv) {
             } else
                 fs_swap.reset(strata::core::foresight_swap_from_env(
                     g.n_layers, g.n_expert, card, devs, auto_fs_slots, auto_fs_budget, auto_fs_depth, auto_fs_wait));
+            if (!fs_swap && strata::core::foresight_affinity() > 0)
+                std::fprintf(stderr, "strata serve: STRATA_FS_AFFINITY: off (it needs the slots of STRATA_FS_RING=<n> or STRATA_FS_SLOTS=<n>)\n");
             drive.d.fs = fs_swap.get();
             if (fs_swap && !fs_ring_asked && drive.d.lookahead != nullptr) lookahead.set_foresight(fs_swap.get());
             src.set_foresight_swap(fs_swap.get());   // #2134: the exchanges hold the experts whose bytes they move

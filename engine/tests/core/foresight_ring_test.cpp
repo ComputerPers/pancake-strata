@@ -64,6 +64,51 @@ int main() {
 
     // the slot named at pool call 5 may still be read during call 6 (the window's other token group)
     require(!slot_free(5, 5) && !slot_free(5, 6) && slot_free(5, 7), "the reuse rule");
+    // STRATA_FS_AFFINITY: the experts that followed, the frequent one first, none of the ones in VRAM, nothing before evidence
+    {
+        Affinity a;
+        a.reset(3, 16);
+        std::vector<int32_t> no(16, -1);
+        int32_t got[4];
+        const int32_t l0[] = {1, 2}, often[] = {7, 9}, once[] = {5, -1, 16};
+        a.note(0, l0, 2);
+        require(a.next(no.data(), 4, got) == 0, "affinity: a prediction without evidence");
+        for (int i = 0; i < 3; ++i) { a.note(0, l0, 2); a.note(1, often, 2); }
+        a.note(0, l0, 2);
+        a.note(1, once, 3);
+        a.note(0, l0, 1);
+        require(a.next(no.data(), 4, got) == 3 && got[0] == 7 && got[1] == 9 && got[2] == 5, "affinity: the order");
+        require(a.next(no.data(), 1, got) == 1 && got[0] == 7, "affinity: the limit");
+        no[7] = 0;
+        require(a.next(no.data(), 4, got) == 2 && got[0] == 9 && got[1] == 5, "affinity: an expert in VRAM");
+        a.note(2, l0, 2);   // layer 1 was not noted: no pair
+        require(a.next(no.data(), 4, got) == 0, "affinity: nothing follows the last layer");
+        a.note(0, l0, 2);
+        a.note(1, l0, 2);
+        require(a.next(no.data(), 4, got) == 0, "affinity: a skipped layer was counted");
+        a.note(0, l0, 1);
+        for (int i = 0; i < 70000; ++i) { a.note(0, l0, 1); a.note(1, often + 1, 1); }   // the 16-bit counts halve
+        a.note(0, l0, 1);
+        require(a.next(no.data(), 4, got) >= 1 && got[0] == 9, "affinity: a full count");
+
+        // behind the router's picks: no expert twice, classes of their own, the gate decides the order
+        Gate g;
+        g.reset(3);
+        const int32_t p1[] = {3, 4};
+        Pred o[kMaxPred];
+        std::vector<int32_t> out_of_vram(16, -1);
+        int m = rank_picks(p1, 1, 2, out_of_vram.data(), 16, g, 1, o);
+        const int32_t more[] = {4, 9};
+        m = add_affinity(more, 2, g, 1, o, m);
+        require(m == 3 && o[2].expert == 9 && o[2].cls == kPickClasses + 1 && o[2].share == 0.0f, "affinity: added behind the picks");
+        for (int i = 0; i < 100; ++i) g.score(1, kPickClasses, true);
+        m = rank_picks(p1, 1, 2, out_of_vram.data(), 16, g, 1, o);
+        m = add_affinity(more + 1, 1, g, 1, o, m);
+        require(m == 3 && o[0].expert == 9 && o[0].share > 0.9f, "affinity: the gate ranks it");
+        std::vector<int32_t> full(32);
+        for (int i = 0; i < 32; ++i) full[(size_t) i] = i + 100;
+        require(add_affinity(full.data(), 32, g, 1, o, m) == kMaxPred, "affinity: the list is full");
+    }
     std::puts("foresight_ring_test: ok");
     return 0;
 }

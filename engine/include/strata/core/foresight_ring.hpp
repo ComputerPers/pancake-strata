@@ -15,7 +15,9 @@ namespace strata::core::fs_ring {
 constexpr int kMaxPred = 32;   ///< predictions remembered per layer (the best-ranked ones)
 constexpr int kRanks = 10;     ///< best rank over the window's tokens, the last class holds the rest
 constexpr int kVotes = 3;      ///< tokens that picked the expert: 1, 2, 3 or more
-constexpr int kClasses = kRanks * kVotes;
+constexpr int kPickClasses = kRanks * kVotes;
+constexpr int kAffinity = 8;   ///< STRATA_FS_AFFINITY: its predictions are classes of their own, by their place in its list
+constexpr int kClasses = kPickClasses + kAffinity;
 
 inline int class_of(int best_rank, int votes) {
     return std::clamp(best_rank, 0, kRanks - 1) * kVotes + std::clamp(votes, 1, kVotes) - 1;
@@ -87,6 +89,77 @@ inline int rank_picks(const int32_t* picks, int64_t n_tok, int64_t k, const int3
     for (int i = 0; i < n; ++i) {
         out[i].cls = class_of(best[i], votes[i]);
         out[i].share = gate.share(layer, out[i].cls);
+    }
+    std::stable_sort(out, out + n, [](const Pred& a, const Pred& b) { return a.share > b.share; });
+    return n;
+}
+
+/// STRATA_FS_AFFINITY: which experts of layer l + 1 followed the experts of layer l so far, counted from the routing itself.
+class Affinity {
+public:
+    void reset(int64_t layers, int64_t experts) {
+        layers_ = layers;
+        n_ = (size_t) experts;
+        count_.assign((size_t) std::max<int64_t>(layers - 1, 0) * n_ * n_, 0);
+        score_.assign(n_, 0);
+        prev_.clear();
+        prev_layer_ = -1;
+    }
+    /// A window's distinct experts at `layer`: counted against the ones of the layer before, when that was noted last.
+    void note(int64_t layer, const int32_t* ex, int n) {
+        if (prev_layer_ >= 0 && prev_layer_ == layer - 1)
+            for (const int32_t a : prev_) {
+                uint16_t* row = count_.data() + ((size_t) prev_layer_ * n_ + (size_t) a) * n_;
+                bool full = false;
+                for (int i = 0; i < n; ++i)
+                    if (valid(ex[i]) && ++row[ex[i]] == 0xFFFF) full = true;
+                if (full) for (size_t b = 0; b < n_; ++b) row[b] >>= 1;   // forget: the text changes
+            }
+        prev_.clear();
+        for (int i = 0; i < n; ++i) if (valid(ex[i])) prev_.push_back(ex[i]);
+        prev_layer_ = layer;
+    }
+    /// The up to `k` experts of the layer after the one noted last that followed its experts most often and that
+    /// `res_row` (VRAM slot or -1 per expert) does not hold, best first.
+    int next(const int32_t* res_row, int k, int32_t* out) {
+        if (prev_layer_ < 0 || prev_layer_ + 1 >= layers_) return 0;
+        std::fill(score_.begin(), score_.end(), 0u);
+        for (const int32_t a : prev_) {
+            const uint16_t* row = count_.data() + ((size_t) prev_layer_ * n_ + (size_t) a) * n_;
+            for (size_t b = 0; b < n_; ++b) score_[b] += row[b];
+        }
+        int m = 0;
+        for (; m < k; ++m) {
+            size_t best = n_;
+            for (size_t b = 0; b < n_; ++b)
+                if (score_[b] > (best < n_ ? score_[best] : 0u) && res_row[b] < 0) best = b;
+            if (best == n_) break;
+            score_[best] = 0;
+            out[m] = (int32_t) best;
+        }
+        return m;
+    }
+
+private:
+    bool valid(int32_t e) const { return e >= 0 && (size_t) e < n_; }
+    int64_t layers_ = 0, prev_layer_ = -1;
+    size_t n_ = 0;
+    std::vector<uint16_t> count_;   // (layers - 1) x experts x experts
+    std::vector<uint32_t> score_;
+    std::vector<int32_t> prev_;
+};
+
+/// The affinity's experts behind the router's picks (`n` of them in `out`), without the ones already there; sorted again.
+inline int add_affinity(const int32_t* ex, int m, const Gate& gate, int64_t layer, Pred* out, int n) {
+    for (int j = 0; j < m && n < kMaxPred; ++j) {
+        int i = 0;
+        while (i < n && out[i].expert != ex[j]) ++i;
+        if (i < n) continue;
+        out[n] = Pred{};
+        out[n].expert = ex[j];
+        out[n].cls = kPickClasses + std::min(j, kAffinity - 1);
+        out[n].share = gate.share(layer, out[n].cls);
+        ++n;
     }
     std::stable_sort(out, out + n, [](const Pred& a, const Pred& b) { return a.share > b.share; });
     return n;
