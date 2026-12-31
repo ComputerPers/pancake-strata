@@ -284,6 +284,9 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     # the FP32 tiled scorer (STRATA_SELECT_SIMT=1) on HIP: FP64 gate and selections against the warp kernel at 131K
     add_test(NAME qsa_select_bench_fp32_tiled COMMAND qsa_select_bench 131072 256 3 262144)
     set_tests_properties(qsa_select_bench_fp32_tiled PROPERTIES ENVIRONMENT "STRATA_SELECT_SIMT=1")
+    # the matrix-core scorer on two-part FP16 operands (gfx11; another card runs its usual kernel): the same FP64 gate
+    add_test(NAME qsa_select_bench_wmma_f16 COMMAND qsa_select_bench 131072 256 3 262144)
+    set_tests_properties(qsa_select_bench_wmma_f16 PROPERTIES ENVIRONMENT "STRATA_SELECT_WMMA=1;STRATA_SELECT_WMMA_F16=2;STRATA_SCORES_THREAD_F16=0")
   endif()
   # the same on CUDA: the tensor-core scorer (sm_80+) or the FP32 tiled one (below sm_80, and forced on any card by
   # STRATA_QSA_WARP=1 in the second test) against the warp kernel and FP64, at 32K and 131K
