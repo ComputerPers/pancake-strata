@@ -826,6 +826,13 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_test(NAME hip_gr_q8_hip_parity COMMAND hip_gr_q8_hip_parity)
     set_tests_properties(hip_gr_q8_hip_parity PROPERTIES SKIP_RETURN_CODE 77)
     list(APPEND _strata_hip_tests hip_gr_q8_hip_parity)
+    # STRATA_DF2_GEMM_WMMA: the DFlash2 drafter's FP16 matrix-core GEMM on gfx11 against its integer kernels (close, not bitwise).  GPU, synthetic, no
+    # model; exit 77 on another card; --time adds the two times
+    add_executable(hip_df2_gemm_wmma_parity tests/hip/df2_gemm_wmma_parity.cpp)
+    target_link_libraries(hip_df2_gemm_wmma_parity PRIVATE strata_kernels strata_hip_runtime)
+    add_test(NAME hip_df2_gemm_wmma_parity COMMAND hip_df2_gemm_wmma_parity)
+    set_tests_properties(hip_df2_gemm_wmma_parity PROPERTIES SKIP_RETURN_CODE 77)
+    list(APPEND _strata_hip_tests hip_df2_gemm_wmma_parity)
     # PR #5096: flag B stays behind queued copies (the same test as the CUDA build's flag_order_test; the HIP compat header maps the runtime calls)
     set_source_files_properties(tests/core/flag_order_test.cu PROPERTIES LANGUAGE HIP)
     add_executable(hip_flag_order_test tests/core/flag_order_test.cu)
