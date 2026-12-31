@@ -798,6 +798,11 @@ if(STRATA_BUILD_TESTS)
   add_test(NAME session_keep_root_test COMMAND session_keep_root_test)
   add_test(NAME session_keep_root_test_on COMMAND session_keep_root_test)
   set_tests_properties(session_keep_root_test_on PROPERTIES ENVIRONMENT "STRATA_SESSION_KEEP_ROOT=1")
+=======
+  # STRATA_ADAPT_COST_GUARD: the controller of the adaptive tier's swaps
+  add_executable(adapt_cost_guard_test tests/program/adapt_cost_guard_test.cpp)
+  target_include_directories(adapt_cost_guard_test PRIVATE include)
+  add_test(NAME adapt_cost_guard_test COMMAND adapt_cost_guard_test)
   # from which chunk size a prompt chunk takes the long-prompt path: 1,024, or the lower floor of a layer set that is fused-only on every layer on Windows gfx1151 (header-only, no GPU)
   add_executable(stream_floor_rule_test tests/prefill/stream_floor_rule_test.cpp)
   target_include_directories(stream_floor_rule_test PRIVATE include)

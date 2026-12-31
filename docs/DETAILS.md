@@ -280,6 +280,10 @@ When the RAM cannot hold them beside the system (the experts plus about 10 GB), 
 - The adaptive tier (`--adapt-every`) keeps following the conversation in the resident mode. `--adapt-async 1` (opt-in,
   `--serve`) moves the swaps between decode windows on a helper thread. With `--batch` slots it works between their
   windows too, but not with `--batch-groups` or `--peer-device`. It is not bit-exact from run to run.
+- `STRATA_ADAPT_COST_GUARD=1` (opt-in, off by default): holds the adaptive tier to 5% of the decode time (`STRATA_ADAPT_COST_SHARE`). Above that it
+  swaps fewer experts a round, then runs rounds less often, and it also slows down when a round no longer lowers the CPU's share of the work. `1` acts in
+  the resident mode only, where a round is slow; `2` always. On v0.2.24, Flash-Next IQ3_S on an RX 7900 XT decoded 7 to 34% faster with it in the
+  resident mode (one noisy pair of starts); with the page-locked arena it changed nothing. Not measured on this version.
 - `STRATA_RAM_ADAPT=<n>` (opt-in, `--serve`, one GPU, needs `--adapt-every`): the RAM copy also follows the conversation.
   A layer swaps up to 4 pairs per window: the experts the windows keep routing to (decayed count 2 or more) take the
   RAM places of unused experts of the same layer (count below 0.5), largest difference first. The incoming expert was
@@ -1363,7 +1367,7 @@ Windows by default, which is a little faster). Use it when sharing the machine m
 A missed expert (one that is not on the card) that every token of a verify window routes at rank 7 or lower is neither copied nor
 computed: its weight is dropped. It applies on CUDA and on HIP gfx1200/gfx1201, with one GPU or a layer split. It does not apply
 when every expert is in VRAM, with `--batch` slots, with a peer tier or helper GPU, on other HIP and SYCL, or when 90% or more of
-the experts are cached (`STRATA_TAIL_SKIP_MAX_CACHED=<percent>` moves that line; it is 60% on an AMD layer split). Answers differ
+the experts are cached (60% on an AMD layer split). Answers differ
 slightly from a run without it.
 
 - **Default.** Off, in every mode. Setup writes `STRATA_ROUTE_TAIL_SKIP=0` into the Unsloth run configs, and Strata sets the same
@@ -1445,7 +1449,7 @@ measured. "Exact" means the 10-prompt and 4K/20K identity gate with the switch o
 | `STRATA_PROMPT_ATTN_IMMA` | Int8-KV prompt attention on INT8 tensor cores | Rounding level. On by default since 0.2.7 on NVIDIA Ampere and newer (+1.1% to +1.8% prompt at 8K/16K on an RTX PRO 5000 and 2x RTX A4000); `=0` brings the 0.2.6 kernel back. |
 | `STRATA_GR_V3` | The hyper-connection read split over two kernels | Rounding level. On by default since 0.2.7 on a discrete compute capability 12.0 card (RTX 50, RTX PRO Blackwell) with more than 13 GiB (RTX PRO 5000: +1.2% decode with identical tokens); slower on sm_86, so off there. `=0` / `=1` forces it off / on. |
 | `STRATA_HC_REQ8=1` | Hyper-connection projections as int8 plus a scale per 32 (more expert-cache slots) | Rounding level |
-| `STRATA_QUANT_GATHER=1`, `STRATA_PREFILL_GROUP_GATHER=0` | Per-row gather for the MoE input quantization; the short-prompt grouped gather off | No gain measured; keep the defaults |
+| `STRATA_PREFILL_GROUP_GATHER=0` | The short-prompt grouped gather off | No gain measured; keep the default |
 
 `STRATA_DEQUANT_WIDE` (wide dequantization of Q4_K, Q5_K, Q6_K and IQ4_XS for the prompt's dense weights) is on by default on
 sm_86 and sm_61, bit-exact. `STRATA_DEQUANT_WIDE=0` turns it off.

@@ -75,7 +75,7 @@ Rules: off / on / on / off, two starts per arm on Qwen4 and three or more on Fla
 | `DRAFT_ROUTE_MTP_MIN` | DROP | no | needs the dual drafter | unknown | drafts only | large (needs its base) | dual drafter parked, not served |
 | `DRAFT_UFAC` | DROP | SPEC_COST window rule, core/gfx11_extra.hpp:155 | drafting | small | drafts only | medium | covered; the served configuration sets SPEC_COST=0 |
 | `HEAD_SHORTLIST` | DROP | no | output head | unknown | lossy | large | only the reference form exists, no kernel |
-| `Q36_SPEC_SAMPLE` | DROP | STRATA_Q36_MTP_SAMPLED, qwen35/q36_engine.cu:4773 | Qwen3.6 | - | same distribution | - | covered |
+| `Q36_SPEC_SAMPLE` | CORRECTED 2027-01-01 | not covered: STRATA_Q36_MTP_SAMPLED took greedy picks after the first token | Qwen3.6 | - | the plain sampler's distribution | - | carried over, branch port-q36-prompt-routes |
 | `MTP_ZC_INSTALLS` | DROP | no | Qwen4 MTP | negative | exact | - | BAD (T-1717) |
 | `THINK_PROBE` | DROP | no | thinking control | 0 for tok/s | changes behaviour | medium | not a speed switch; needs trained weights |
 | `REQUEST_ECAP` | OTHER AGENT | no per-request form | Flash-Next | - | lossy | - | ECAP is with reopen/verify-ecap |
@@ -85,7 +85,7 @@ Rules: off / on / on / off, two starts per arm on Qwen4 and three or more on Fla
 | `PERSIST_LAYER` | DROP | partly --expert-profile-save (program/generate.cpp:5451) | expert launches | 0 | exact | large | changes nothing |
 | `DOMAIN_PROFILES` | DROP | partly --expert-profile-save (core/expert_cache.hpp:57) | Flash-Next tier start | small; the tier adapts by itself | exact | medium | one profile file per start covers most of it |
 | `SEED_HOLD` | DROP | no | needs DOMAIN_PROFILES | unknown | exact | small, plus its base | base not ported |
-| `SWAP_BUDGET_RESIDENCY` | OPEN | no; fixed --adapt-swaps, auto width in core/adapt_coverage_rules.hpp:4 | Flash-Next only (Qwen4 fits) | low: SWAPS_AUTO was flat in the final comparison; the source reports -1.75 % decode with -21 % link bytes | exact placement (CPU/GPU rounding) | ~200 | first in line if more ports are wanted for Flash-Next, but expect little |
+| `SWAP_BUDGET_RESIDENCY` | DROP (corrected 2027-01-01: measured as a loss, T-2465) | no; fixed --adapt-swaps, auto width in core/adapt_coverage_rules.hpp:4 | Flash-Next only (Qwen4 fits) | low: SWAPS_AUTO was flat in the final comparison; the source reports -1.75 % decode with -21 % link bytes | exact placement (CPU/GPU rounding) | ~200 | first in line if more ports are wanted for Flash-Next, but expect little |
 | `TIER_MISS_FILE` | CONFIG TEST | STRATA_ROUTE_TAIL_SKIP, core/expert_source.hpp:673 and :751 | Flash-Next IQ2_XS | edit +11.5 % (R=7), +28.6 % (R=4) on the old base | lossy | 0 | the upstream switch does the same job by rank: see config tests |
 | `TIER_READ_WEIGHT` | DROP | no | Flash-Next tier | unknown | exact placement | medium | run void, no proof line (T-2455); no reason to expect a gain |
 | `IDLE_ADAPT_DRAIN` | DROP | no | diagnostic | 0 | exact | small | diagnostic only (T-1830) |

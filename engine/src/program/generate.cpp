@@ -193,6 +193,7 @@ bool conversation_session_zero_prefix(SessionState& s, const ModelGeometry& g, i
 #include "strata/prefill/moe_mmq.hpp"
 #endif
 #include "strata/core/native_dense.hpp"
+#include "strata/program/adapt_cost_guard.hpp"
 #include "strata/program/adapt_decay.hpp"
 #include "strata/program/kmiss_tier.hpp"   // STRATA_ADAPT_KMISS (LEADS.md Z14, MOD_PLAN item 14)
 #include "strata/program/prompt_tail.hpp"   // STRATA_PROMPT_TAIL (LEADS.md Part Q2)
@@ -24533,6 +24534,14 @@ int main(int argc, char** argv) {
         strata::program::KMissTier kmiss = strata::program::KMissTier::from_env();
         if (kmiss.on() && o.adapt_every > 0 && o.adapt_swaps > 0)
             std::fprintf(stderr, "strata serve: STRATA_ADAPT_KMISS=%d,%d\n", kmiss.k(), kmiss.w());
+        // STRATA_ADAPT_COST_GUARD=1|2 (off by default; adapt_cost_guard.hpp): the tier's swaps and round period held to their measured cost.  In the loop of one
+        // conversation at a time; the batch loop keeps its own budget.
+        strata::program::AdaptCostGuard cgd = strata::program::AdaptCostGuard::from_env();
+        if (cgd.on())
+            std::fprintf(stderr, "strata serve: STRATA_ADAPT_COST_GUARD=%d: the adaptive tier may cost %.1f%% of the decode time; above it fewer swaps (not below %d), then rarer rounds "
+                                 "(up to x%d) - %s\n", cgd.cfg().mode, 100.0 * cgd.cfg().share, cgd.cfg().lo, cgd.cfg().mult_max,
+                         cgd.cfg().mode == 2 ? "in every mode" : "with the experts resident in RAM only");
+        const auto cg_live = [&] { return cgd.on() && adapt_active_slots <= 1 && cgd.active(src.complement_ready()); };
         // the VRAM tier follows the conversation (the same rule as the speculative loop below)
         auto adapt = [&](const std::vector<float>& usage_snap) -> bool {
             if (!pending.empty()) return true;   // the previous swaps are still in flight
@@ -24546,9 +24555,10 @@ int main(int argc, char** argv) {
             }
             const double cache_cov = (g.n_layers > 0 && g.n_expert > 0)
                 ? (double) xcache.slots() / (double) (g.n_layers * g.n_expert) : 0.5;
-            const int swap_cap = zs_on
+            const int swap_want = zs_on
                 ? strata::core::async_promo::smooth_swap_budget(swap_base(), adapt_active_slots, cache_cov)
                 : swap_base();
+            const int swap_cap = cg_live() ? std::min(swap_want, cgd.cap()) : swap_want;
             const int cd_rounds = adapt_active_slots >= 4 ? 2 : 1;
             const float admit_margin = adapt_active_slots >= 4 ? 1.15f : 1.0f;
             if (swap_cap <= 0) return true;
@@ -38147,6 +38157,7 @@ int main(int argc, char** argv) {
             const DecSnap ds0 = dec_snap();
             double dt_run = 0, dt_commit = 0, dt_draft = 0;
             double dt_adapt_wait = 0, dt_adapt_join = 0;   // the tier's wait before a window / join after the draft (ms, summed)
+            if (cgd.on()) cgd.request_begin();
             const int64_t dt_sw0 = ajob ? a_swapped : adapt_nswaps;
             int64_t dec_windows = 0, dec_T = 0;
             // STRATA_MASK_STATS=1 (plan 3-4): this request's mask windows - MQ exchanges, the average rows asked
@@ -40763,6 +40774,7 @@ int main(int argc, char** argv) {
                 const Clock::time_point taw0 = Clock::now();
                 const bool asw_skip = first_window || merged || tier_rests();   // the session's tier choice counts steady decode windows only
                 double asw_wait_ms = 0;
+                const double cg_pool0 = cgd.on() ? ver.ms_pool : 0.0;
                 if (adapt_nowait() || (adapt_zero_stall && !ajob)) apply_pending(false);
                 else if (aov && (!pending.empty() || (peer.valid() && peer.has_pending())) && !aflipped) {
                     // 0.1.43 STRATA_ADAPT_OVERLAP: the tables take the swaps now, exactly where the wait would have ended;
@@ -41158,8 +41170,17 @@ int main(int argc, char** argv) {
                 std::thread adapt_thr;   // the adaptive tier beside the commit and the draft (as in generate)
                 bool adapt_ok = true;
                 // (--adapt-async 1: the asynchronous tier above instead, ticked before the window)
-                if (!drive.d.usage.empty() && !tier_rests() && !ajob && pending.empty() && ((rounds + 1) % o.adapt_iv(rounds)) == 0) {
+                const int cg_every = cg_live() ? o.adapt_iv(rounds) * cgd.mult() : o.adapt_iv(rounds);
+                if (!drive.d.usage.empty() && !tier_rests() && !ajob && pending.empty() && ((rounds + 1) % cg_every) == 0) {
                     adapt_active_slots = 1;
+                    if (cg_live()) {   // STRATA_ADAPT_COST_GUARD: the swaps and the period for this round and the next
+                        const auto dc = cgd.round(o.adapt_swaps);
+                        static int said_cg = 0;
+                        if (dc.changed && said_cg++ < 40)
+                            std::fprintf(stderr, "strata serve: STRATA_ADAPT_COST_GUARD: %s: cost %.2f ms/window = %.1f%%, benefit %.1f ms against %.1f ms: at most %s swaps, every %d\n",
+                                         dc.why, dc.cost_pw, 100.0 * dc.share, dc.benefit_ms, dc.cost_ms,
+                                         dc.cap == INT_MAX ? "all" : std::to_string(dc.cap).c_str(), o.adapt_iv(rounds) * dc.mult);
+                    }
                     auto usnap = snapshot_usage();
                     adapt_thr = std::thread([&, u = std::move(usnap)] { strata::platform::name_this_thread("strata-adapt"); strata::aux_cpus::pin_current_thread(); adapt_ok = adapt(u); });
                 }
@@ -41511,6 +41532,8 @@ int main(int argc, char** argv) {
                     dt_adapt_join += asw_join;
                     asw_wait_ms += asw_join;
                 }
+                if (!asw_skip && cg_live())
+                    cgd.window(std::chrono::duration<double, std::milli>(Clock::now() - taw0).count(), asw_wait_ms, ver.ms_pool - cg_pool0);
                 if (!adapt_ok) {
                     std::printf("ERR an adaptive refill failed\n");
                     return 1;
@@ -41787,6 +41810,10 @@ int main(int argc, char** argv) {
                 std::fflush(stdout);
                 continue;
             }
+            if (cgd.on() && cgd.request_windows() > 0)
+                std::fprintf(stderr, "strata serve: STRATA_ADAPT_COST_GUARD: %s\n",
+                             strata::program::AdaptCostGuard::line(std::min(o.adapt_swaps, cgd.cap()), o.adapt_every * cgd.mult(), cgd.request_cost_pw(),
+                                                                   cgd.request_share()).c_str());
             if (dec_timing && dec_windows > 0) {
                 const DecSnap d1 = dec_snap();
                 const double w = (double) dec_windows, L = (double) g.n_layers;
