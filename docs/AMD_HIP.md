@@ -159,7 +159,13 @@ source-checkout option for developers, not a way to start the released app.
   less what HIP counts as used. Both can only lower the figure, and the engine logs the result once. They steer the sizes
   the engine picks from free VRAM (the expert cache first); they do not make an allocation fail. `--vram-reserve-mib` is
   kept free inside them. Not for unified-memory chips: the kernel's figure is not read there, and the engine may size the
-  expert cache from system memory instead of the limit.
+  expert cache from system memory instead of the limit. Only what asks through `cudaMemGetInfo` in the `STRATA_ENABLE_HIP`
+  build is lowered (the engine's own sizing). The Inkling 2 and Hy4-Flash HIP runners also call `hipMemGetInfo` directly,
+  their VRAM guard and unified-memory guard among them, and those calls read HIP's figure. The gfx906 build
+  (`STRATA_HIP_GFX906`) has neither switch.
+- **Hang at exit (opt-in, off by default):** `STRATA_WARM_JOIN=1` waits for the hipBLAS warm-up thread when `main()`
+  returns, before the libraries' statics are destroyed. Without it the wait comes after them. A hang at exit was reported
+  on ROCm 10.2; it was not reproduced here, so this is not shown to cure it.
 - **Pinned expert arena (#3431):** the HIP runtime gives each page-locked range of the arena a second address for the GPU, and
   it takes any pointer of the process inside that range for the arena. Through engine 0.1.54 about one start in ten on an RX
   7900 XTX had the engine thread's stack there (the same symptom was reported on an R9700): every long prompt was then read
