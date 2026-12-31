@@ -1,5 +1,6 @@
 // src/core/pin_by_need_cap_test.cpp - PinnedArena::ByNeed cap resolution and log formatting (#7714, no GPU needed).
 #include "strata/core/pin_by_need_cap.hpp"
+#include "strata/core/pinned.hpp"
 
 #include <cstdio>
 #include <string>
@@ -206,6 +207,18 @@ int main() {
         CHECK(top2[1].first == 0 && top2[1].second == (3ull << 20));
     }
 #endif
+
+    // STRATA_ARENA_LOCK_FIRST: locked only when 8 GiB of the free RAM stay free beside the arena
+    {
+        const uint64_t G = 1ull << 30;
+        CHECK(arena_lock_fits(20 * G, 50 * G));
+        CHECK(arena_lock_fits(42 * G, 50 * G));
+        CHECK(!arena_lock_fits(42 * G + 1, 50 * G));
+        CHECK(!arena_lock_fits(57 * G, 57 * G));          // an arena as large as the RAM
+        CHECK(!arena_lock_fits(1 * G, 7 * G));            // less than the headroom free: no wrap-around
+        CHECK(!arena_lock_fits(1 * G, 0));
+        CHECK(!arena_lock_fits(1 * G, ~uint64_t{0}));     // the free RAM could not be read
+    }
 
     if (fails == 0) std::printf("pin_by_need_cap_test: ok\n");
     return fails == 0 ? 0 : 1;

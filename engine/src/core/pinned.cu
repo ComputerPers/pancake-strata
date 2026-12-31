@@ -1088,6 +1088,51 @@ void place_arena_numa_slices(void* base, uint64_t bytes, std::string& note) {
 }
 #endif
 
+// STRATA_ARENA_LOCK_FIRST=1 (opt-in, Linux): mlock the whole arena BEFORE any of it is registered with the GPU driver.  On AMD a
+// registered range is a userptr and its pages stay movable: when memory compaction moves one, the driver stops ("evicts") every
+// GPU queue of the process until the range is validated again (gpu_pause_time.hpp counts it).  Compaction skips locked pages when
+// vm.compact_unevictable_allowed is 0; at 1 the lock alone does not help, so the value is printed.  MLOCK_ONFAULT: no page is
+// taken here, the registration faults them in as before and they are locked as they arrive.  Before, not after: locking pages
+// that are registered already is itself a change the driver has to stop the queues for.  The order and the sysctl are LMCache's
+// finding (PR 5710, issue 5361; Apache-2.0), no code was taken.  The lock goes with the mapping (munmap).
+// Not when the arena would leave less than kArenaLockHeadroomBytes of the free RAM (or of the cgroup's): see arena_lock_fits.
+// Read once, here, before the arena's pages are taken: what other programs take later is what the headroom is for.
+void lock_arena_first(void* base, uint64_t bytes, PageBacking backing, std::string& note) {
+#if defined(__linux__)
+    const char* env = std::getenv("STRATA_ARENA_LOCK_FIRST");
+    if (env == nullptr || std::atoi(env) == 0 || base == nullptr || backing == PageBacking::LargePages) return;
+    const uint64_t room = free_ram_room();
+    if (!arena_lock_fits(bytes, room)) {
+        char why[160];
+        if (room == ~uint64_t{0})
+            std::snprintf(why, sizeof why, "the free RAM could not be read");
+        else
+            std::snprintf(why, sizeof why, "the arena is %.1f GiB, %.1f GiB of RAM are free and %.0f GiB must stay free",
+                          (double) bytes / 1073741824.0, (double) room / 1073741824.0, (double) kArenaLockHeadroomBytes / 1073741824.0);
+        note = std::string("STRATA_ARENA_LOCK_FIRST: not locked (") + why + "), registered without the lock; " + note;
+        return;
+    }
+#ifndef MLOCK_ONFAULT
+#define MLOCK_ONFAULT 1
+#endif
+    if (syscall(SYS_mlock2, base, (size_t) bytes, MLOCK_ONFAULT) != 0) {
+        note = std::string("STRATA_ARENA_LOCK_FIRST: mlock refused (") + std::strerror(errno) +
+               "; raise ulimit -l, or LimitMEMLOCK= in a systemd unit), registered without the lock; " + note;
+        return;
+    }
+    int movable = -1;
+    if (std::FILE* f = std::fopen("/proc/sys/vm/compact_unevictable_allowed", "r")) {
+        if (std::fscanf(f, "%d", &movable) != 1) movable = -1;
+        std::fclose(f);
+    }
+    note = "locked before the registration (STRATA_ARENA_LOCK_FIRST; vm.compact_unevictable_allowed=" +
+           (movable < 0 ? std::string("unknown") : std::to_string(movable)) +
+           (movable > 0 ? ": compaction still moves locked pages, set it to 0" : "") + "); " + note;
+#else
+    (void) base; (void) bytes; (void) backing; (void) note;
+#endif
+}
+
 // pin_register for the arena's ranges.  Windows HIP: a range whose GPU alias covers memory in use is unregistered again and
 // reported as refused, so the caller's "the driver refused it" path applies to it (#3431).
 #if defined(__linux__)
@@ -1250,6 +1295,7 @@ PinnedArena::PinnedArena(uint64_t bytes, const std::vector<uint64_t>& bounds,
         return;
     }
     if (base) {
+        lock_arena_first(base, bytes, backing, note);
         // #243: STRATA_ARENA_PIN_GIB=N caps the registration from the start where the caller set no cap
         const int env_gib = arena_pin_cap_gib();
         uint64_t cap = max_pinned_bytes;
@@ -1434,6 +1480,7 @@ PinnedArena::PinnedArena(uint64_t bytes, ByNeed, const std::vector<std::pair<uin
     // queries sliced_pin_limit() (falling back to 29 GiB if unavailable or 0), and 0 removes the cap.
     const int env_gib = arena_pin_cap_gib();
     const bool none = arena_no_register();   // 153-igpu UMA mode: register no range at all; every byte is a locked "hole" below
+    if (!none) lock_arena_first(base, bytes, backing, note);
 #ifdef _WIN32
     constexpr bool kWinHost = true;
 #else

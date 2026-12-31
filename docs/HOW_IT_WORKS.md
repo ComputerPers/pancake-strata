@@ -98,6 +98,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Gufo](https://github.com/gufo-org/gufo) (MIT, Copyright (c) 2026 gufo contributors); the code is Strata's own.
 - `STRATA_SUFFIX_KEEP`, a prompt-lookup index kept across requests: the idea is from [QEngine](https://github.com/bpx03/QEngine) (MIT) and
   [Kinetic](https://github.com/Veloresearch/kinetic) (Apache-2.0), no code taken.
+- Locking the experts' memory before it is registered with an AMD GPU (`STRATA_ARENA_LOCK_FIRST`), and the finding that the kernel moving
+  registered memory pauses the GPU, come from [LMCache](https://github.com/LMCache/LMCache/pull/5710) (Apache-2.0). No code was taken.
 
 ## License
 
