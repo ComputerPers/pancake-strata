@@ -136,6 +136,19 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
   if(STRATA_QWEN4_35B_SHAPE AND NOT STRATA_HIP_GFX906 AND STRATA_ENABLE_CUDA)
     target_sources(strata_kernels PRIVATE src/kernels/cuda/tp2_comm.cu)
   endif()
+  # basalt's output head kernels (MIT, notices/BASALT-MIT.txt) for STRATA_Q5K_HEAD=1 and STRATA_MTP_PROXY=1, NVIDIA only;
+  # STRATA_HAVE_Q5K_HEAD tells the callers.  Fast math as native_mmvq.cu, whose bits they repeat
+  if(STRATA_ENABLE_CUDA AND NOT STRATA_ENABLE_HIP AND NOT STRATA_HIP_GFX906)
+    target_sources(strata_kernels PRIVATE src/kernels/cuda/q5k_head.cu src/kernels/cuda/head_fmt.cu)
+    set_source_files_properties(src/kernels/cuda/q5k_head.cu src/kernels/cuda/head_fmt.cu PROPERTIES COMPILE_OPTIONS "--use_fast_math")
+    target_compile_definitions(strata_kernels PUBLIC STRATA_HAVE_Q5K_HEAD=1)
+    if(STRATA_BUILD_TESTS)
+      add_executable(head_fmt_test src/kernels/cuda/head_fmt_test.cu)
+      target_include_directories(head_fmt_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+      target_link_libraries(head_fmt_test PRIVATE strata_kernels ${_strata_gpu_runtime_target})
+      add_test(NAME head_fmt_test COMMAND head_fmt_test)
+    endif()
+  endif()
   if(STRATA_ENABLE_HIP)
     target_sources(strata_kernels PRIVATE
       src/kernels/cuda/nvfp4_decode_sm120_absent.cpp
