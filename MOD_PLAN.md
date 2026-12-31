@@ -70,7 +70,7 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
    8. builds and unit tests of the ported branches and of the eight old switches; then their speed runs
    9. the branches for other authors, on plain 0.2.48
    10. our switches on the other models, last
-2. When the fork's quality run passes: fork PR, merge into main, new test install.
+2. Fork on 0.2.48: quality PASS twice (T-2506), fork PR 41 is open. Merge into main after CI, then a new test install.
 3. Upstream PRs, two or three at a time: small fixes first (model list, `seed: -1`, Hy4.1 rows, Qwen4 `--effort`, old tests, download watchdog), then speed by size of gain. The grammar guard goes to the discussion in #11390 first.
 4. Other authors, one comment per thread, with final 0.2.48 figures and a branch they may take:
 
