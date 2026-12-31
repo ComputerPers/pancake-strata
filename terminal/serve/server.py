@@ -427,6 +427,7 @@ from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
 from serve import tune as tune_api  # noqa: E402  (STRATA_TUNE)
 from serve import conv_router  # noqa: E402  (STRATA_CONV_ROUTE)
 from serve import gen_line  # noqa: E402  (STRATA_GEN_LINE_CACHE)
+from serve import prompt_kind  # noqa: E402  (STRATA_THINKING_POLICY)
 from serve import tool_snip  # noqa: E402  (STRATA_TOOL_SNIP)
 from serve import structured  # noqa: E402  (STRATA_RF_TOPLEVEL_SCHEMA)
 from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
@@ -8574,6 +8575,7 @@ class Service:
         """The request with the shared thinking level and max tokens filled in where it has none of its own (the Chat
         settings first, then the config's "max_tokens")."""
         check_service_tier(req)                                  # a service_tier this server has no word for is a 400; the ones it knows change nothing (one tier, reported as standard)
+        req = prompt_kind.apply(req, api)                        # STRATA_THINKING_POLICY (off: the same object)
         s = self.shared
         effort = self.effort_default()
         cap = self.default_output_cap()
@@ -15314,6 +15316,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         print("[strata] STRATA_TCP_NODELAY=1: on: TCP_NODELAY is set on every HTTP connection", flush=True)
     structured.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_RF_TOPLEVEL_SCHEMA (off by default)
     tool_snip.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TOOL_SNIP (off by default, lossy)
+    prompt_kind.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_THINKING_POLICY (off by default)
     aux_placement.apply(env=switches)                   # STRATA_SERVER_CPUS (off by default): the server's threads move, its children do not
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned
