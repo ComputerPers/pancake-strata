@@ -27,6 +27,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 using strata::spec::SuffixDrafter;
@@ -1657,6 +1658,30 @@ void draft_file_tests() {
             }
             ok(silent == 16 && d.propose(2, out) == 2 && d.last_source() == kFile, "a draft file that never fits is silent for sixteen rounds");
         }
+    }
+    {   // set_file_cursor: an edit breaks the copy, and two tokens behind the break are enough to go on
+        const std::vector<int32_t> file = {10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, -1, 60, 16, 17, 50, 51};
+        const auto run = [&](bool cursor, bool copied, int32_t* out) {
+            SuffixDrafter d(3, 32, 256);
+            d.set_v3(false);
+            d.set_file_cursor(cursor);
+            const int32_t head[] = {1, 2, 3, 4, 10, 11, 12};
+            d.append(head, 7);
+            d.set_prompt_len(4);
+            d.set_draft_file(file);
+            if (d.propose(1, out) != 1 || out[0] != 13 || d.last_source() != kFile) return std::pair<int, int>{-1, -1};
+            d.observe(1, copied ? 1 : 0);
+            const int32_t edit[] = {13, 90, 91, 16, 17};
+            d.append(edit, 5);
+            const int k = d.propose(3, out);
+            return std::pair<int, int>{k, d.last_match()};
+        };
+        int32_t out[8] = {};
+        check(run(false, true, out).first == 0, "without the cursor two tokens propose nothing");
+        const auto r = run(true, true, out);
+        check(r.first == 3 && out[0] == 18 && out[2] == 20, "with it the copy goes on in the same file, not at the later place that fits too");
+        check(r.second == 6, "a match at the cursor counts four tokens more");
+        check(run(true, false, out).first == 0, "no accepted copy, no cursor");
     }
     {   // randomized: every proposal continues the history, or the file within one segment
         uint64_t rng = 0x13198A2E03707344ull;

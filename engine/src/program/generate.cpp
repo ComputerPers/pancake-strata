@@ -26443,6 +26443,11 @@ int main(int argc, char** argv) {
                          shadow_codec.encode != nullptr ? "on" : "off");
         if (draft_file_on)
             std::fprintf(stderr, "strata spec: STRATA_DRAFT_VFILE=1 active (a request may bring its files' current text for the prompt lookup)\n");
+        if (sfx.file_cursor()) {   // STRATA_DRAFT_VFILE_CURSOR (opt-in: =1), read with the drafters' other switches
+            const char* off = !draft_file_on ? "it needs STRATA_DRAFT_VFILE=1 and the prompt lookup" : sfx.sam_mode() ? "not with the SAM index" : nullptr;
+            if (off != nullptr) std::fprintf(stderr, "strata spec: STRATA_DRAFT_VFILE_CURSOR: off (%s)\n", off);
+            else std::fprintf(stderr, "strata spec: STRATA_DRAFT_VFILE_CURSOR=1 active (a copy broken by an edit goes on near where it stopped)\n");
+        }
         strata::spec::DraftPolicy policy(S);   // MTP or lookup window, learned over the whole process
         strata::spec::DraftPolicy policy_idle(S);   // --draft auto: the other drafter's learned costs; swapped in with it when a request uses the other drafter
         bool policy_is_df2 = use_df2;   // which drafter's costs `policy` holds (the engine's first drafter; swapped with policy_idle when a request uses the other one)
@@ -38204,6 +38209,7 @@ int main(int argc, char** argv) {
                 policy.reset_lookup_ema();
                 const Clock::time_point tk0 = Clock::now();
                 sfx_kept = sfx_keep.begin(sfx, ids, o.turn_token);
+                sfx.set_draft_file(req_draft_file);   // (begin() sets the prompt's end; the files are this request's)
                 sfx_keep_ms = std::chrono::duration<double, std::milli>(Clock::now() - tk0).count();
             } else if (sfx_on) {
                 sfx.reset();
