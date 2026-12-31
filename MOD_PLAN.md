@@ -29,7 +29,19 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 | #11393 | gdn_gate fix | shipped in 0.2.48 with credit |
 | #11392 | CAPABILITIES.md | obsolete, closed by us |
 
-**The 27 PRs closed on 12-21/22** (9476 9478 9479 9480 9482 9488 9489 9491 9492 9494 9495 9496 9505 9506 9509 9515 9516 9517 9518 9520 9521 9528 9529 9530 9531 9573 9581): all conflict with 0.2.48, so none can simply be reopened. Each gets a verdict: shipped, superseded, negative, or ported again as a small PR (branches up/re-*). Verdicts to be added here.
+**The 27 PRs closed on 12-21/22** (9476 9478 9479 9480 9482 9488 9489 9491 9492 9494 9495 9496 9505 9506 9509 9515 9516 9517 9518 9520 9521 9528 9529 9530 9531 9573 9581): all conflict with 0.2.48, so none can simply be reopened. Each gets a verdict: shipped, superseded, negative, or ported again as a small PR (branches up/re-*). Verdicts so far, from reading the 0.2.48 code (the kernel PRs follow):
+
+| PR | verdict |
+|---|---|
+| 9476 | PROBE_FULL shipped (always on); GUESS_NO1 is not upstream and gave nothing alone (T-2416) |
+| 9528 | VERIFY_ECAP ported again, HELD until the quality decision; VERIFY_DEFER_CPU negative |
+| 9529 | ADAPT_COST_GUARD ported again, to be measured; MSG_CKPT_TAIL superseded by STRATA_CACHE_MESSAGE_BOUNDARY; the other parts within noise or dropped |
+| 9478 | bug still upstream; fix ported again |
+| 9479, 9521, 9494 (HEAD_Q4) | shipped |
+| 9480 | superseded: upstream removed the code it patched |
+| 9482 | negative (T-2488) |
+| 9530, 9496, 9494 (GEMM_WMMA) | another author's code, never measured here: not sent |
+| 9573 | nothing beyond #11419 |
 
 **Code audit of 12-29** (pancake-docs/research/code-audit-2026-12-29.md): done from it: lookup drafts thrown away (#12764, +2.6 / +4.0 % edit); ATTN_V3_AHEAD (0 %, closed). Coded without a verdict: STRATA_PCIE_SKIP_EMPTY (changes the text, mixed speed), STRATA_HIP_GFX11_DPP and STRATA_PLE_WINDOW_ONLY (no measurement found). The rest is estimated at 0 to 2 % each and refers to 0.2.45: check again on 0.2.48.
 

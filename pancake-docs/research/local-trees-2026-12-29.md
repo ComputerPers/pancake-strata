@@ -117,7 +117,8 @@ the owner's decision.
 | `KV_FP8_BUILD` (the "nofp8" build) | Flat on 0.2.41: code 186.4 against 185.3 tok/s, 16K prompt 3,738 against 3,743 |
 | `MTP_DROP_TAIL` | Flat on 0.2.41: 185.8 against 186.8 tok/s. It is on `perf-droptail-0245` |
 | `Q36_PF_GROUPED`, `Q36_REQUANT_DOWN` | No effect on 0.2.41: the Ornith layers already use the int8 kernels |
-| `DRAFT_PROBE_FULL`, `DRAFT_GUESS_NO1` | Always on upstream |
+| `DRAFT_PROBE_FULL` | Always on upstream |
+| `DRAFT_GUESS_NO1` | Not upstream (corrected 2026-12-31); alone it changed nothing (T-2416) |
 | `CACHE_DIVERGE` | Same idea as `STRATA_FORK_CKPT` on `perf-ideas-memory-0245` |
 | `PF_TILESEL` | Same gain as the small tiles |
 | `SUFFIX_INDEX_FILE` | Edit +18.9 % came from repeated prompts (T-823); replaying a real session gave no reliable gain (T-962) |
