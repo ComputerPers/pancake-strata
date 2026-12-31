@@ -371,6 +371,31 @@
    ]
   },
   {
+   "id": "adapt-cost-guard",
+   "what": "the adaptive tier's swaps held to a share of the decode time when the experts are resident in RAM",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_ADAPT_COST_GUARD": null,
+    "STRATA_ADAPT_COST_SHARE": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "strata serve: STRATA_ADAPT_COST_GUARD=%d"
+   },
+   "log_proof": "STRATA_ADAPT_COST_GUARD=\\d+",
+   "gain": null,
+   "gain_note": "Flash-Next IQ3_S without the arena, v0.2.24 build, 2026-12-03, one start per arm on a noisy machine: +7 to +34 % decode with the same experts (T-2058). Not measured again on v0.2.48",
+   "protected_by": [
+    "code decode_tps",
+    "edit decode_tps"
+   ]
+  },
+  {
    "id": "prompt-tail",
    "what": "the routing of the last prompt chunk fills the expert tier before the first token",
    "status": "carried",

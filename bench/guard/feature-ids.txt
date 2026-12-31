@@ -7,6 +7,7 @@ gdn-ab-hip
 q6-packed-min-cols
 adapt-swaps-auto
 adapt-kmiss
+adapt-cost-guard
 prompt-tail
 verify-ecap
 nh-q4k
