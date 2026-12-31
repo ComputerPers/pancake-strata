@@ -11,6 +11,7 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 - Send upstream everything pancake has and Strata does not. Left out: code written by others (its authors send it), what failed parity or quality, what measured flat or slower.
 - Bring the older open PRs to 0.2.48; split the closed grammar PR and send it again; bring back the PRs closed on 12-21/22.
 - Document all of it here, in the ledger and in the other docs, including what did not work.
+- Help the authors of code we use but did not write, with measurements and with their code updated to 0.2.48. They send their own PRs.
 
 **Fork.** main is on 0.2.47 (9d4fb1106). The 0.2.48 port is branch port-v0248: both builds and 6 CPU tests pass (T-2500); speed holds or gains against 0.2.47 (T-2501). It also has the device-hits default (#12825), the tier-reset change (#12802) and small fixes. Before the merge: a neutral quality run of the whole set (winners, device hits, threaded FP16 block scores) is queued.
 
@@ -56,13 +57,33 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
 **Code audit of 12-29** (pancake-docs/research/code-audit-2026-12-29.md): done from it: lookup drafts thrown away (#12764, +2.6 / +4.0 % edit); ATTN_V3_AHEAD (0 %, closed). Coded without a verdict: STRATA_PCIE_SKIP_EMPTY (changes the text, mixed speed), STRATA_HIP_GFX11_DPP and STRATA_PLE_WINDOW_ONLY (no measurement found). The rest is estimated at 0 to 2 % each and refers to 0.2.45: check again on 0.2.48.
 
-**Work plan (rewritten 12-31 18:45)**
+**Work plan (updated 12-31 19:00)**
 
-1. Machine queue, one engine at a time: port speed against 0.2.47; STRATA_SUFFIX_V3; repeat of T-2499; #11480 / #11481 / #11483 on 0.2.48; hipBLASLt table; old local switches (INK_DEC_FUSE bits and speed, INK_LOOKUP, CACHE_MESSAGE_BOUNDARY on agent turns); then the ported branches; the other models last.
-2. Code being written: the grammar guard in small pieces; new versions of the 27 closed PRs; the rest of what only the fork has; the best of the about 76 old switches that were never measured (local-trees-2026-12-29.md). That last part was asked for on 12-29 and had been left behind.
-3. After the port passes: quality run, fork PR, merge, new test install.
-4. Old switches (pancake-docs/research/old-untested-2026-12-31.md): of 75 without a measurement, 66 have no place in 0.2.48. Eight ports, all off by default, wait for a build and a test: Q36_ATTN_WINDOW, INK_LOOKUP, L2_PF, RDNA_UNR, MMVF_ROWS_EXACT, SUFFIX_KEEP, FORK_CKPT, PLE_WINDOW_ONLY.
-5. Left over: PCIE_SKIP_EMPTY, and HIP_GFX11_DPP on 0.2.48; the Flash-Next pair and the 3-bit pack on a task gate; community compiles; CI debt; branch clean-up; this docs branch into main.
+1. Machine queue, one engine at a time, in this order:
+   1. STRATA_SUFFIX_V3 (running)
+   2. tests of the small fixes; build and quality run of the 0.2.48 fork
+   3. repeat of T-2499 for #12802
+   4. #11480, #11481, #11483 on 0.2.48
+   5. grammar guard: four builds, unit tests, live test of 412 requests per arm
+   6. hipBLASLt table
+   7. old local switches: INK_DEC_FUSE bits and speed, INK_LOOKUP, CACHE_MESSAGE_BOUNDARY on agent turns
+   8. builds and unit tests of the ported branches and of the eight old switches; then their speed runs
+   9. the branches for other authors, on plain 0.2.48
+   10. our switches on the other models, last
+2. When the fork's quality run passes: fork PR, merge into main, new test install.
+3. Upstream PRs, two or three at a time: small fixes first (model list, `seed: -1`, Hy4.1 rows, Qwen4 `--effort`, old tests, download watchdog), then speed by size of gain. The grammar guard goes to the discussion in #11390 first.
+4. Other authors, one comment per thread, with final 0.2.48 figures and a branch they may take:
+
+   | author | thread | what we bring |
+   |---|---|---|
+   | 6Xkljk8Vj7Tk1k4 | #12090 | parts 3 and 6 on 0.2.48 with figures; the parity failures of STRATA_SELECT_PICK and STRATA_GDN_PP=3 (T-2479), once it is clear that our port did not cause them |
+   | routhjim | #9039 | the joined launches on 0.2.48, one commit per piece; his STRATA_HC_REQ8 prompt fix if still needed |
+   | likemusic, matias-casal | #12694, #12660, #12026 | test results on Linux with an RX 7900 XT |
+   | Alon-W | #10818, #10778 | measurements on gfx1100 |
+   | AlligatorDan | #11064 to #11067 | conflicts solved where that is easy |
+
+5. Old switches (pancake-docs/research/old-untested-2026-12-31.md): of 75 without a measurement, 66 have no place in 0.2.48. Eight ports, all off by default: Q36_ATTN_WINDOW, INK_LOOKUP, L2_PF, RDNA_UNR, MMVF_ROWS_EXACT, SUFFIX_KEEP, FORK_CKPT, PLE_WINDOW_ONLY.
+6. Left over: PCIE_SKIP_EMPTY, and HIP_GFX11_DPP on 0.2.48; the Flash-Next pair and the 3-bit pack on a task gate; community compiles; CI debt; branch clean-up; this docs branch into main.
 
 ## STATE THP threshold A/B (2026-12-29 22:00, Flash-Next IQ2_XS, upstream 0.2.45 + the STRATA_ARENA_THP_SLACK switch, RX 7900 XT)
 
