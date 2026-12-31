@@ -469,6 +469,29 @@
    ]
   },
   {
+   "id": "session-keep-root",
+   "what": "Saved session files keep the root checkpoint, so a new chat after a restore reuses the system prompt",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flashnext",
+    "qwen4"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_SESSION_KEEP_ROOT": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_SESSION_KEEP_ROOT=1: session files keep the root checkpoint"
+   },
+   "log_proof": "STRATA_SESSION_KEEP_ROOT=1",
+   "gain": null,
+   "gain_note": "not measured",
+   "protected_by": [],
+   "unprotected": "no guard case saves and restores a session across an engine start"
+  },
+  {
    "id": "adapt-kmiss",
    "what": "an expert enters the tier after k misses in W rounds",
    "status": "carried",

@@ -12,6 +12,7 @@ q36-spec-sample
 q36-pf-grouped
 q36-requant-down
 q36-fused-w11
+session-keep-root
 prompt-tail
 verify-ecap
 nh-q4k

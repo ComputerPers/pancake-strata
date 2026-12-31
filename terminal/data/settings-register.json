@@ -104649,6 +104649,35 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_SESSION_KEEP_ROOT",
+   "backends": [
+    "cuda-hip",
+    "metal"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/conversation_file.cpp",
+     "line": 1352,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "1: a saved session (SAVE, a conversation streamed to the SSD tier under memory pressure) keeps the root checkpoint beside the deepest, so that a new chat with the same system prompt reuses it after a restore. Exact: the same tokens. Costs one more checkpoint in the file and in RAM during the save. Not measured.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_SFX_RAW_GUARD",
    "backends": [
     "cuda-hip"
