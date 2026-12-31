@@ -112879,7 +112879,7 @@
    "reads": [
     {
      "file": "engine/include/strata/hip_compat/cuda_runtime.h",
-     "line": 167,
+     "line": 168,
      "backend": "hip",
      "fn": "getenv"
     },
@@ -112900,7 +112900,8 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/AMD_HIP.md:157",
-    "docs/DETAILS.md:1896",
+    "docs/DETAILS.md:1897",
+    "docs/HOW_IT_WORKS.md:71",
     "docs/release-notes-0.2.7.md:53"
    ],
    "first_commit": "4058aa782b",
@@ -112922,7 +112923,7 @@
    "reads": [
     {
      "file": "engine/include/strata/hip_compat/cuda_runtime.h",
-     "line": 153,
+     "line": 154,
      "backend": "hip",
      "fn": "getenv"
     }
@@ -112936,7 +112937,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:158"
+    "docs/AMD_HIP.md:158",
+    "docs/HOW_IT_WORKS.md:71"
    ],
    "first_commit": null,
    "first_date": null,
@@ -113044,6 +113046,42 @@
    "status": "default",
    "owner": "sycl/program",
    "note": "[auto] on unless set to 0 (sycl/src/program/generate.cpp:13304)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_WARM_JOIN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 12227,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:166",
+    "docs/HOW_IT_WORKS.md:73"
+   ],
+   "first_commit": null,
+   "first_date": null,
+   "since": null,
+   "last_commit": null,
+   "last_date": null,
+   "status": "opt-in",
+   "owner": "core",
+   "note": "Opt-in: 1 joins the hipBLAS / cuBLAS warm-up thread when main() returns, before static destructors run (a reported hang at exit).",
    "retire_after": "",
    "retired_in": ""
   },

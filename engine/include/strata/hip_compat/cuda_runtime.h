@@ -113,7 +113,8 @@ hipError_t mem_get_info(size_t* free_bytes, size_t* total_bytes);
 // Two opt-in switches lower the free figure; neither can raise it, and with neither set it is hipMemGetInfo's:
 //   STRATA_VRAM_FREE=device    at most the kernel's figure for the whole card (sysfs mem_info_vram_total - _used)
 //   STRATA_VRAM_LIMIT_MIB=N    at most N MiB less what HIP counts as used
-// They steer what the engine sizes from free VRAM; they do not make an allocation fail.  Inline in this header, so that
+// They steer what the engine sizes from free VRAM; they do not make an allocation fail.  A direct hipMemGetInfo call
+// (Inkling 2 and Hy4-Flash runners, their guards) and the gfx906 shim are not lowered.  Inline in this header, so that
 // the builds without src/core/device.cu (the other model families) link unchanged.
 #include <algorithm>
 #include <atomic>
