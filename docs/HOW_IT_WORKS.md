@@ -102,6 +102,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   registered memory pauses the GPU, come from [LMCache](https://github.com/LMCache/LMCache/pull/5710) (Apache-2.0). No code was taken.
 - `STRATA_PCIE_RECALIB`, the CPU / PCIe share measured again when the CPU gets slower: the idea is from
   [Kinetic](https://github.com/Veloresearch/kinetic) (Apache-2.0), no code taken.
+- The opt-in count of the whole card's free VRAM on Linux (`STRATA_VRAM_FREE=device`, `STRATA_VRAM_LIMIT_MIB`) is from
+  [carrotciallo/strata-gfx1100](https://github.com/carrotciallo/strata-gfx1100) (commit `2e4feca98`, MIT).
 
 ## License
 

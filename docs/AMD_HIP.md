@@ -151,6 +151,18 @@ source-checkout option for developers, not a way to start the released app.
 - **VRAM budget:** `hipMemGetInfo` on Windows does not subtract what the desktop and other programs hold. The engine lowers
   the free figure by what Windows' video memory budget for the process withholds (logged once). `STRATA_WDDM_BUDGET=0` turns
   that off.
+- **VRAM limit on Linux (opt-in, off by default):** on a card that also drives a desktop, `hipMemGetInfo` on Linux can read
+  more VRAM free than the kernel has, because it does not count what the desktop holds. `--expert-cache auto` can then
+  overfill the card. The author of this switch read 20,428 MiB free where the kernel had 17,933 (RX 7900 XT, ROCm 7; not
+  re-measured here, and not checked on ROCm 10.2). `STRATA_VRAM_FREE=device` counts at most the kernel's free figure for
+  the whole card (`mem_info_vram_total` less `mem_info_vram_used` in sysfs). `STRATA_VRAM_LIMIT_MIB=N` counts at most N MiB,
+  less what HIP counts as used. Both can only lower the figure, and the engine logs the result once. They steer the sizes
+  the engine picks from free VRAM (the expert cache first); they do not make an allocation fail. `--vram-reserve-mib` is
+  kept free inside them. Not for unified-memory chips: the kernel's figure is not read there, and the engine may size the
+  expert cache from system memory instead of the limit. Only what asks through `cudaMemGetInfo` in the `STRATA_ENABLE_HIP`
+  build is lowered (the engine's own sizing). The Inkling 2 and Hy4-Flash HIP runners also call `hipMemGetInfo` directly,
+  their VRAM guard and unified-memory guard among them, and those calls read HIP's figure. The gfx906 build
+  (`STRATA_HIP_GFX906`) has neither switch.
 - **Pinned expert arena (#3431):** the HIP runtime gives each page-locked range of the arena a second address for the GPU, and
   it takes any pointer of the process inside that range for the arena. Through engine 0.1.54 about one start in ten on an RX
   7900 XTX had the engine thread's stack there (the same symptom was reported on an R9700): every long prompt was then read
