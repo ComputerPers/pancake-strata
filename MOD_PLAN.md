@@ -5,6 +5,152 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
 ## 0. STATE NOW (box clock 2026-12-08 about 03:00; the box clock = local EET after the reboot of 2026-12-07; every time in this file is box clock; the older state-note headers '12-08 hh:mm' from 00:00 on ran 3-4 h ahead of the real clock, T-2329, T-2351)
 
+## STATE 2026-12-31 evening: port to 0.2.48 and the upstream PRs (supersedes the blocks below where they differ)
+
+**Owner orders of 2026-12-31**
+- Send upstream everything pancake has and Strata does not. Left out: code written by others (its authors send it), what failed parity or quality, what measured flat or slower.
+- Bring the older open PRs to 0.2.48; split the closed grammar PR and send it again; bring back the PRs closed on 12-21/22.
+- Document all of it here, in the ledger and in the other docs, including what did not work.
+- Help the authors of code we use but did not write, with measurements and with their code updated to 0.2.48. They send their own PRs.
+
+**Fork.** main is on 0.2.48 since 12-31 22:18 (PR 41, 5a53996dd; front page PR 42, ea3985854). The port: both builds and 6 CPU tests pass (T-2500); speed holds or gains against 0.2.47 (T-2501). It also has the device-hits default (#12825), the tier-reset change (#12802) and small fixes. The neutral quality run of the whole set passed twice (T-2506). STILL MISSING: a stored perf_guard baseline for Qwen4 on 0.2.48; the merge was judged on T-2501, not on `perf_guard.py run`.
+
+**What only the fork has** (map of 12-31, 46 features): 9 are open or in upstream, 7 being prepared, 9 belong to other authors, 8 are for the fork only, 1 measured flat, 11 were ours and missing. Of those 11: six are ported to small branches (model list read once; `seed: -1`; Hy4.1 GGUF rows; Qwen4 `--effort`; four outdated tests; STRATA_Q6_PACKED_MIN_COLS, only if it gains); five need no PR (three are covered by other people's open PRs #12694, #12660, #12026).
+
+**Upstream PRs**
+
+| PR | content | state |
+|---|---|---|
+| #12825 | DEVICE_HITS on by default, RX 7900 XT | open, ready (T-2496 to T-2498) |
+| #12802 | tier reset only when repeatable answers are asked for | Draft (T-2494, T-2499) |
+| #12764 | STRATA_MTP_LOOKUP_SKIP | Draft, on 0.2.48 |
+| #12728 | gfx906 build without hipBLASLt | open, ready. 0.2.48 broke the MI50 build a second time (NVIDIA-only 2-GPU files); three fixes, all in #12728 now (3b920b845): the CMake one, #12728 itself, and leaving out the CUDA-only QSA spare-row repair in verify.cpp (3b920b845, link error). The MI50 CI job passes, compile only, no card here |
+| #11391, #11478 | JSON watcher; stdin lock | 0.2.48 merged in, own tests pass, pushed |
+| #11480, #11481, #11483 | Qwen3.6 flash attention; Inkling (2) | 0.2.48 merged in locally without conflict; build and speed run queued |
+| #11390 | grammar guard, 1,268 lines | closed 12-31: too large, and upstream shipped a mask protocol that needs the optional llguidance package. Split into four stacked branches (up/toolguard-1 to -4) for what that does not check: arguments of tool calls and forced tool_choice. Built and tested live on 0.2.48 (T-2511): no wrong call in either arm, so no gain to show. Not sent; the switch stays available, off by default |
+| #11419 | install tiers | closed 12-31 in the release cleanup. Most of it is a default in 0.2.48; our hipBLASLt table is sent alone as #12912 (T-2517) |
+| #11393 | gdn_gate fix | shipped in 0.2.48 with credit |
+| #11392 | CAPABILITIES.md | obsolete, closed by us |
+
+**The 27 PRs closed on 12-21/22** (9476 9478 9479 9480 9482 9488 9489 9491 9492 9494 9495 9496 9505 9506 9509 9515 9516 9517 9518 9520 9521 9528 9529 9530 9531 9573 9581): all conflict with 0.2.48, so none can simply be reopened. Each gets a verdict: shipped, superseded, negative, or ported again as a small PR (branches up/re-*). Verdicts so far, from reading the 0.2.48 code :
+
+| PR | verdict |
+|---|---|
+| 9476 | PROBE_FULL shipped (always on); GUESS_NO1 is not upstream and gave nothing alone (T-2416) |
+| 9528 | VERIFY_ECAP ported again, HELD until the quality decision; VERIFY_DEFER_CPU negative |
+| 9529 | ADAPT_COST_GUARD ported again, to be measured; MSG_CKPT_TAIL superseded by STRATA_CACHE_MESSAGE_BOUNDARY; the other parts within noise or dropped |
+| 9478 | bug still upstream; fix ported again |
+| 9479, 9521, 9494 (HEAD_Q4) | shipped |
+| 9480 | superseded: upstream removed the code it patched |
+| 9482 | negative (T-2488) |
+| 9530, 9496, 9494 (GEMM_WMMA) | another author's code, never measured here: not sent |
+| 9573 | nothing beyond #11419 |
+| 9495 | Inkling fused decode steps (INK_DEC_FUSE) ported again in two stacked parts, to be measured on 0.2.48 (old: +5.2 / +4.2 %, equal bits) |
+| 9581 | ported again in a smaller form (int8 kernel for IQ3 down experts), only for 3-bit Qwen4 packs, to be measured |
+| 9531, 9520 | ported again, HELD: SELECT_F16 was flat up to 10K tokens and is lossy; DPP shuffles were never measured |
+| 9518 | flat and lossy (T-2463): not sent |
+| 9488, 9492, 9509, 9515 | negative (T-2464; T-2468 for the small tiles; T-2463 for HEAD_Q4) |
+| 9506, 9516, 9517 | superseded by upstream's own kernels, or no gain |
+| 9489 | upstream has the same as a setting |
+| 9491 | all of it is in open #11480 |
+| 9505 | cannot be sent: contains vendored kernels that upstream's clean-room rule refuses |
+
+**Code audit of 12-29** (pancake-docs/research/code-audit-2026-12-29.md): done from it: lookup drafts thrown away (#12764, +2.6 / +4.0 % edit); ATTN_V3_AHEAD (0 %, closed). Coded without a verdict: STRATA_PCIE_SKIP_EMPTY (changes the text, mixed speed), STRATA_HIP_GFX11_DPP and STRATA_PLE_WINDOW_ONLY (no measurement found). The rest is estimated at 0 to 2 % each and refers to 0.2.45: check again on 0.2.48.
+
+**Work plan (updated 12-31 19:00)**
+
+Owner, 12-31 23:1x, over the list below: what was tested on 0.2.47 is ported directly and NOT measured again on 0.2.48 (builds and unit tests stay). So the hipBLASLt runs (T-2517), the INK_DEC_FUSE speed run, the perf_guard baseline run and the speed runs of the branches for other authors are dropped. Queue now: rebuild, cost guard build, never-measured switches, parity for other authors, SUFFIX_V3 text check. Mistral 5 Nano comes last.
+
+Owner, 12-31 23:2x: FINAL STEP, when everything new is in main: tune the flags of the three levels (exact, balanced, performance) for our card, the RX 7900 XT, with all that is new. Then use those levels for the runs on the other models.
+
+1. Machine queue, one engine at a time, in this order:
+   1. STRATA_SUFFIX_V3: speed done, long edits +8 to +16.5 % and nothing else slower (T-2502, T-2503); a text check with --deterministic runs after step 9
+   2. tests of the small fixes; build and quality run of the 0.2.48 fork
+   3. repeat of T-2499 for #12802: done, holds (T-2507)
+   4. #11480, #11481, #11483 on 0.2.48
+   5. grammar guard: done, no gain shown (T-2511)
+   6. hipBLASLt table
+   7. old local switches: INK_DEC_FUSE bits and speed, INK_LOOKUP, CACHE_MESSAGE_BOUNDARY on agent turns
+   8. builds and unit tests of the ported branches and of the eight old switches; then their speed runs
+   9. the branches for other authors, on plain 0.2.48
+   10. our switches on the other models, last
+2. Fork on 0.2.48: quality PASS twice (T-2506), PR 41 is merged. Next: a 0.2.48 test install and the perf_guard baseline.
+3. Upstream PRs, two or three at a time: small fixes first (model list, `seed: -1`, Hy4.1 rows, Qwen4 `--effort`, old tests, download watchdog), then speed by size of gain.
+4. Other authors, one comment per thread, with final 0.2.48 figures and a branch they may take:
+
+   | author | thread | what we bring |
+   |---|---|---|
+   | 6Xkljk8Vj7Tk1k4 | #12090 | parts 3 and 6 on 0.2.48 with figures. From the code, neither parity failure of T-2479 is a fault of his: for STRATA_GDN_PP=3 our own `fp contract(off)` in prefill/kernels.cu changed the reference; for STRATA_SELECT_PICK the order of the products in upstream's reference kernel is left to the compiler. Runs on plain 0.2.48 are queued. The -6 to -7 % of STRATA_HIP_LEVELS (T-2492) was not a fair test: ROCm 10.2 lacks the runtime variable it needs |
+   | routhjim | #9039 | the joined launches on 0.2.48, one commit per piece; his STRATA_HC_REQ8 prompt fix if still needed |
+   | likemusic, matias-casal | #12694, #12660, #12026 | test results on Linux with an RX 7900 XT |
+   | Alon-W | #10818, #10778 | measurements on gfx1100 |
+   | AlligatorDan | #11064 to #11067 | conflicts solved where that is easy |
+
+5. Old switches (pancake-docs/research/old-untested-2026-12-31.md): of 75 without a measurement, 66 have no place in 0.2.48. Eight ports, all off by default: Q36_ATTN_WINDOW, INK_LOOKUP, L2_PF, RDNA_UNR, MMVF_ROWS_EXACT, SUFFIX_KEEP, FORK_CKPT, PLE_WINDOW_ONLY.
+6. New models (owner, 12-31 evening):
+   - Agnes 3.1 Flash (upstream issue #12794): Qwen4-35B-A3B trained further, checked on the unquantized tensors of 9 layers (median cosine 1.0000 against the matching Qwen4 layer), 48 layers because 16-19 run three times. Open for it: DFlash2 with taps moved by 8, shared expert slots, vision, a catalog entry, a check against an outside reference (needs a download). FIRST in the queue (owner, 12-31). Loads and answers on plain 0.2.48 + geometry (up/agnes-31-flash, T-2512); its own MTP layer works: code 77 to 138 tok/s (T-2513). On pancake with the Qwen4 settings: code 167, 8K 167, edit 290 tok/s, long prompts about 5,000 (T-2514, branch agnes-on-pancake). The layer 0 GU report also shows on Qwen4 (T-2515). The maintainer CLOSED #12794 (new model families are decided internally); code link, figures and a request to reopen were posted there on 12-31. The owner then asked for a PR all the same: #12908, Draft, with the closed request linked in it. Quality of our settings on it: PASS twice (T-2516); fork PR 43. Quality against Qwen4 is still to be measured: the better coding scores (DeepSWE 73.5 against 61.8) are the authors' own. The repeated layers do not all have equal blob sizes in this file (layers 18 and 20 differ from 16 and 17), so sharing slots needs more than equal copies. Then DFlash2 with its layer numbers moved by 8, and shared expert slots for the three times repeated layers 16 to 19.
+   - Mistral 5 Nano (NemoChonk-Nano-95B-A7B, program ncx): the IQ3_S pack is being downloaded. Upstream already builds ncx for AMD through a CMake project of its own (engine/src/nemochonk; the option in the main engine build is for NVIDIA only) and has a profile for the RX 7900 XT. Next: build, baseline, then see which of our ideas apply.
+7. Left over: PCIE_SKIP_EMPTY, and HIP_GFX11_DPP on 0.2.48; the Flash-Next pair and the 3-bit pack on a task gate; community compiles; CI debt; branch clean-up (44 merged or pushed working copies and 35 merged branches removed on 12-31; the branches not in main are next); this docs branch is merged into main (12-31).
+
+## STATE THP threshold A/B (2026-12-29 22:00, Flash-Next IQ2_XS, upstream 0.2.45 + the STRATA_ARENA_THP_SLACK switch, RX 7900 XT)
+
+- No upstream PR: no speed gain. Decode tok/s edit/code/explain/list, 2 starts per setting. Off (huge pages requested): 102.5/98.5/82.0/106.6 and 104.6/95.2/84.3/103.5. On: 104.6/99.3/81.6/106.0 (25.9 GiB free 2 MiB blocks, not requested) and 104.4/99.3/63.7/106.5 (15.9 GiB free, below half the arena, where the default does not request either).
+- The off starts had 18.2 and 17.7 GiB free for a 33 GiB arena; no start was killed while loading, so the load-safety case of #9482 was not reproduced. Machine not quiet (load average 5-8).
+- The switch is on the local branch upstream-arena-thp-slack (worktree wt-thp); fork main keeps its own threshold.
+
+## STATE 2026-12-29 night: open upstream PRs and left-over items (supersedes the blocks below where they differ)
+
+- Upstream 0.2.45 (233fe3b3d): #11478 and #11390 conflicted; upstream main merged into both, both mergeable, pushed without force. #11390's engine builds (HIP, flash_next) and grammar_guard_test passes; #11478's stdin-lock tests pass. terminal/tests of serve/: the same 23 failures on both branches and on a tree with main's server code, each run cut by a 1800 s limit at about 95%. No upstream CI ran on either new head.
+- #11392 (CAPABILITIES.md) is obsolete: regenerating it gives exactly main's file. Not closed (owner decides).
+- #11483, #11481, #11480, #11419, #11393, #11391: mergeable, no unanswered request for a change.
+- THP threshold: the earlier "+2-8% with the THP check" is not supported by its own logs; in 3 of the 4 runs with the check, huge pages were requested as in the base runs. upstream main already has the half-arena rule (#2126). Direct A/B on 0.2.45 before any PR.
+- Closed upstream PRs against 0.2.45: #9532 (STRATA_DQ_FAST), #9582 (embedding in pieces of 65535 rows) and #9583 (STRATA_SELECT_LONG built for Wave32 HIP) are in main: do not reopen. #9581 (STRATA_EXPERT_GFX11) is not in main. #9580 (EXPDEC tiles) not compared line by line.
+- Moved off the root disk (copied, compared, then replaced by a symlink) to /home/dan/clone-of-d/moved-from-root/: build-0244, build-0244-q4, build-host, build-main-q4, build-mf, build-pr-ink-gfx11-fast, build-pr-ink-gqa-shared, build-pr-q36-flash-attn, build-stock0241-q4, build-stock-q4, build-up, build-up-q4; pancake-fork-kb was moved there too. build-q4k (2.8 GB, regenerable) was deleted before the owner's "move only" instruction.
+
+## STATE ECAP check (2026-12-29 night, Qwen4-35B UD-IQ4_XS, q4_lite, fork main c971f4bfc, RX 7900 XT)
+
+Verdict: keep `STRATA_VERIFY_ECAP` opt-in; do not turn it on for daily use. No quality loss was seen, but the speed gain is small and depends on the prompt.
+
+- Token forcing (`terminal/tools/force_check.py`, `bench/quality/set-v2.json`, 48 requests, 9410 positions, two off arms): mismatch off 12.944 / 12.848 %, ECAP=1 12.721, ECAP=0 12.954, ECAP=0 + MIN_ROWS=5 12.880; all PASS the rate rule. The continuations were written by another engine, so the large-margin event rule had no power here (delta 10.75, no events in any arm).
+- Same top-1 as the first off arm: off repeat 98.385 %, ECAP=1 98.523, ECAP=0 98.204, ECAP=0 + MIN_ROWS=5 98.363.
+- Task check (18 fixed tasks x 3, `task_gate.py` from positives-v0229): off 52/54, ECAP=1 52/54, ECAP=0 51/54; every failure is the tool-pick task.
+- Decode tok/s, 2 runs, change against the off mean, edit / code / explain / list: ECAP=0 +4.5 / +0.6 / +5.8 / -1.7 %; ECAP=1 +1.6 / +3.0 / -1.2 / -2.2 %; ECAP=0 + MIN_ROWS=5 +6.6 / -3.2 / -3.4 / -4.2 %. The off arm itself differs by up to 5 % between its runs.
+- Not measured: Flash-Next (no quality or speed run on this base), ECAP=2 and ECAP=1 + MIN_ROWS=5.
+
+## STATE 2026-12-29 evening (supersedes the block below where they differ)
+
+- Fork PR #32 merged (c5eaad7fa): THP check, the open PR branches, completed settings register, gfx1100 prefill test fixes (FMA contraction off), Metal grammar link, CI test fixes, five translated NemoChonk hints. An unknown Qwen4 `--effort` is now an error.
+- Upstream PRs updated: #11390 (Metal link and split-key test), #11391 (review wording), #11393 (SYCL copy of the gdn_gate fix; the kernel file compiles with oneAPI 2026.1, the SYCL parity case was not built).
+- Fork CI still fails: two release-grid tests (Hy4 sources, maintainer decision), test_mac_pre26_metal_env (`ds4_finish.cpp` has no pre-26 guard), Windows connection_deadline and rocm_pins tests, timeouts (py-serve, config snapshot). macOS jobs got no runner: the Metal build is NOT verified.
+- Fork PR #33 merged (c971f4bfc): `STRATA_VERIFY_ECAP` and `STRATA_NH_Q4K=1` are opt-in switches, default off. One run each: 18K-token Qwen4 prompt read 3860 tok/s off, 5534 with Q4K (which still fails the quality check). Upstream released 0.2.45; not ported.
+- hip_prefill_gr_write_norm_parity is fixed; the other kernel tests listed below remain open.
+
+## STATE 2026-12-29 (supersedes the 2026-12-27 block where they differ)
+
+**2026-12-29 late (queue: Q4_K cause, 0.2.45 port, test install, Qwen4 checkpoints, Dependabot). One RX 7900 XT, 5950X, Qwen4-35B-A3B UD-IQ4_XS.**
+- **Q4_K cause: open, narrowed down.** The kernel is accurate (IQ4_XS / Q4_K against FP64: relative RMS 6.2e-4; the test's int8-rounded model, 1.5e-2). The real Q4_K weights lose 7e-4 in FP16 and no scale is subnormal (70 experts sampled). Reading the path found no defect: the FP16 layer input is written for every layer, H is large enough, and the int8 fallback writes the code sums a Q4_K down needs. The KL runs (off vs on 0.22 mean, 0.012 median, top-1 85%, 52 positions) compare with the int8 default, so they do not say which side is off. They are valid: they used a 0.2.44-based build, where the packed kernel runs before the RDNA one, and logged no non-finite logits. Deciding run, written and NOT run: `baseline/quality-q4k2/q4k5.py` (both paths against `STRATA_PREFILL_MMQ=0`, plus a chunk-size yardstick; needs a 0.2.46 build in `EXE`). Fork PR #35. Stays opt-in.
+- **0.2.45 port:** fork PR #34 (not merged). HIP q4_lite build passes. Python tool tests: the remaining failures are upstream's own. CPU preset `amd_community_test`(x2) and `gfx12_extra_test` fail the same way on unmodified upstream 0.2.45. All 90 CodeQL annotations are in upstream code. Upstream removed the standalone q4lite server; the served engine is the main one.
+- **0.2.45 test install VOID:** non-finite logits in 2 of 2 runs (reply cut after 20 and 319 tokens). It matches upstream #12265 (`STRATA_Q8_INPLACE=1` with the RDNA Q8_0 kernels), fixed in 0.2.46; not re-tested. `pancake-0241` stays on the old binary; `strata-0245`, `src-0245` and `qwen4-35b-iq4xs-0245.json` beside it must not be used.
+- **Qwen4 conversation checkpoints (proposal #4): already in the served engine.** 2 runs, identical. 46K-token next turn: 40190 reused, read 1.8 s instead of 11.9 s; edited last message the same; branch at ~70%: 24111 reused, 3.4 s instead of 9.3 s; branch at ~30%: 0 reused with the defaults, 8037 reused with `--prompt-cache-every 4096` (3.7 s instead of 5.5 s; `--prompt-cache-spread` adds nothing). Resumed vs cold: the 32-token continuation was identical in every case; the last-position logits are not bit-equal (KL 0.015-0.31, and 0.015 already with nothing reused). Nothing to code; `--prompt-cache-every` is a setting.
+- **Dependabot, 18 alerts, nothing changed yet.** vite (6): development only, fork PR #31 takes 6.4.3 to 6.4.6. cookie: 0.18.2 to 0.18.3, lock file only. zip (3): 4.6.1 comes only from tauri-plugin-updater 2.14.0; needs a plugin release on zip 9.0.5. glib: 0.18.5 to 0.20 is blocked by gtk 0.18. transformers (6): 4.57.6, only in the optional NVFP4 FP4-Local conversion; 5.25.0 closes five and is a major bump, one has no patched version named. pillow: 13.0.0, no patch; the alert is in ImageMath, which the code does not use.
+
+- Fork main is on upstream v0.2.44 (PR #30, merge 42f69fb9b). Qwen4 speed equals the previous install (2 runs each).
+- Quality (next-token logits): Q36 flash attention KL 0.0030, top-1 98.4% (20 requests); Inkling GFX11_FAST KL 0.0024-0.0026, top-1 98.2%; GQA_SHARED KL 0-0.0003, top-1 99.5-100%. Added to the three upstream PRs.
+- `STRATA_NH_Q4K` REJECTED for now: KL 0.158, top-1 83.3% against an identical off arm (96 positions). Local commit only; find the cause before any retry.
+- E1: CPU is about 2-3.5 ms of a 30-35 ms Flash-Next window and under 1 ms of 17 ms on Qwen4; the GPU wait dominates. E5 has little to gain.
+- E2: `--pcie-frac` 0 / 0.25 within noise of the default (0.25 about +3%), 0.5 unstable, 1.0 5-9% slower. Default kept.
+- Flash-Next, decode tok/s edit/code/explain/list, 2 runs: v0.2.44 94/92/74/96; with THP check 96/95/80/100; plus `STRATA_VERIFY_ECAP=1` 104/102/82/105. Neither is in main. ECAP is lossy, quality not measured here. Temperature-0 text already differs between two base runs.
+- Engine tests on RX 7900 XT: 12 of the 21 q4_lite failures were Flash-Next tests run on the wrong geometry; two test bugs fixed; open: native_grouped_parity, hip_prefill_gr_write_norm_parity, native_dense_types_parity (IQ4_XS), q4s_parity (need kernel work), ple_parity (data file absent), conversation_copy_streams_test (driver memory), hip_prefill_fused_iq_q6k (pair not covered on this card).
+- Upstream v0.2.44 host tests are stale in three places (app version 0.2.43 expected, Nemochonk hint keys missing, credit line in VersionPicker).
+
+**STATE 2026-12-27, port onto upstream v0.2.41 (this block comes first; numbers are one RX 7900 XT, 5950X, Qwen4-35B-A3B UD-IQ4_XS unless stated).**
+- `main` is upstream v0.2.41 plus the opt-in ported features and the restored install tiers (fork PR #29).
+- `STRATA_NH_Q4K` (branch `q4k-down-fused`, not merged): Q4_K down on the fused gfx11 prompt kernel. Prefill on vs off: 4K 4732 vs 3221, 16K 5233 vs 3728, 32K 5591 vs 3874 tok/s; decode 177.9 vs 180.1. Gating follows android-imdad/Carnelian `3f5d75803` (Imdad Ismail). Answer quality not measured yet; do not merge before it is.
+- Screened with no gain: 30 other prompt and decode settings, and `STRATA_MTP_CONF_TAU` (`pancake-docs/research/proposals-2026-12-25.md`).
+- Open upstream PRs from this port: #11390-#11393, #11419, #11478, #11480, #11481, #11483.
+- Not done: quality runs for `STRATA_NH_Q4K` and #11480 / #11481 / #11483; CPU experiments E1, E2 (`pancake-docs/research/cpu-role-2026-12-24.md`); Flash-Next tests of the THP fix and ECAP.
+- Research reports: `pancake-docs/research/` (AMD forks, engines survey, CPU role, lost in port, ranked proposals).
+
 **STATE 2026-12-12, docs pass 6 and pass 7 (upstream pull-request series of 2026-12-12: 21 PRs recorded in pass 6, 13 more in pass 7, 34 in all; this block comes first and adds to the STATE blocks below it, which stay valid for every measured result; NO measurement was made in either pass, so NO new ledger rows; all PRs are on Niko1221/Strata unless stated).**
 - **Owner order: split our big PR #9016 into themed PRs, no re-measuring, numbers taken from the ledger with their base.** 34 PRs OPENED 2026-12-12 (21 in pass 6, then 13 more in pass 7, listed after #9510); the three that were drafts (#9505, #9509, #9510) are ready for review since pass 7, like the other 31:
   - #9476 [Engine] draft-policy probe fix (STRATA_DRAFT_PROBE_FULL / STRATA_DRAFT_GUESS_NO1).
@@ -3493,6 +3639,7 @@ xxxliqu1dxxx and its 3 commits, merged as 8aeff515b, 15 of 15 status-page tests)
 - Prefill report from an RX 9060 XT user (2026-11-27, T-1170; static analysis, nothing measured, reply not posted): gfx1200, Ryzen 5 3600, "prefill max" 1,702.6 tok/s on engine 0.1.58 against 1,393.9 on 0.1.62 (-18%). Likely refs: old pancake main origin/main-backup-2026-11-20 (0.1.58) against new main (0.1.62), about 70% sure. No pancake patch known that would explain it (our prefill items are opt-in or gfx1100 measurements; the tuned-flags profile matches gfx1100 only). The setup downloads the prebuilt upstream engine, and the "prefill max" label is a v0.2.16 Monitor field (fastest of the newest 500 requests, any size), so the two numbers may not be the same measurement. Top suspects (guesses): hipBLASLt table no longer automatic on gfx12 since 0.1.59 (343b8eae6; `STRATA_HIPBLASLT_TABLE=on`), MMQ prompt kernels removed (f40f8caca, 3e26b4e15) so gfx12 runs the own fused kernels, CPU share limit 1,536 to 2,304 plus the CPU pool on Strata's own quant layer (bb0476d0a, 6213c0839) on an AVX2 6-core CPU, the metric itself, gfx12 GDN-chunked default (0a50eda16). Plan and reply draft in the T-1170 row; reporter bisect `tools/pancake/prefill_bisect_for_reporter.sh` (418 first-parent commits, about 9 steps); our box chain `tools/pancake/box_chains/bench-prefill-regress.v1.sh` (written and dry-run only; run it on the 7900 XT only after the lead batch, about 2 h; a gfx1100 result cannot clear gfx1200).
 
 - Do-not-repeat additions 2026-12-01 (numbers in the ledger rows named): pre-reading the model pack before an engine start (the pinned arena evicts it again, T-1755, T-1006); a power profile change (measured twice on 2026-12-05 / 06: no lever, T-2186, T-2201; the 'ROW PENDING' of 2026-12-01 is resolved); `--kv k8v4` (-26 % prompt rate at 64K, T-1740); the X16 bounded host spin `STRATA_CPU_REDUCE_MISS` on HIP (its host test hangs on gfx1100, T-1744, T-1745; the unconfirmed fix of T-1760 needs a gfx1100 run first); the thread block scorer `STRATA_SCORES_THREAD` in the engine (exact, 3.7-4.6x faster as a kernel, but INERT on the prompt path, T-1741, T-1742, T-1743); `STRATA_POOL_ADAPTIVE_SPIN` (short +6.8 % but edit -6.9 %, T-1739); `STRATA_DRAFT_AHEAD` (flat, T-1720); `STRATA_PARK_BOUNCE` / `STRATA_PARK_NOFILL` (flat, T-1729); a text-identity check for exactness of any cache switch (two starts of the same build already differ in 13-16 of 29 replies, T-1750).
+- Round of 2026-12-29 .. 12-31 on 0.2.45 (T-2468 .. T-2476; full table with reasons and reopen conditions: `pancake-docs/research/negative-results-2026-12-31.md`). CLOSED on Qwen4: `STRATA_MTP_DROP_TAIL` / `STRATA_MTP_MIN_CUM_P` (0 %, T-2476), DFlash2 against MTP (-15 .. -20 % decode), `--spec-split` (-24 .. -31 %), `STRATA_Q6_INPLACE` (-3.6 % edit), full `STRATA_XTX_FUSE` mask (-2.9 % edit; the subset 7782399 is a winner), `STRATA_ROUTER_FUSED`, `STRATA_SH_Q8_REUSE`, `STRATA_ROW_PAD`, `STRATA_PF_BK64_SMALL_TILES`, `STRATA_PF_DIRECT_Q`, `STRATA_ATTN_V3_AHEAD`, `STRATA_MMVQ_ONE_PASS`, AVX2 matrix kernels (E6). CLOSED on Flash-Next: `STRATA_FS_RING` (0 % against the served default, T-2472), `STRATA_PCIE_STAGING=64` (-13 .. -26 %), the pool switches, `STRATA_VERIFY_DEFER_CPU`. VOID, never engaged: `STRATA_GDN_REC_XOR`, `STRATA_WMMA_SMALL_T`, the 12-31 run of `STRATA_NH_Q4K`. `--kv k8v4` / `q4_0` were run again on 0.2.45 (-27 .. -32 % long prompts, two starts) although T-1740 had already closed k8v4: read this section before queueing a test. NOT PROVEN: `STRATA_FS_RING`, `STRATA_VERIFY_ECAP=1` on Flash-Next (speed yes, quality INCONCLUSIVE).
 
 ### 10. Architecture facts worth knowing before touching the code
 
