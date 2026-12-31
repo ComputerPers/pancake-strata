@@ -5,6 +5,7 @@
 #include "strata/kernels/dp4a.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/pdl.hpp"
+#include "strata/core/coupled_draft.hpp"
 #include "strata/core/kqp_cuda.hpp"
 #include "strata/core/per_device_flag.hpp"
 #include "strata/core/r9700_q4_draft.hpp"
@@ -3517,6 +3518,43 @@ __global__ void select_walk_kernel(const float* pair_sc_, const int32_t* tok_, i
     pdl_trigger();
 }
 
+// STRATA_DF2_COUPLED (AlligatorDan, MIT): select_walk_kernel with the draft of row i drawn by coupled_draft.hpp's df2_coupled_pick, with the
+// noise the verifier's Gumbel-max pick of that row uses (counter *pos0 + i).  Launched only while the switch is on; with meta[6] = 0 (a
+// greedy request) every row takes select_walk_kernel's argmax and probability.
+__global__ void select_walk_coupled_kernel(const float* pair_sc_, const int32_t* tok_, int rows, const int32_t* pos0, const int32_t* meta,
+                                           int32_t* out_tok_, float* out_prob_) {
+    static_assert(kDf2TopK == strata::core::kDf2CoupledCands, "the selector's candidate count");
+    const float* DF2_PDL_RESTRICT pair_sc = pair_sc_;
+    const int32_t* DF2_PDL_RESTRICT tok = tok_;
+    int32_t* DF2_PDL_RESTRICT out_tok = out_tok_;
+    float* DF2_PDL_RESTRICT out_prob = out_prob_;
+    __shared__ double w[kDf2TopK];
+    __shared__ int ord[kDf2TopK];
+    pdl_wait();
+    if (threadIdx.x == 0) {
+        int b = 0;
+        for (int i = 0; i < rows; ++i) {
+            const float* sc = pair_sc + b * kDf2TopK;
+            float p = 0.0f;
+            int bj = strata::core::df2_coupled_pick(sc, tok + i * kDf2TopK, meta, (uint64_t) (int64_t) *pos0 + (uint64_t) i, ord, w, &p);
+            if (bj < 0) {
+                bj = 0;
+                float bv = sc[0];
+                for (int j = 1; j < kDf2TopK; ++j)
+                    if (sc[j] > bv) { bv = sc[j]; bj = j; }
+                float z = 0.0f;
+                for (int j = 0; j < kDf2TopK; ++j) z += __expf(sc[j] - bv);
+                p = 1.0f / z;
+            }
+            out_tok[i] = tok[i * kDf2TopK + bj];
+            out_prob[i] = p;
+            b = 1 + i * kDf2TopK + bj;
+        }
+    }
+    __syncwarp();
+    pdl_trigger();
+}
+
 // Opt-in STRATA_DF2_FORK_2ND=1: zero-GEMM 2nd-branch fork from precomputed pair_sc_ (STACK:0 LOCAL:0).
 // Primary chain out_tok[0..rows-1] and out_prob[0..rows-1] are 0-ULP bit-identical to select_walk_kernel;
 // additionally selects highest-EV early runner-up at step d in {0, 1} and walks up to 2 conditioned
@@ -4548,6 +4586,20 @@ void df2_select(const float* hp, const float* unary, const int32_t* tok, const u
     if (cb_q4) launch_pdl(select_kernel<true>, dim3(1), dim3(256), 0, st, hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok, out_tok, out_prob);
     else launch_pdl(select_kernel<false>, dim3(1), dim3(256), 0, st, hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok, out_tok, out_prob);
     check("select");
+}
+
+void df2_select_coupled(const float* hp, const float* unary, const int32_t* tok, const uint16_t* pred_cb, const uint16_t* succ_cb, int rank, int rows,
+                        const int32_t* anchor_tok, const int32_t* pos0, const int32_t* meta, int32_t* out_tok, float* out_prob, void* stream,
+                        bool cb_q4, float* pair_scratch) {
+    if (rank != 256) throw std::invalid_argument("df2_select_coupled: the selector rank must be 256");
+    if (pair_scratch == nullptr) throw std::invalid_argument("df2_select_coupled: no pair scratch");
+    cudaStream_t st = (cudaStream_t) stream;
+    const int nblocks = 1 + (rows - 1) * kDf2TopK;
+    if (cb_q4) launch_pdl(select_pair_kernel<true>, dim3(nblocks), dim3(256), 0, st, hp, unary, tok, pred_cb, succ_cb, rank, anchor_tok, pair_scratch);
+    else launch_pdl(select_pair_kernel<false>, dim3(nblocks), dim3(256), 0, st, hp, unary, tok, pred_cb, succ_cb, rank, anchor_tok, pair_scratch);
+    check("select_pair");
+    launch_pdl(select_walk_coupled_kernel, dim3(1), dim3(32), 0, st, pair_scratch, tok, rows, pos0, meta, out_tok, out_prob);
+    check("select_walk_coupled");
 }
 
 void df2_select_fork(const float* hp, const float* unary, const int32_t* tok, const uint16_t* pred_cb, const uint16_t* succ_cb, int rank, int rows,

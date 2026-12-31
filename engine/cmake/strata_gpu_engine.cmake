@@ -833,6 +833,12 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     add_test(NAME hip_df2_gemm_wmma_parity COMMAND hip_df2_gemm_wmma_parity)
     set_tests_properties(hip_df2_gemm_wmma_parity PROPERTIES SKIP_RETURN_CODE 77)
     list(APPEND _strata_hip_tests hip_df2_gemm_wmma_parity)
+    # STRATA_DF2_COUPLED: the DFlash2 selector's coupled walk: switched off per request it is df2_select bit for bit, on it is the host's pick.
+    # GPU, synthetic, no model
+    add_executable(hip_df2_select_coupled_parity tests/hip/df2_select_coupled_parity.cpp)
+    target_link_libraries(hip_df2_select_coupled_parity PRIVATE strata_kernels strata_hip_runtime)
+    add_test(NAME hip_df2_select_coupled_parity COMMAND hip_df2_select_coupled_parity)
+    list(APPEND _strata_hip_tests hip_df2_select_coupled_parity)
     # PR #5096: flag B stays behind queued copies (the same test as the CUDA build's flag_order_test; the HIP compat header maps the runtime calls)
     set_source_files_properties(tests/core/flag_order_test.cu PROPERTIES LANGUAGE HIP)
     add_executable(hip_flag_order_test tests/core/flag_order_test.cu)
