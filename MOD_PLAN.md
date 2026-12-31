@@ -33,7 +33,12 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
 **Code audit of 12-29** (pancake-docs/research/code-audit-2026-12-29.md): done from it: lookup drafts thrown away (#12764, +2.6 / +4.0 % edit); ATTN_V3_AHEAD (0 %, closed). Coded without a verdict: STRATA_PCIE_SKIP_EMPTY (changes the text, mixed speed), STRATA_HIP_GFX11_DPP and STRATA_PLE_WINDOW_ONLY (no measurement found). The rest is estimated at 0 to 2 % each and refers to 0.2.45: check again on 0.2.48.
 
-**Queue, one engine at a time:** port speed; STRATA_SUFFIX_V3; repeat of T-2499; builds and speed of #11480 / #11481 / #11483; hipBLASLt table (tab48); then the re-ported branches; last, our switches on the other models.
+**Work plan (rewritten 12-31 18:45)**
+
+1. Machine queue, one engine at a time: port speed against 0.2.47; STRATA_SUFFIX_V3; repeat of T-2499; #11480 / #11481 / #11483 on 0.2.48; hipBLASLt table; old local switches (INK_DEC_FUSE bits and speed, INK_LOOKUP, CACHE_MESSAGE_BOUNDARY on agent turns); then the ported branches; the other models last.
+2. Code being written: the grammar guard in small pieces; new versions of the 27 closed PRs; the rest of what only the fork has; the best of the about 76 old switches that were never measured (local-trees-2026-12-29.md). That last part was asked for on 12-29 and had been left behind.
+3. After the port passes: quality run, fork PR, merge, new test install.
+4. Left over: PCIE_SKIP_EMPTY, HIP_GFX11_DPP and PLE_WINDOW_ONLY on 0.2.48; the Flash-Next pair and the 3-bit pack on a task gate; community compiles; CI debt; branch clean-up; this docs branch into main.
 
 ## STATE THP threshold A/B (2026-12-29 22:00, Flash-Next IQ2_XS, upstream 0.2.45 + the STRATA_ARENA_THP_SLACK switch, RX 7900 XT)
 
