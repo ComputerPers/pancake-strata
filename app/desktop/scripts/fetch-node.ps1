@@ -8,7 +8,7 @@
 #   ... -File fetch-node.ps1 -Check                  # verify what is already installed
 #   ... -File fetch-node.ps1 -FromFile node.zip      # verify and install a zip you already have (offline)
 #
-# The Node version must satisfy the App Host's own engines.node (>= 24.12.0).
+# The Node version must satisfy the App Host's own engines.node (>= 26.0.0).
 [CmdletBinding()]
 param(
     [switch]$Check,
@@ -17,10 +17,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-$NodeVersion = if ($env:STRATA_NODE_VERSION) { $env:STRATA_NODE_VERSION } else { '24.12.0' }
+$NodeVersion = if ($env:STRATA_NODE_VERSION) { $env:STRATA_NODE_VERSION } else { '26.15.1' }
 $Target = 'win-x64'
 # SHA-256 of node-v24.12.0-win-x64.zip from nodejs.org's SHASUMS256.txt; keep equal to fetch-node.sh.
-$Expected = '9c125f61ae947b52e779095830f9cac267846a043ef7192183c84016aaad2812'
+$Expected = 'd2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e'
 if (-not $Dest) { $Dest = Join-Path $PSScriptRoot '..\src-tauri\resources\node' }
 $Installed = Join-Path $Dest 'node.exe'
 
@@ -49,7 +49,7 @@ try {
         Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $Zip
     }
     $Actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $Zip).Hash.ToLowerInvariant()
-    if ($NodeVersion -ne '24.12.0') {
+    if ($NodeVersion -ne '26.15.1') {
         # another version has no recorded digest: say so rather than implying a verification
         [Console]::Error.WriteLine("fetch-node: WARNING - no recorded digest for v$NodeVersion; this download is NOT authenticated.")
         [Console]::Error.WriteLine("fetch-node: computed sha256 $Actual - record it in this script and fetch-node.sh.")
