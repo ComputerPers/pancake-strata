@@ -667,6 +667,12 @@ public:
     void set_pre_launch(std::function<bool(cudaStream_t cs, std::string& err)> f) { pre_launch_ = std::move(f); }
     /// the pool never plans a PCIe share (--pcie-frac 0): the window skips that path.  Before the first run.
     void set_no_pcie_share(bool on) { no_pcie_share_ = on; }
+    /// STRATA_PCIE_SKIP_EMPTY=1 (opt-in): the PCIe share is 0 for this run, so every window graph, batch windows included, leaves out each
+    /// layer's PCIe part: the wait for flag B, the staging copy and the grouped call, which otherwise run over zero groups.  The pool plans
+    /// no PCIe group for this verifier from then on (GpuPlanSink::no_pcie), so the graph and the plan cannot disagree.  Before the first
+    /// run, and never turned off again.
+    void set_skip_empty_pcie() { skip_empty_pcie_ = true; }
+    bool pcie_part_skipped() const { return skip_empty_pcie_ && m_bal_ == nullptr && !pcie_only_share_; }
     bool device_hits_active() const {
 #if defined(STRATA_Q4_LITE) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL)
         if (tp2_on()) return true;
@@ -931,6 +937,7 @@ private:
     bool fetch_admit_active_ = false;     ///< STRATA_ADAPT_FETCH active: repeated loop passes cannot trust hits_.d_res
     bool no_pcie_share_ = false;          ///< set_no_pcie_share: --pcie-frac 0 without dynamic PCIe staging
     bool pcie_only_share_ = false;        ///< fixed-placement --pcie-frac 1.0 without adaptive fetch/eviction
+    bool skip_empty_pcie_ = false;        ///< set_skip_empty_pcie
     unsigned long long* d_host_alias_ = nullptr;   ///< device [n_layers * n_expert] pinned host UVA aliases (0 if unpinned)
     uint32_t* h_dev_skip_ = nullptr;      ///< mapped host per-step device-skip indicator (1 = device handled step k)
     uint32_t* m_dev_skip_ = nullptr;

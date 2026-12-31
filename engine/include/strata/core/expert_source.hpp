@@ -467,6 +467,7 @@ struct GpuPlanSink {
     int64_t win_pos = 0, win_rows = 0, win_row0 = 0;
     bool win_last = true;
     int32_t* ahead_ids = nullptr;    ///< Verifier::set_router_ahead: the next layer's likely experts, [n_tok][k] in mapped memory (null: none)
+    bool no_pcie = false;            ///< STRATA_PCIE_SKIP_EMPTY=1: the window's graph has no PCIe part, so the pool must plan no PCIe group (any share)
 };
 
 /// Verifier::set_pcie_balance: a verify window's costs, fitted to each layer's measured times (ms, least squares with

@@ -2898,12 +2898,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const int dev_pcie_max_m = dev_pcie
         ? strata::core::device_pcie_fill_max_m_env(std::getenv("STRATA_DEVICE_PCIE_FILL_MAX_M"), dev_pcie_per)
         : 0;
+    const bool no_pcie_part = pcie_part_skipped();   // STRATA_PCIE_SKIP_EMPTY=1 (never with dev_pcie, which needs a share of 1)
 #if defined(STRATA_GPU_METAL)
     constexpr bool pcie_ov_metal = true;
 #else
     constexpr bool pcie_ov_metal = false;
 #endif
-    const bool pcie_fetch_ov = strata::core::pcie_fetch_overlap_active(
+    const bool pcie_fetch_ov = !no_pcie_part && strata::core::pcie_fetch_overlap_active(
         pcie_fetch_overlap_, pcie_ov_metal, ar_on(), dev_hits, sink_.pcie_mode,
         pcie_cs_ != nullptr && pcie_fork_ != nullptr && pcie_join_ != nullptr,
         m_bal_ != nullptr, prof_on_);
@@ -2939,6 +2940,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                 (long) (layer_ar_pdl_env_on_ && G == 1 && pdl_supported()));
     if (dev_pcie)
         strata::dispatch::notef("win device_pcie_fill=1 max_m=%ld per=%ld", (long) dev_pcie_max_m, (long) dev_pcie_per);
+    if (no_pcie_part) strata::dispatch::note("win pcie_skip_empty=1");
     strata::dispatch::notef("win pdl=%ld side_mixer=%ld side_proj=%ld", (long) pdl_on, (long) side_mixer_mode, (long) side_proj);
     strata::dispatch::notef("win df_branch=%ld sh_stream=%ld prof=%ld", (long) (df_branch_ && G == 1 && !batch_rec_ && !prof_on_ && !side_mixer), (long) sh_stream_on(), (long) prof_on_);
     if (pcie_fetch_ov)
@@ -6322,8 +6324,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             }
             // STRATA_PCIE_SIDE=1: the PCIe share (disjoint entries and hit_out rows after the VRAM ones)
             // runs on pc_cs_ beside the hit experts instead of serially after them; cs joins before combine.
-            const bool pc_side = pc_cs_ != nullptr && !pcie_fetch_ov && !prof_on_ && !device_plan_ && !use_skip && m_bal_ == nullptr && !remote_opt_;
+            const bool pc_side = pc_cs_ != nullptr && !pcie_fetch_ov && !no_pcie_part && !prof_on_ && !device_plan_ && !use_skip && m_bal_ == nullptr && !remote_opt_;
             auto pcie_share = [&] {
+                if (no_pcie_part) {   // nothing to wait for, stage or compute: the pool still raises flag B, and nobody else waits for it
+                    stamp(l, 21, grp);
+                    stamp(l, 22, grp);
+                    return;
+                }
                 if (use_skip) wait_flag_ge_or(m_flagB_, ring, skip_ + grp, cs);
                 else if (m_bal_ != nullptr)   // set_pcie_balance: the PCIe part starts
 #ifdef STRATA_WITH_LOOP
@@ -8893,6 +8900,7 @@ void Verifier::set_plan_slot(int grp) {
     const int64_t per = G == 2 ? staging_blobs_ / 2 : staging_blobs_;
     sink_.staging = (unsigned long long) (staging_ + (size_t) (grp * per) * strata::kernels::cpu::expert_layout().max_blob);
     sink_.device_hits_only = !last_batch_ && device_hits_active();
+    sink_.no_pcie = pcie_part_skipped();
     sink_.host_zeroes_hits = false;
     sink_.ahead_ids = nullptr;
     sink_.win_rows = 0;
