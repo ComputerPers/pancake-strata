@@ -215,6 +215,16 @@ bool session_file_write(const std::string& path, const SavedConversation& meta,
 std::vector<ConversationCheckpoint> session_checkpoints_to_save(const std::vector<ConversationCheckpoint>& chain);
 // The same choice without a copy (nullptr for an empty chain).
 const ConversationCheckpoint* session_deepest_checkpoint(const std::vector<ConversationCheckpoint>& chain);
+// STRATA_SESSION_KEEP_ROOT=1 (off by default; read once): a save also keeps the chain's shallowest checkpoint, the root
+// (normally the end of the shared system prompt), so that a new chat after a restore reads only what follows it.
+// Costs one more checkpoint in the file and in the save's RAM preflight.
+bool session_keep_root_env();
+// The shallowest checkpoint, or nullptr when there is none shallower than `deepest`.
+const ConversationCheckpoint* session_root_checkpoint(const std::vector<ConversationCheckpoint>& chain,
+                                                      const ConversationCheckpoint* deepest);
+// What a save keeps, shallow first: {deepest}, or with `keep_root` {root, deepest}.
+std::vector<const ConversationCheckpoint*> session_checkpoints_kept(const std::vector<ConversationCheckpoint>& chain,
+                                                                    bool keep_root);
 
 // What a SAVE copies into RAM besides what the engine already holds, for its RAM preflight.
 struct SessionSaveLive {
@@ -226,9 +236,12 @@ struct SessionSaveLive {
 // one inside the captured image), the copied live state with its token and image lists, the K/V source directory,
 // the 16 MiB write buffer and 1 MiB for the small vectors.
 uint64_t session_save_peak_bytes(const ConversationCheckpoint* deepest, const SessionSaveLive& live);
+// The same for several kept checkpoints: two copies of each.
+uint64_t session_save_peak_bytes(const std::vector<const ConversationCheckpoint*>& kept, const SessionSaveLive& live);
 // The SAVE's RAM PREFLIGHT, BEFORE anything is copied: `admit` is asked for session_save_peak_bytes; only when it
 // agrees is the deepest checkpoint copied into `out`.  On a refusal nothing was allocated, `out` is empty, `chain`
-// and the live state are untouched and no file was opened.  Not a reservation.
+// and the live state are untouched and no file was opened.  Not a reservation.  With STRATA_SESSION_KEEP_ROOT=1 the
+// root is asked for and copied too; when `admit` refuses both, the save goes on with the deepest alone.
 bool session_save_checkpoints(const std::vector<ConversationCheckpoint>& chain, const SessionSaveLive& live,
                               const std::function<bool(uint64_t need_bytes, std::string& why)>& admit,
                               std::vector<ConversationCheckpoint>& out, std::string& why);

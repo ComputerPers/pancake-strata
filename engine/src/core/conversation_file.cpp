@@ -1347,6 +1347,40 @@ const ConversationCheckpoint* session_deepest_checkpoint(const std::vector<Conve
     return deepest;
 }
 
+bool session_keep_root_env() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_SESSION_KEEP_ROOT");
+        return v != nullptr && std::strcmp(v, "1") == 0;
+    }();
+    return on;
+}
+
+const ConversationCheckpoint* session_root_checkpoint(const std::vector<ConversationCheckpoint>& chain,
+                                                      const ConversationCheckpoint* deepest) {
+    const ConversationCheckpoint* root = nullptr;
+    for (const auto& c : chain)
+        if (!root || c.ids.size() < root->ids.size()) root = &c;
+    if (!deepest || !root || root->ids.size() >= deepest->ids.size()) return nullptr;
+    return root;
+}
+
+std::vector<const ConversationCheckpoint*> session_checkpoints_kept(const std::vector<ConversationCheckpoint>& chain,
+                                                                    bool keep_root) {
+    std::vector<const ConversationCheckpoint*> out;
+    const ConversationCheckpoint* deepest = session_deepest_checkpoint(chain);
+    if (!deepest) return out;
+    if (keep_root)
+        if (const ConversationCheckpoint* root = session_root_checkpoint(chain, deepest)) out.push_back(root);
+    out.push_back(deepest);
+    return out;
+}
+
+uint64_t session_save_peak_bytes(const std::vector<const ConversationCheckpoint*>& kept, const SessionSaveLive& live) {
+    uint64_t n = session_save_peak_bytes(static_cast<const ConversationCheckpoint*>(nullptr), live);
+    for (const ConversationCheckpoint* c : kept) n = sat_add(n, sat_mul(2, c->bytes()));
+    return n;
+}
+
 uint64_t session_save_peak_bytes(const ConversationCheckpoint* deepest, const SessionSaveLive& live) {
     uint64_t n = sat_add(kBlock, uint64_t(1) << 20);                          // write buffer, small vectors
     if (deepest) n = sat_add(n, sat_mul(2, deepest->bytes()));                // the list and the image's copy
@@ -1361,9 +1395,14 @@ bool session_save_checkpoints(const std::vector<ConversationCheckpoint>& chain, 
                               const std::function<bool(uint64_t need_bytes, std::string& why)>& admit,
                               std::vector<ConversationCheckpoint>& out, std::string& why) {
     out.clear();
-    const ConversationCheckpoint* deepest = session_deepest_checkpoint(chain);
-    if (admit && !admit(session_save_peak_bytes(deepest, live), why)) return false;
-    if (deepest) out.push_back(*deepest);
+    std::vector<const ConversationCheckpoint*> kept = session_checkpoints_kept(chain, session_keep_root_env());
+    if (admit && !admit(session_save_peak_bytes(kept, live), why)) {
+        if (kept.size() < 2) return false;
+        kept.erase(kept.begin());   // no room for the root too: the save without it, as with the switch off
+        why.clear();
+        if (!admit(session_save_peak_bytes(kept, live), why)) return false;
+    }
+    for (const ConversationCheckpoint* c : kept) out.push_back(*c);
     return true;
 }
 
