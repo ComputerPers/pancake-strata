@@ -111,6 +111,22 @@ int main() {
         require(xtx_q4_pf_parse(nullptr) == XtxPf::Off && xtx_q4_pf_parse("") == XtxPf::Off && xtx_q4_pf_parse("0") == XtxPf::Off, "unset and 0 are off");
         require(xtx_q4_pf_parse("fp16", &known) == XtxPf::Fp16 && known && xtx_q4_pf_parse("int8", &known) == XtxPf::Int8 && known, "fp16 and int8");
         require(xtx_q4_pf_parse("1", &known) == XtxPf::Off && !known && xtx_q4_pf_parse("int4", &known) == XtxPf::Off && !known, "any other text is off");
+
+        // the cards: the RX 7900 XTX and the RX 7900 XT, not the RX 7900 GRE (the same gfx1100) nor another RDNA3 card
+        using strata::core::Rdna23Props;
+        using strata::core::xtx_q4_pf_card;
+        const auto card = [](const char* arch, int cus, uint64_t gib, const char* name) {
+            Rdna23Props p{};
+            p.warpSize = 32; p.gcnArchName = arch; p.multiProcessorCount = cus; p.totalGlobalMem = gib << 30; p.name = name;
+            return p;
+        };
+        require(xtx_q4_pf_card(card("gfx1100", 96, 24, "AMD Radeon RX 7900 XTX")) && xtx_q4_pf_card(card("gfx1100", 48, 24, "")), "RX 7900 XTX, CUs or WGPs");
+        require(xtx_q4_pf_card(card("gfx1100", 84, 20, "AMD Radeon RX 7900 XT")) && xtx_q4_pf_card(card("gfx1100", 42, 20, "AMD Radeon RX 7900 XT")), "RX 7900 XT, CUs or WGPs");
+        require(!xtx_q4_pf_card(card("gfx1100", 80, 16, "AMD Radeon RX 7900 GRE")), "not the RX 7900 GRE");
+        require(!xtx_q4_pf_card(card("gfx1101", 60, 16, "AMD Radeon RX 7800 XT")) && !xtx_q4_pf_card(card("gfx1151", 96, 24, "")), "not another gfx11 card");
+        Rdna23Props igpu = card("gfx1100", 96, 24, "");
+        igpu.integrated = 1;
+        require(!xtx_q4_pf_card(igpu) && !xtx_q4_pf_card(Rdna23Props{}), "not an integrated GPU, not an unread one");
     }
 
     // 6. Explicit STRATA_PF_FUSED=0 disables all fused routes

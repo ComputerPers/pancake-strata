@@ -756,7 +756,8 @@ on the grouped matrix-core kernels instead, the ones `STRATA_KQP_STRIX=1` uses o
 
 It needs neither `STRATA_XTX_Q4=1` nor `STRATA_RDNA23=1`, and `STRATA_PF_FUSED=0` still turns every grouped kernel off. The RX 7900 XT is
 the same chip with 84 CUs and 20 GB; the kernels take the CU count from the card and check their buffers, so they do not depend on
-either. Every other card, the RX 7900 GRE included, prints one refusal line and runs as before.
+either. Every other card, the RX 7900 GRE included, prints one refusal line and runs as before. A layer whose experts are stored
+Hadamard-rotated keeps the path it had.
 
 Both values change the answers. The one measurement so far is the author's, with `fp16` on another card and another file:
 
