@@ -368,6 +368,11 @@ public:
     /// 149-prefetch (STRATA_RAM_ADAPT2): a layer's routed expert ids (T x k, -1 = none) after the prompt path downloaded them
     /// for its grouping on the host; a policy may count them. Not called on the paths that keep the ids on the GPU.
     std::function<void(int64_t layer, const int32_t* ids, int64_t n)> on_routes;
+    /// STRATA_ROUTE_MEM (core/route_memory.hpp): the device address of [layers][route_log_rows][k] ids in mapped host memory.  Every chunk of
+    /// the batched prompt path writes its routed ids there by position, from the GPU, on the paths that keep the ids there too; nothing
+    /// waits for it.  Positions from route_log_rows on are not kept.  Null (the default): nothing is written.
+    int32_t* route_log = nullptr;
+    int64_t route_log_rows = 0;
     int64_t stopped_at() const { return stopped_at_; }
     /// KVA: the end of the positions the last run approximated (they are a prefix: chunks from the run's first position
     /// on), i.e. the first position whose final rows are real; 0 when that run approximated nothing.  Raised chunk by

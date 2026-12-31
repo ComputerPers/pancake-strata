@@ -75,6 +75,12 @@ public:
         }
         if (!keep) { sfx.reset(); from = 0; }
         const size_t kept = sfx.size() - from;
+        if (!keep) conv_[best].own = 0;
+        else if (Conv& c = conv_[best]; common != c.seq.size()) {   // the prompt left the conversation: its own copy starts here
+            c.prefix = c.own == 0 ? common : std::min(c.prefix, common);
+            c.own = sfx.size();
+            c.shift = kept;
+        }
         sfx.append(ids.data() + from, ids.size() - from);
         sfx.forget_match();
         sfx.set_prompt_len(sfx.size());
@@ -87,6 +93,13 @@ public:
         return kept;
     }
 
+    /// The context position of the index's token `i` (STRATA_ROUTE_MEM keeps what it knows by position); -1: text the context no longer holds.
+    int64_t position(size_t i) const {
+        if (active_ == kNone || conv_[active_].own == 0) return (int64_t) i;
+        const Conv& c = conv_[active_];
+        return i >= c.own ? (int64_t) (i - c.shift) : i < c.prefix ? (int64_t) i : -1;
+    }
+
 private:
     static constexpr size_t kNone = (size_t) -1;
     static constexpr size_t kOverlap = 64;   // the longest match the serve loop's index looks for
@@ -94,6 +107,8 @@ private:
         std::vector<int32_t> seq;    // the last request: its prompt, then the reply
         std::vector<int32_t> text;   // what the index held when another conversation took it
         size_t root = 1;
+        size_t own = 0, shift = 0;   // from `own` on the index's token i is the context's i - shift (own 0: they count alike)
+        size_t prefix = 0;           // ... and below `prefix` it is the context's i
         uint64_t used = 0;
     };
 

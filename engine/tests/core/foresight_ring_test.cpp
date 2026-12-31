@@ -1,5 +1,6 @@
 // The host-only rules of the Foresight ring (STRATA_FS_RING): ranking, the learned gate, the slot reuse rule.  No GPU.
 #include "strata/core/foresight_ring.hpp"
+#include "strata/core/route_memory.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -109,6 +110,42 @@ int main() {
         for (int i = 0; i < 32; ++i) full[(size_t) i] = i + 100;
         require(add_affinity(full.data(), 32, g, 1, o, m) == kMaxPred, "affinity: the list is full");
     }
+
+    // the route memory as a second witness: what it says is a class of its own, and what both say another one
+    gate.reset(3);
+    const int32_t memory[4] = {5, 9, 7, -1};
+    n = rank_picks(picks, 2, 4, res.data(), 16, gate, 1, out, memory, 1);
+    require(n == 4, "the distinct experts of both witnesses outside VRAM");
+    for (int i = 0; i < n; ++i) {
+        const int who = witness_of(out[i].cls);
+        require(who == (out[i].expert == 5 ? 2 : out[i].expert == 9 ? 1 : 0), "who predicted it");
+        if (out[i].expert == 5) require(out[i].cls == class_of(0, 1, 2), "an expert both name keeps the memory's rank and votes");
+        if (out[i].expert == 9) require(out[i].cls == class_of(1, 1, 1), "an expert the memory alone names");
+    }
+    n = rank_picks(nullptr, 0, 4, res.data(), 16, gate, 1, out, memory, 1);
+    require(n == 2 && witness_of(out[0].cls) == 1 && witness_of(out[1].cls) == 1, "the memory without the router look-ahead");
+    require(class_of(kRanks, kVotes, kWitnesses - 1) == kPickClasses - 1, "the last class of the picks");
+
+    // the table: 2 layers, 32 positions, 2 picks
+    std::vector<int32_t> table(2 * 32 * 2);
+    strata::core::RouteMemory mem;
+    mem.bind(table.data(), nullptr, 2, 32, 2);
+    int32_t ids[2 * 40], got_ids[2 * 4];
+    for (int i = 0; i < 80; ++i) ids[i] = 100 + i;
+    mem.record(1, 4, 6, ids, 2);                       // positions 4..9 of layer 1
+    mem.set_source(20, 8);
+    require(mem.forecast(1, 20, 4, got_ids) == 2, "two of the window's rows have a known source");
+    require(got_ids[0] == 108 && got_ids[3] == 111 && got_ids[4] == -1 && got_ids[7] == -1, "the rows' ids, -1 where nothing is known");
+    require(mem.forecast(0, 20, 4, got_ids) == 0, "another layer knows nothing");
+    require(mem.forecast(1, 21, 4, got_ids) == 0, "a source is good for its own window only");
+    mem.set_source(20, -1);
+    require(mem.forecast(1, 20, 4, got_ids) == 0, "a window that copies nothing has no forecast");
+    mem.set_source(9, 8);
+    require(mem.forecast(1, 9, 4, got_ids) == 1, "a source that reaches the window itself ends there");
+    mem.record(0, 30, 6, ids, 2);                      // the last two positions, the rest is beyond the table
+    require(table[(size_t) mem.at(0, 31)] == 102 && table[(size_t) mem.at(1, 0)] == -1, "nothing is written past the table's end");
+    mem.record(0, 0, 1, ids, 3);
+    require(table[0] == -1, "another number of picks is refused");
     std::puts("foresight_ring_test: ok");
     return 0;
 }

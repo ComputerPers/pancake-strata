@@ -21206,7 +21206,17 @@ int main(int argc, char** argv) {
                                   drive.d.src == nullptr ? "no expert source" : gpu_holds_all ? "every expert in VRAM" :
                                   strata::core::kqp_env_on("STRATA_VERIFY_DEVICE_PLAN") || strata::core::kqp_env_on("STRATA_VERIFY_DEVICE_HITS")
                                       ? "STRATA_VERIFY_DEVICE_PLAN/HITS (the device plans resident layers without the host)" : nullptr;
-        if (fs_ring_off == nullptr) ver.set_router_ahead(true);
+        // STRATA_ROUTE_MEM=N (opt-in, with the ring): the routes of the first N positions of the context (1: 65536) forecast a copy's experts
+        const int64_t route_mem_rows = [&]() -> int64_t {
+            const char* v = ::strata::program::RuntimeConfig::value("STRATA_ROUTE_MEM");
+            const long long n = v != nullptr ? std::atoll(v) : 0;
+            return n <= 0 || fs_ring_off != nullptr || o.suffix_draft <= 0 ? 0 : std::min<int64_t>(o.max_context, n == 1 ? 65536 : std::max<long long>(n, 1024));
+        }();
+        const bool fs_ring_router = [&] {   // STRATA_FS_RING_ROUTER=0: the route memory alone, no router look-ahead on the GPU
+            const char* v = ::strata::program::RuntimeConfig::value("STRATA_FS_RING_ROUTER");
+            return route_mem_rows == 0 || v == nullptr || std::atoi(v) != 0;
+        }();
+        if (fs_ring_off == nullptr && fs_ring_router) ver.set_router_ahead(true);
 #if defined(STRATA_USE_HIP) && defined(_WIN32)
         const bool mtp_prebound_srv = prefill_head_alias_bound || hip_win_mtp_prebound;
 #else
@@ -23764,6 +23774,11 @@ int main(int argc, char** argv) {
         drive.d.plan = ver.plan_sink();
         ver.set_standin_source(srcp);   // STRATA_STANDIN_LEARN
         // Foresight swap space (STRATA_FS_SLOTS, or auto-sized compact async layer l+1 DMA ring under STRATA_KQP_SPILL=1)
+        struct RouteMemHold {   // STRATA_ROUTE_MEM: the table's memory
+            strata::core::RouteMemory mem;
+            ~RouteMemHold() { if (mem.host != nullptr) cudaFreeHost(mem.host); }
+        } route_hold;
+        strata::core::RouteMemory* route_mem = nullptr;
         std::unique_ptr<strata::core::ForesightSwap> fs_swap;
         {
             int main_dev = 0;
@@ -23791,10 +23806,34 @@ int main(int argc, char** argv) {
                     (void) cudaGetLastError();
                 }
             }
+            const auto route_env = [](const char* k) { const char* v = ::strata::program::RuntimeConfig::value(k); return v != nullptr && v[0] != '\0'; };
+            if (const char* off = fs_ring_off != nullptr ? "it needs a running STRATA_FS_RING" : o.suffix_draft <= 0 ? "no prompt lookup: --suffix-draft 0" : nullptr;
+                off != nullptr && route_env("STRATA_ROUTE_MEM") && std::atoll(::strata::program::RuntimeConfig::value("STRATA_ROUTE_MEM")) > 0)
+                std::fprintf(stderr, "strata serve: STRATA_ROUTE_MEM: off (%s)\n", off);
+            if (route_mem_rows == 0 && route_env("STRATA_FS_RING_ROUTER"))
+                std::fprintf(stderr, "strata serve: STRATA_FS_RING_ROUTER: ignored (it needs STRATA_ROUTE_MEM)\n");
             if (fs_ring_asked) {
-                if (fs_ring_off == nullptr && !ver.router_ahead_on()) fs_ring_off = "this build or model: the GPU look-ahead needs BF16 routers of 512 x 10 or 256 x 8";
+                if (fs_ring_off == nullptr && route_mem_rows == 0 && !ver.router_ahead_on()) fs_ring_off = "this build or model: the GPU look-ahead needs BF16 routers of 512 x 10 or 256 x 8";
                 if (fs_ring_off != nullptr) std::fprintf(stderr, "strata serve: foresight ring: off (%s)\n", fs_ring_off);
                 else fs_swap.reset(strata::core::foresight_ring_from_env(g.n_layers, g.n_expert, main_dev));
+                if (fs_swap && route_mem_rows > 0) {
+                    strata::core::RouteMemory& rm = route_hold.mem;
+                    const size_t bytes = (size_t) g.n_layers * (size_t) route_mem_rows * (size_t) g.n_expert_used * sizeof(int32_t);
+                    void *h = nullptr, *dv = nullptr;
+                    if (cudaHostAlloc(&h, bytes, cudaHostAllocMapped) == cudaSuccess && cudaHostGetDevicePointer(&dv, h, 0) == cudaSuccess) {
+                        rm.bind((int32_t*) h, (int32_t*) dv, g.n_layers, route_mem_rows, g.n_expert_used);
+                        fs_swap->mem = route_mem = &rm;
+                        sp.route_log = rm.dev;
+                        sp.route_log_rows = rm.rows;
+                        std::fprintf(stderr, "strata serve: STRATA_ROUTE_MEM: the experts of the first %lld positions are remembered (%llu MiB of pinned RAM); "
+                                             "a window that copies text forecasts its experts from them%s\n", (long long) rm.rows,
+                                     (unsigned long long) (bytes >> 20), ver.router_ahead_on() ? ", beside the router look-ahead" : fs_ring_router ? "; no router look-ahead in this build or model" : "; STRATA_FS_RING_ROUTER=0: no router look-ahead");
+                    } else {
+                        if (h != nullptr) cudaFreeHost(h);
+                        (void) cudaGetLastError();
+                        std::fprintf(stderr, "strata serve: STRATA_ROUTE_MEM is off: no %llu MiB of pinned RAM\n", (unsigned long long) (bytes >> 20));
+                    }
+                }
             } else
                 fs_swap.reset(strata::core::foresight_swap_from_env(
                     g.n_layers, g.n_expert, card, devs, auto_fs_slots, auto_fs_budget, auto_fs_depth, auto_fs_wait));
@@ -39283,6 +39322,7 @@ int main(int argc, char** argv) {
             int sfx_cached_k = 0;
             int sfx_cached_match = 0;
             int sfx_cached_src = 0;
+            size_t sfx_cached_from = 0;   // where in the history it was copied from (0: elsewhere); STRATA_ROUTE_MEM
             int sfx_cached_cap = 0;
             size_t sfx_cached_hist = 0;
             auto sfx_propose_once = [&](int cap) -> int {
@@ -39290,6 +39330,7 @@ int main(int argc, char** argv) {
                     sfx_cached_k = sfx.propose(cap, sbuf.data());
                     sfx_cached_match = sfx.last_match();
                     sfx_cached_src = sfx.last_source();
+                    sfx_cached_from = sfx.last_from();
                     sfx_cached_cap = cap;
                     sfx_cached_hist = sfx.size();
                     sfx_cached = true;
@@ -41282,6 +41323,8 @@ int main(int argc, char** argv) {
                 if (indexed) {
                     run_ok = verify_direct();
                 } else {
+                    if (route_mem != nullptr)   // row 0 is the token before the copy's first draft
+                        route_mem->set_source(p, from_sfx && sfx_cached_from > 0 ? sfx_keep.position(sfx_cached_from - 1) : -1);
                     run_ok = srv_round_tree ? ver.run_tree16(T, srv_tree16, p, decode_pool_fn, win_pool_user, outv.data(), err)
                                             : ver.run(T, window.data(), p, decode_pool_fn, win_pool_user, outv.data(), err);
                 }
