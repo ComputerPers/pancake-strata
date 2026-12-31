@@ -112,6 +112,7 @@
 #include "strata/program/telemetry_format.hpp"
 #include "strata/program/route_prior_guard.hpp"
 #include "strata/program/tier_miss_budget.hpp"
+#include "strata/program/expert_seed.hpp"
 
 namespace strata::core {
 bool conversation_kv_restore_prefix_inplace(const ConversationKv& image, const QsaState& st, const ModelGeometry& g,
@@ -24528,11 +24529,43 @@ int main(int argc, char** argv) {
         // --pipeline-windows: set while the tier adapts beside windows in flight (see its use in adapt)
         std::function<void()> adapt_fence;
         int64_t adapt_nswaps = 0;   // the blocking tier's swaps chosen, cumulative (the decode timing line's swaps/window)
+        // STRATA_DOMAIN_PROFILES=<dir> (opt-in, placement only; expert_seed.hpp): the tier is seeded at a conversation's start from the profile of its
+        // kind of text (<dir>/<name>.bin, the GEN key domain=<name>); STRATA_SEED_SCALE, STRATA_SEED_HOLD
+        strata::program::ExpertSeeder seeder;
+        if (const char* sdir = ::strata::program::RuntimeConfig::value("STRATA_DOMAIN_PROFILES"); sdir != nullptr && sdir[0] != '\0') {
+            const auto scfg = strata::program::ExpertSeeder::parse(::strata::program::RuntimeConfig::value("STRATA_SEED_SCALE"),
+                                                                   ::strata::program::RuntimeConfig::value("STRATA_SEED_HOLD"));
+            seeder = strata::program::ExpertSeeder(g.n_layers, g.n_expert, scfg);
+            // the seed covers as many pairs as the cache holds
+            const int64_t seed_top = std::count_if(host_res.begin(), host_res.end(), [](int32_t r) { return r >= 0; });
+            std::string list;
+            std::error_code ec;
+            if (!drive.d.usage.empty() && seed_top > 0)
+                for (std::filesystem::directory_iterator it(sdir, ec), end; !ec && it != end; it.increment(ec)) {
+                    if (it->path().extension() != ".bin") continue;
+                    std::vector<std::pair<int32_t, int32_t>> ranked;
+                    int64_t pslots = 0;
+                    std::string perr;
+                    if (!strata::core::read_expert_profile(it->path().string(), g.n_layers, g.n_expert, ranked, pslots, perr)) {
+                        std::fprintf(stderr, "strata serve: STRATA_DOMAIN_PROFILES: a profile is skipped: %s\n", perr.c_str());
+                        continue;
+                    }
+                    seeder.add_domain(it->path().stem().string(), ranked, seed_top);
+                    list += (list.empty() ? "" : ", ") + it->path().stem().string();
+                }
+            const char* off = drive.d.usage.empty() ? "the adaptive tier is off" : seed_top <= 0 ? "no expert is in the GPU cache"
+                              : ec ? "the folder cannot be read" : list.empty() ? "no profile (<name>.bin) in the folder" : nullptr;
+            if (off != nullptr) std::fprintf(stderr, "strata serve: STRATA_DOMAIN_PROFILES: off: %s\n", off);
+            else std::fprintf(stderr, "strata serve: STRATA_DOMAIN_PROFILES: %zu domain profile(s) (%s): a new conversation seeds the adaptive tier, scale %.3g, held %d "
+                                      "rounds, over the top %lld pairs (placement only)\n", seeder.domains(), list.c_str(), (double) scfg.domain_scale, scfg.domain_hold,
+                              (long long) seed_top);
+        }
         // #6560: request thread owns drive.d.usage exclusively (no race with expert_pool_dispatch_multi's += 1.0f
         // under --pipeline-windows 2); snapshot + heat + decay run on the request thread before spawning adapt().
         auto snapshot_usage = [&]() -> std::vector<float> {
             std::vector<float> snap = drive.d.usage;
             for (size_t i = 0; i < heat.size(); ++i) heat[i] += (double) snap[i];
+            if (seeder.on()) { seeder.round_begin(snap); drive.d.usage = snap; }   // STRATA_DOMAIN_PROFILES: a held seed under the counts
             for (float& v : drive.d.usage) v *= o.adapt_decay;
             return snap;
         };
@@ -25266,6 +25299,7 @@ int main(int argc, char** argv) {
                     ++a_rounds;
                     a_t0 = Clock::now();
                     sbud.round(o.adapt_every);
+                    if (seeder.on()) seeder.round_begin(drive.d.usage);   // STRATA_DOMAIN_PROFILES (as snapshot_usage)
                     a_usage = drive.d.usage;
                     if (tmiss.on()) tmiss.mask(a_usage);   // STRATA_TIER_MISS_BUDGET
                     if (kmiss.on()) kmiss.observe(a_usage, host_res.data());   // before the decay
@@ -32158,6 +32192,7 @@ int main(int argc, char** argv) {
             // the missed experts and the draft-probability floor, for this request only
             double req_pcie_frac = o.pcie_frac, req_spec_min_p = o.spec_min_p;
             std::string req_draft;   // draft=mtp|dflash2 (--draft auto): which drafter this request uses
+            std::string req_domain;  // domain=<name>: the kind of text (STRATA_DOMAIN_PROFILES)
             bool req_min_p_set = false;
             double req_pipe = -1.0;   // --prefill-pipe for this request (setup's calibration of a layer split)
             int req_aux_cpus = -1;   // aux_cpus=0|1: --aux-cpus for this request (-1 = the start-up value)
@@ -32190,6 +32225,7 @@ int main(int argc, char** argv) {
                     else if (key == "loop_cd_thinking") req_loop_cd_thinking = std::atoi(tok.c_str() + eq + 1) != 0;
 #endif
                     else if (key == "ckpt") req_ckpt = std::atoi(tok.c_str() + eq + 1) != 0;
+                    else if (key == "domain") req_domain = tok.substr(eq + 1);
                     else if (key == "prefill") req_prefill_only = std::atoi(tok.c_str() + eq + 1) != 0;
                     else if (key == "pin") req_pin = std::max<long long>(0, std::atoll(tok.c_str() + eq + 1));
                     else if (key == "hold") {
@@ -32500,6 +32536,11 @@ int main(int argc, char** argv) {
                 wait_before[(size_t) r] = remote_experts[(size_t) r].ms_wait();
             }
             cur = ids;
+            if (seeder.on() && req_ckpt) {   // STRATA_DOMAIN_PROFILES: `live` is still the last request's conversation; a one-shot request (ckpt=0) seeds nothing
+                static const std::vector<int32_t> none;
+                if (seeder.begin_request(drive.d.usage, ids, live_ok ? live : none, req_domain))
+                    std::fprintf(stderr, "strata serve: the adaptive tier is seeded from the domain profile %s\n", req_domain.c_str());
+            }
             const Clock::time_point r0 = Clock::now();
             Clock::time_point read_t0 = r0;   // where the prompt pass itself starts (after a park and a restore): the SSD tier's cost rule
             tr("r0");
