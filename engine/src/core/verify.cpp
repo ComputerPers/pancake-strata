@@ -1637,6 +1637,21 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
                                  "(rows 1..T-1, never row 0) reads at most %d CPU expert(s) that row 0 and the rows before it do "
                                  "not read anyway, by routing rank; the rest add zero.  Not in a prompt read, a merged first "
                                  "window, or a batch or pipelined window\n", ecap_, ecap_);
+        // STRATA_WINDOW_POLICY=N[,margin[,cap]] (opt-in, changes the output; spec/window_policy.hpp)
+        const char* wv = std::getenv("STRATA_WINDOW_POLICY");
+        const strata::spec::WindowPolicyCfg wc = strata::spec::window_policy_parse(wv);
+        wpol_ = strata::spec::WindowPolicy();
+        const char* woff = wc.n < 0                 ? "not N[,margin[,cap]] with N 1..64, margin 0..16, cap 0..63"
+                           : remote_opt_ != nullptr ? "not taken with --remote-expert-opt"
+                           : route_tail_renorm_env_on(std::getenv("STRATA_ROUTE_TAIL_RENORM")) ? "not taken with STRATA_ROUTE_TAIL_RENORM" : nullptr;
+        if (wc.n != 0 && woff != nullptr) std::fprintf(stderr, "strata verify: STRATA_WINDOW_POLICY=%s: off: %s\n", wv, woff);
+        else if (wc.n != 0) {
+            wpol_ = strata::spec::WindowPolicy(wc);
+            std::fprintf(stderr, "strata verify: STRATA_WINDOW_POLICY=%d,%d,%d (lossy: changes the output): a decode window keeps ceil(mean "
+                                 "accepted drafts of the last %d windows) + 1 + %d rows as they are; each later draft row reads at most %d CPU "
+                                 "expert(s) of its own%s.  The windows of STRATA_VERIFY_ECAP\n", wc.n, wc.margin, wc.cap, wc.n, wc.margin, wc.cap,
+                         ecap_ >= 0 ? " (in place of STRATA_VERIFY_ECAP)" : "");
+        }
     }
 
     // ---- mapped staging
@@ -7757,8 +7772,9 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         const int n = v != nullptr ? std::atoi(v) : 2;
         return n < 2 ? 2 : n;
     }();
-    const bool ecap_win = ecap_next_ && ecap_ >= 0 && T >= ecap_min_rows && head_sampling_;
+    const bool ecap_win = ecap_next_ && ecap() >= 0 && T >= ecap_min_rows && head_sampling_;
     ecap_next_ = false;
+    const int ecap_kept = ecap_win && wpol_.on() ? wpol_.kept_rows(T) : 1;   // the rows no cap touches (row 0 alone; STRATA_WINDOW_POLICY: more)
     if (ss_ == nullptr || ss_->meta_only) {
         err = "verify: solo run() cannot execute on a metadata-only session (use run_slot_rows)";
         return false;
@@ -8284,8 +8300,8 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         if (remote_opt_) remote_opt_->begin(h_w_ + (size_t) tb * ss.k, tb, n);
         // pancake STRATA_VERIFY_ECAP: this group's draft rows (the window's row 0 leads the group at tb 0); the pool call is
         // synchronous, so the sink carries the cap for this call only and every other pool call sees -1
-        sink_.ecap = ecap_win ? ecap_ : -1;
-        sink_.ecap_first = tb == 0 ? 1 : 0;
+        sink_.ecap = ecap_win ? ecap() : -1;
+        sink_.ecap_first = std::max(0, ecap_kept - tb);
         sink_.skip_w = dev_pcie_run ? nullptr : skip_weights(tb);   // STRATA_MISS_BUDGET
         if (pool != nullptr)
             pool(user, h_x_ + (size_t) tb * g.n_embd, h_ids_ + (size_t) tb * ss.k, n, ss.k,
@@ -8617,6 +8633,11 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
             }
     }
     for (int t = 0; t < T; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
+    if (ecap_win && wpol_.on()) {   // STRATA_WINDOW_POLICY: the drafts this window accepted (the prefix that matches)
+        int acc = 0;
+        while (acc < T - 1 && out[acc] == tokens[acc + 1]) ++acc;
+        wpol_.observe(acc);
+    }
     if (tap_file_ != nullptr && !batch_rec_) tap_write(T, tokens, pos0);
     note_nonfinite(T, nullptr);
 #if defined(STRATA_Q4_LITE) && !defined(STRATA_GPU_METAL)

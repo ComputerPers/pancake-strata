@@ -41,6 +41,7 @@
 #include "strata/kernels/window_limits.hpp"
 #include "strata/kernels/verify_kernels.hpp"
 #include "strata/spec/ubtree.hpp"
+#include "strata/spec/window_policy.hpp"
 
 #include <cuda_runtime.h>
 
@@ -310,7 +311,7 @@ public:
     /// prompt read, a batch or pipelined window) is never capped.
     void set_ecap_window(bool drafts) { ecap_next_ = drafts; if (next_) next_->set_ecap_window(drafts); }
     /// STRATA_VERIFY_ECAP as init took it: the cap per draft row, -1 off.
-    int ecap() const { return ecap_; }
+    int ecap() const { return wpol_.on() ? wpol_.cfg().cap : ecap_; }
 
     /// LAYER SPLIT (multi-GPU): this verifier runs layers [layer_begin, layer_end) of every window.  A stage that
     /// does not start at layer 0 takes its residual from `handoff_in` instead of embedding the tokens; a stage that
@@ -877,6 +878,7 @@ private:
     const float* skip_weights(int first_row) const;
     int ecap_ = -1;                        ///< init: the cap per draft row, -1 off
     bool ecap_next_ = false;               ///< set_ecap_window: the next run's draft rows may be capped
+    strata::spec::WindowPolicy wpol_;      ///< STRATA_WINDOW_POLICY (spec/window_policy.hpp, opt-in, changes the output): in place of ecap_, a cap only past the rows the last windows accepted
 #if defined(STRATA_GPU_METAL)
     void* metal_ = nullptr;              ///< the Metal decode window (metal/src/engine/window.cpp): init/run/commit go there
 #endif
