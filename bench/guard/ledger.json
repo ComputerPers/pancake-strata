@@ -1,0 +1,1197 @@
+{
+ "about": "Every speed feature that this fork carries or rests on: its switch, its measured gain and the case of bench/guard/cases.json that notices its loss. Checked by tools/perf_guard.py check; how to keep it: bench/guard/README.md. T-numbers are rows of TEST_LEDGER.md.",
+ "upstream_base": "464a7bde8",
+ "backends": [
+  "cuda-hip",
+  "hip",
+  "cpu"
+ ],
+ "profiles": [
+  "bench/pancake/profile-qwen4-gfx1100.json",
+  "terminal/data/install-tiers.json"
+ ],
+ "not_speed": {},
+ "features": [
+  {
+   "id": "tuned-profile",
+   "what": "the Qwen4 settings for an RX 7900 XT as one set: bench/pancake/profile-qwen4-gfx1100.json",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "files": {
+    "bench/pancake/profile-qwen4-gfx1100.json": null
+   },
+   "settings": {
+    "bench/pancake/profile-qwen4-gfx1100.json": {
+     "base": {
+      "--vram-reserve-mib": "1024",
+      "--kv": "int8",
+      "--prefill": "8192",
+      "--lookup-max-t": "16",
+      "--lookup-sizes": "10,12,16",
+      "qwen4_mtp_spec": "4",
+      "STRATA_SH_STREAM": "1",
+      "STRATA_SIDE_MIXER": "2",
+      "STRATA_GDN_BV8": "2",
+      "STRATA_MULTI_BLOCK_ARGMAX": "1",
+      "STRATA_GDN_FUSE": "1",
+      "STRATA_GDN_CHUNKED": "2",
+      "STRATA_HIP_WMMA": "1",
+      "STRATA_PA_FAST": "1",
+      "STRATA_SELECT_WMMA": "1",
+      "STRATA_SELECT_F16": "1",
+      "STRATA_PF_F16": "2",
+      "STRATA_PF_DM16": "1",
+      "STRATA_PF_HCDOWN": "1",
+      "STRATA_PF_FUSED": "1",
+      "STRATA_ATTN_V3": "1",
+      "STRATA_QSA_SPLIT_ATTN": "1",
+      "STRATA_SELECT_LONG": "1",
+      "STRATA_SELECT_LONG_AT": "16384",
+      "STRATA_FUSE_HEAD_GR": "1",
+      "STRATA_VERIFY_QDEDUP": "1",
+      "STRATA_Q8_INPLACE": "1",
+      "STRATA_HC_Q8": "1",
+      "STRATA_GR_DOWN_RPW": "1",
+      "STRATA_GR_Q32_G": "1",
+      "STRATA_GDN_SPLIT": "8",
+      "STRATA_SUFFIX_V2": "1",
+      "STRATA_SUFFIX_SHADOW": "1",
+      "STRATA_RDNA23": "1",
+      "STRATA_PREFILL_CPU_SHARE": "0",
+      "STRATA_KV_AUTO_RESIDENT": "0",
+      "STRATA_SPEC_COST": "0",
+      "STRATA_HIPBLASLT_TUNING": "gfx1100-hipblaslt-100500-q4.txt"
+     },
+     "pancake": {
+      "--grammar": "on"
+     },
+     "features/gdn-ab-hip": {
+      "STRATA_GDN_AB_HIP": "1"
+     },
+     "features/q6-min-cols": {
+      "STRATA_Q6_PACKED_MIN_COLS": "5"
+     },
+     "features/grammar": {
+      "--grammar": "on"
+     },
+     "features/adapt-args": {
+      "--adapt-every": "1",
+      "--adapt-swaps": "32"
+     },
+     "features/swaps-auto": {
+      "STRATA_ADAPT_SWAPS_AUTO": "1",
+      "--adapt-every": "1",
+      "--adapt-swaps": "32"
+     },
+     "features/kmiss": {
+      "STRATA_ADAPT_KMISS": "2,4",
+      "--adapt-every": "1",
+      "--adapt-swaps": "32"
+     },
+     "features/prompt-tail": {
+      "STRATA_PROMPT_TAIL": "1",
+      "STRATA_PROMPT_TAIL_W": "64",
+      "--adapt-every": "1",
+      "--adapt-swaps": "32"
+     }
+    }
+   },
+   "gain": [
+    {
+     "text": "4K prompt 2426 to 3505 tok/s",
+     "evidence": "bench/pancake/README.md",
+     "base": "v0.2.40 build, 2026-12-24, RX 7900 XT, ROCm 10.2",
+     "case": "prompt-4k prompt_tps",
+     "pct": 44.5
+    },
+    {
+     "text": "16K prompt 3775 to 4091 tok/s",
+     "evidence": "bench/pancake/README.md",
+     "base": "v0.2.40 build, 2026-12-24, RX 7900 XT, ROCm 10.2",
+     "case": "prompt-16k prompt_tps",
+     "pct": 8.4
+    },
+    {
+     "text": "code 153 to 180 tok/s",
+     "evidence": "bench/pancake/README.md",
+     "base": "v0.2.40 build, 2026-12-24, RX 7900 XT, ROCm 10.2",
+     "case": "code decode_tps",
+     "pct": 17.6
+    },
+    {
+     "text": "explain 147 to 172 tok/s",
+     "evidence": "bench/pancake/README.md",
+     "base": "v0.2.40 build, 2026-12-24, RX 7900 XT, ROCm 10.2",
+     "case": "explain decode_tps",
+     "pct": 17.0
+    },
+    {
+     "text": "rewrite of a file 205 to 366 tok/s (single runs vary from 200 to 370)",
+     "evidence": "bench/pancake/README.md",
+     "base": "v0.2.40 build, 2026-12-24, RX 7900 XT, ROCm 10.2",
+     "case": "edit decode_tps",
+     "pct": 78.5
+    },
+    {
+     "text": "first token of an agent turn 1.84 to 0.94 s",
+     "evidence": "bench/pancake/README.md",
+     "base": "v0.2.40 build, 2026-12-24, RX 7900 XT, ROCm 10.2",
+     "case": "resume ttft_s",
+     "pct": 48.9
+    }
+   ],
+   "protected_by": [
+    "prompt-4k",
+    "prompt-16k",
+    "prompt-32k",
+    "code",
+    "explain",
+    "edit",
+    "resume"
+   ]
+  },
+  {
+   "id": "hipblaslt-qwen4-table",
+   "what": "tuned hipBLASLt table for Qwen4 on gfx1100 (101 rows, hipBLASLt 100500)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_HIPBLASLT_TUNING": "gfx1100-hipblaslt-100500-q4.txt"
+   },
+   "files": {
+    "bench/pancake/gfx1100-hipblaslt-100500-q4.txt": "5de5444f83d15cdf9adcefdb5a810912edd2f2728aa8764d71a6ee187b320a59",
+    "terminal/tools/hip/gfx1100-hipblaslt-100500-q4.txt": "5de5444f83d15cdf9adcefdb5a810912edd2f2728aa8764d71a6ee187b320a59"
+   },
+   "where": {
+    "engine/src/prefill/gemm.cu": "prefill gemm: hipBLASLt tuning enabled ("
+   },
+   "log_proof": "prefill gemm: hipBLASLt tuning enabled \\(101 rows, gfx1100",
+   "gain": [
+    {
+     "text": "3K prompt +31.5 % (n=3)",
+     "evidence": "T-2288",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2",
+     "case": "prompt-4k prompt_tps",
+     "pct": 31.5
+    },
+    {
+     "text": "10K prompt +30.6 % (n=3)",
+     "evidence": "T-2288",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2",
+     "case": "prompt-16k prompt_tps",
+     "pct": 30.6
+    }
+   ],
+   "protected_by": [
+    "prompt-4k prompt_tps",
+    "prompt-16k prompt_tps",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "install-tiers",
+   "what": "the exact / balanced / max settings that setup writes for Qwen4 on gfx1100",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "pancake",
+   "files": {
+    "terminal/data/install-tiers.json": null,
+    "terminal/strata_control/install_tiers.py": null
+   },
+   "settings": {
+    "terminal/data/install-tiers.json": {
+     "engines/qwen4/tiers/exact": {
+      "STRATA_SH_STREAM": "1",
+      "STRATA_SIDE_MIXER": "2",
+      "--prefill": "8192",
+      "STRATA_HIPBLASLT_TUNING": "gfx1100-hipblaslt-100500-q4.txt"
+     },
+     "engines/qwen4/tiers/balanced": {
+      "STRATA_PF_HCDOWN": "1",
+      "STRATA_SH_STREAM": "1",
+      "STRATA_SIDE_MIXER": "2",
+      "STRATA_HIP_QUEUE_PRIME": "nn",
+      "STRATA_EXP_MODE": "8",
+      "STRATA_VERIFY_QDEDUP": "1",
+      "STRATA_GR_Q8_DOWN_MODE": "1",
+      "STRATA_GR_Q8_PFS": "0",
+      "STRATA_QFUSE_HC_LOCAL": "0",
+      "--prefill": "8192",
+      "STRATA_HIPBLASLT_TUNING": "gfx1100-hipblaslt-100500-q4.txt"
+     },
+     "engines/qwen4/tiers/max": {
+      "STRATA_PF_HCDOWN": "1",
+      "STRATA_GDN_CHUNKED": "1",
+      "STRATA_SH_STREAM": "1",
+      "STRATA_SIDE_MIXER": "2",
+      "STRATA_HIP_QUEUE_PRIME": "nn",
+      "STRATA_EXP_MODE": "8",
+      "STRATA_VERIFY_QDEDUP": "1",
+      "STRATA_GR_Q8_DOWN_MODE": "1",
+      "STRATA_GR_Q8_PFS": "0",
+      "STRATA_QFUSE_HC_LOCAL": "0",
+      "--prefill": "8192",
+      "STRATA_HIPBLASLT_TUNING": "gfx1100-hipblaslt-100500-q4.txt"
+     }
+    }
+   },
+   "where": {
+    "terminal/data/install-tiers.json": [
+     "\"STRATA_SH_STREAM\"",
+     "\"STRATA_SIDE_MIXER\"",
+     "\"--prefill\"",
+     "gfx1100-hipblaslt-100500-q4.txt"
+    ]
+   },
+   "gain": [
+    {
+     "text": "exact tier against the stock build of that time: decode +22.9 %, 3K / 64K prompt +31.4 / +82.4 % (n=2, contains the nofp8 build)",
+     "evidence": "T-2339",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2"
+    }
+   ],
+   "protected_by": [
+    "short decode_tps",
+    "prompt-4k prompt_tps"
+   ],
+   "note": "protected when the measured config is one that setup wrote"
+  },
+  {
+   "id": "gdn-ab-hip",
+   "what": "GDN alpha/beta kernel with four warps a row for verify windows up to 8 rows",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_GDN_AB_HIP": "1"
+   },
+   "gain": null,
+   "gain_note": "no gain beyond the spread against the tuned set (2026-12-24)",
+   "protected_by": [
+    "code decode_tps",
+    "explain decode_tps"
+   ]
+  },
+  {
+   "id": "q6-packed-min-cols",
+   "what": "below N columns the output head is read in the GGUF layout",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_Q6_PACKED_MIN_COLS": null
+   },
+   "gain": null,
+   "gain_note": "no gain beyond the spread against the tuned set (2026-12-24)",
+   "protected_by": [
+    "code decode_tps",
+    "explain decode_tps"
+   ]
+  },
+  {
+   "id": "adapt-swaps-auto",
+   "what": "the expert tier chooses its swaps per round online",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "idea: Pie (UC Berkeley)",
+   "env": {
+    "STRATA_ADAPT_SWAPS_AUTO": "1",
+    "STRATA_SWAP_BUDGET_FIX": "1"
+   },
+   "args": {
+    "--adapt-every": null,
+    "--adapt-swaps": null
+   },
+   "where": {
+    "engine/include/strata/program/swap_budget.hpp": "STRATA_ADAPT_SWAPS_AUTO: swaps per round chosen online"
+   },
+   "log_proof": "STRATA_ADAPT_SWAPS_AUTO: swaps per round",
+   "gain": null,
+   "gain_note": "no gain beyond the spread on Qwen4 (2026-12-24); not measured on Flash-Next",
+   "protected_by": [
+    "code decode_tps",
+    "edit decode_tps"
+   ]
+  },
+  {
+   "id": "adapt-kmiss",
+   "what": "an expert enters the tier after k misses in W rounds",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_ADAPT_KMISS": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "strata serve: STRATA_ADAPT_KMISS=%d,%d"
+   },
+   "log_proof": "STRATA_ADAPT_KMISS=\\d+,\\d+$",
+   "gain": null,
+   "gain_note": "no gain beyond the spread on Qwen4 (2026-12-24); not measured on Flash-Next",
+   "protected_by": [
+    "code decode_tps",
+    "edit decode_tps"
+   ]
+  },
+  {
+   "id": "prompt-tail",
+   "what": "the routing of the last prompt chunk fills the expert tier before the first token",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "idea: Strata-HotRod fd41f7174 (sangharshadhyeta, MIT)",
+   "env": {
+    "STRATA_PROMPT_TAIL": "1",
+    "STRATA_PROMPT_TAIL_RANKS": null,
+    "STRATA_PROMPT_TAIL_W": null,
+    "STRATA_PROMPT_TAIL_MIN": null,
+    "STRATA_PROMPT_TAIL_MAX": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "strata serve: STRATA_PROMPT_TAIL=1: the last prompt chunk"
+   },
+   "log_proof": "STRATA_PROMPT_TAIL=1: the last prompt chunk",
+   "gain": null,
+   "gain_note": "no gain beyond the spread on Qwen4 (2026-12-24); not measured on Flash-Next",
+   "protected_by": [
+    "resume",
+    "edit decode_tps"
+   ]
+  },
+  {
+   "id": "verify-ecap",
+   "what": "a draft row reads at most N experts from the CPU beyond those the committed row needs",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "lossy": true,
+   "env": {
+    "STRATA_VERIFY_ECAP": null,
+    "STRATA_VERIFY_ECAP_MIN_ROWS": null
+   },
+   "where": {
+    "engine/src/core/verify.cpp": "strata verify: STRATA_VERIFY_ECAP=%d (changes the output)"
+   },
+   "log_proof": "strata verify: STRATA_VERIFY_ECAP=\\d+ \\(changes the output\\)",
+   "gain": [
+    {
+     "text": "IQ2_XS with N=1: edit 95 to 104, code 95 to 102, explain 80 to 82, list 100 to 105 tok/s (2 runs)",
+     "evidence": "test of 2026-12-28 on this fork",
+     "base": "v0.2.44, RX 7900 XT, ROCm 10.2",
+     "case": "edit decode_tps",
+     "pct": 9.5
+    },
+    {
+     "text": "Q2_0: edit +13.7 % with N=1, +27.6 % with N=0 and MIN_ROWS=5 (n=4)",
+     "evidence": "T-2171",
+     "base": "v0.2.27 line, RX 7900 XT, ROCm 10.2"
+    }
+   ],
+   "protected_by": [
+    "edit decode_tps",
+    "code decode_tps"
+   ]
+  },
+  {
+   "id": "nh-q4k",
+   "what": "Q4_K down rows of the prompt take the gfx11 F16 expert kernel",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "android-imdad/Carnelian 3f5d75803",
+   "lossy": true,
+   "env": {
+    "STRATA_NH_Q4K": "1"
+   },
+   "where": {
+    "engine/src/prefill/moe_fused_iq.cu": "strata: STRATA_NH_Q4K=1 ("
+   },
+   "log_proof": "strata: STRATA_NH_Q4K=1 \\(",
+   "gain": [
+    {
+     "text": "4K / 16K / 32K prompt +47 / +40 / +44 % (2 starts each)",
+     "evidence": "test of 2026-12-27 on this fork",
+     "base": "v0.2.44, RX 7900 XT, ROCm 10.2",
+     "case": "prompt-4k prompt_tps",
+     "pct": 46.9
+    }
+   ],
+   "protected_by": [
+    "prompt-4k prompt_tps",
+    "prompt-16k prompt_tps",
+    "prompt-32k prompt_tps"
+   ],
+   "note": "off: it failed the quality check (KL 0.158, top-1 83.3 %)"
+  },
+  {
+   "id": "q36-fa",
+   "what": "Qwen3.6 prompt attention: grouped route, WMMA flash kernel, longest blocks first",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen3-6"
+   ],
+   "source": "pancake",
+   "lossy": true,
+   "env": {
+    "STRATA_Q36_FA": "1",
+    "STRATA_Q36_ATT_GROUPED": "1",
+    "STRATA_Q36_FA_HEAVY_FIRST": "1",
+    "STRATA_Q36_FA_FAST": "1"
+   },
+   "where": {
+    "engine/src/qwen35/q36_engine.cu": [
+     "strata-q36: STRATA_Q36_FA=1: prompt attention",
+     "strata-q36: STRATA_Q36_FA_HEAVY_FIRST=1: the flash"
+    ]
+   },
+   "log_proof": "strata-q36: STRATA_Q36_FA=1: prompt attention",
+   "gain": [
+    {
+     "text": "32K / 64K prompt +25.3 / +60.8 % (n=3)",
+     "evidence": "T-2312",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2",
+     "case": "prompt-32k prompt_tps",
+     "pct": 25.3
+    },
+    {
+     "text": "FA_FAST a further +1.8 / +3.0 % (n=3)",
+     "evidence": "T-2314",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2"
+    }
+   ],
+   "protected_by": [
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "ink-gfx11-fast",
+   "what": "Inkling: fused prompt attention on gfx11 cards that are not a Strix Halo",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "inkling"
+   ],
+   "source": "pancake",
+   "lossy": true,
+   "env": {
+    "STRATA_INK_GFX11_FAST": "1",
+    "STRATA_INK_GFX11_CHUNK": null
+   },
+   "where": {
+    "engine/src/inkling2/hip/ink_hip_backend.hip.cpp": "[ink-halo] STRATA_INK_GFX11_FAST=1 on"
+   },
+   "log_proof": "STRATA_INK_GFX11_FAST=1 on",
+   "gain": [
+    {
+     "text": "4K / 32K / 64K prompt +68.7 / +81.9 / +87.4 % (n=3)",
+     "evidence": "T-2318",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2",
+     "case": "prompt-4k prompt_tps",
+     "pct": 68.7
+    }
+   ],
+   "protected_by": [
+    "prompt-4k prompt_tps",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "ink-gqa-shared",
+   "what": "Inkling: global attention reads each K/V row once for the heads that share it",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "inkling"
+   ],
+   "source": "pancake",
+   "lossy": true,
+   "env": {
+    "STRATA_INK_GQA_SHARED": "1"
+   },
+   "where": {
+    "engine/src/inkling2/hip/ink_hip_backend.hip.cpp": "[ink-hip] STRATA_INK_GQA_SHARED=1:"
+   },
+   "log_proof": "STRATA_INK_GQA_SHARED=1:",
+   "gain": [
+    {
+     "text": "decode after a 32K prompt +20.2 % (one start)",
+     "evidence": "T-2278",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2"
+    }
+   ],
+   "unprotected": "no case decodes long after a 32K prompt; the static check and the log line are the protection"
+  },
+  {
+   "id": "arena-thp-slack",
+   "what": "huge pages for the expert arena are asked for only when the free 2 MiB blocks hold the arena and 2 GiB",
+   "status": "carried",
+   "kind": "fix",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_ARENA_THP": "1"
+   },
+   "where": {
+    "engine/src/core/pinned.cu": "arena_thp_blocks_short(free_huge_bytes(), bytes)",
+    "engine/include/strata/core/arch_defaults.hpp": "kArenaThpSlackBytes"
+   },
+   "gain_note": "a load fix: systemd-oomd ended 13 loads of a 33 GiB arena in a row without it",
+   "protected_by": [
+    "run ram_mib"
+   ],
+   "note": "the guard also fails when the engine does not get ready"
+  },
+  {
+   "id": "grammar",
+   "what": "tool calls and JSON replies are held to their schema (--grammar on)",
+   "status": "carried",
+   "kind": "fix",
+   "origin": "fork",
+   "source": "pancake; request format and server side after basalt d64768699, 02e1006fe, 011e13d72",
+   "args": {
+    "--grammar": "on"
+   },
+   "files": {
+    "engine/src/program/grammar/guard.cpp": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "strata generate: --grammar on: requests with a grammar are held"
+   },
+   "log_proof": "--grammar on: requests with a grammar are held",
+   "gain_note": "correctness, no speed",
+   "unprotected": "the cases send no schema; the replies must stay the same with it on, which every case checks. ctest -R grammar checks the feature"
+  },
+  {
+   "id": "gdn-gate-all-tokens",
+   "what": "gdn_gate computes every token of a window (it was the first only)",
+   "status": "carried",
+   "kind": "fix",
+   "origin": "fork",
+   "source": "pancake",
+   "where": {
+    "engine/src/kernels/cuda/elementwise.cu": "if (i >= n) return;             // n = n_tokens * h_v: every token"
+   },
+   "gain_note": "correctness",
+   "unprotected": "a parity test covers it (ctest -L gpu)"
+  },
+  {
+   "id": "prompt-kernels-no-contraction",
+   "what": "no a*b+c contraction in the prompt kernels under HIP, so the fused and the separate form give the same bits",
+   "status": "carried",
+   "kind": "fix",
+   "origin": "fork",
+   "source": "pancake",
+   "where": {
+    "engine/src/prefill/kernels.cu": "#pragma clang fp contract(off)"
+   },
+   "gain_note": "exactness",
+   "unprotected": "hip_prefill_gr_write_norm_parity covers it (ctest -L gpu)"
+  },
+  {
+   "id": "hipblaslt-table",
+   "what": "a tuned hipBLASLt table for the prompt GEMMs; upstream ships gfx1100-hipblaslt-100500-rocm102.txt (73 rows)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "flash-next"
+   ],
+   "env": {
+    "STRATA_HIPBLASLT_TUNING": null
+   },
+   "files": {
+    "terminal/tools/hip/gfx1100-hipblaslt-100500-rocm102.txt": null
+   },
+   "where": {
+    "engine/src/prefill/gemm.cu": "prefill gemm: hipBLASLt tuning enabled ("
+   },
+   "log_proof": "prefill gemm: hipBLASLt tuning enabled \\(\\d+ rows, gfx",
+   "gain": [
+    {
+     "text": "64K prompt +21 to +30 % with the table of that time",
+     "evidence": "T-2033, T-2154",
+     "base": "v0.2.24 to v0.2.27 line, RX 7900 XT, ROCm 10.2"
+    }
+   ],
+   "protected_by": [
+    "prompt-4k prompt_tps",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "sh-stream-side-mixer",
+   "what": "the shared-head and mixer streams of a verify window",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "env": {
+    "STRATA_SH_STREAM": "1",
+    "STRATA_SIDE_MIXER": "2"
+   },
+   "gain": [
+    {
+     "text": "short decode +5.97 % (n=3)",
+     "evidence": "T-2357",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2",
+     "case": "short decode_tps",
+     "pct": 5.97
+    },
+    {
+     "text": "edit +7.71 % (n=3)",
+     "evidence": "T-2357",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2",
+     "case": "edit decode_tps",
+     "pct": 7.71
+    }
+   ],
+   "protected_by": [
+    "short decode_tps",
+    "edit decode_tps"
+   ]
+  },
+  {
+   "id": "prefill-8192",
+   "what": "prompt chunks of 8,192 tokens",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "args": {
+    "--prefill": "8192"
+   },
+   "gain": [
+    {
+     "text": "64K prompt +39.0 % (n=3)",
+     "evidence": "T-2306",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2"
+    }
+   ],
+   "protected_by": [
+    "prompt-16k prompt_tps",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "lookup-windows",
+   "what": "drafts from the text of the prompt, in windows up to 16 tokens",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "args": {
+    "--lookup-max-t": "16",
+    "--lookup-sizes": "10,12,16"
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "strata serve: --lookup-max-t %d: MTP windows up to"
+   },
+   "log_proof": "--lookup-max-t 16: MTP windows",
+   "gain": [
+    {
+     "text": "edit +14.5 % together with the full draft probe, which upstream now always does (n=6)",
+     "evidence": "T-2443",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2",
+     "case": "edit decode_tps",
+     "pct": 14.5
+    }
+   ],
+   "protected_by": [
+    "edit decode_tps"
+   ]
+  },
+  {
+   "id": "pf-hcdown",
+   "what": "the hyper-connection down projection of the prompt on matrix cores",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "env": {
+    "STRATA_PF_HCDOWN": "1"
+   },
+   "gain": [
+    {
+     "text": "3K / 64K prompt +11.7 / +14.7 % (n=3)",
+     "evidence": "T-2306",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2",
+     "case": "prompt-4k prompt_tps",
+     "pct": 11.7
+    }
+   ],
+   "protected_by": [
+    "prompt-4k prompt_tps",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "gdn-chunked",
+   "what": "the GDN recurrence of the prompt in chunks",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "env": {
+    "STRATA_GDN_CHUNKED": null
+   },
+   "gain": [
+    {
+     "text": "3K / 64K prompt +2.4 / +2.8 % with 1 (n=3); the profile sets 2",
+     "evidence": "T-2306",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2",
+     "case": "prompt-4k prompt_tps",
+     "pct": 2.4
+    }
+   ],
+   "protected_by": [
+    "prompt-4k prompt_tps",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "prompt-attention",
+   "what": "prompt attention and cell selection on matrix cores",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "env": {
+    "STRATA_HIP_WMMA": "1",
+    "STRATA_PA_FAST": "1",
+    "STRATA_SELECT_WMMA": "1",
+    "STRATA_SELECT_F16": "1",
+    "STRATA_ATTN_V3": "1",
+    "STRATA_QSA_SPLIT_ATTN": "1",
+    "STRATA_SELECT_LONG": "1",
+    "STRATA_SELECT_LONG_AT": null
+   },
+   "log_proof": "STRATA_HIP_WMMA: the prompt attention on matrix cores on",
+   "gain": null,
+   "gain_note": "measured only as part of the tuned set, see tuned-profile",
+   "protected_by": [
+    "prompt-4k prompt_tps",
+    "prompt-16k prompt_tps",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "prompt-experts",
+   "what": "prompt experts on the fused int8 and FP16 kernels",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "env": {
+    "STRATA_PF_FUSED": "1",
+    "STRATA_PF_F16": null,
+    "STRATA_PF_DM16": "1"
+   },
+   "gain": null,
+   "gain_note": "measured only as part of the tuned set, see tuned-profile",
+   "protected_by": [
+    "prompt-4k prompt_tps",
+    "prompt-16k prompt_tps",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "decode-kernels",
+   "what": "the decode and verify kernels of the tuned set",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "env": {
+    "STRATA_RDNA23": "1",
+    "STRATA_GDN_BV8": null,
+    "STRATA_GDN_FUSE": "1",
+    "STRATA_GDN_SPLIT": null,
+    "STRATA_MULTI_BLOCK_ARGMAX": "1",
+    "STRATA_FUSE_HEAD_GR": "1",
+    "STRATA_VERIFY_QDEDUP": "1",
+    "STRATA_GR_DOWN_RPW": "1",
+    "STRATA_GR_Q32_G": null
+   },
+   "gain": null,
+   "gain_note": "measured only as part of the tuned set, see tuned-profile",
+   "protected_by": [
+    "code decode_tps",
+    "explain decode_tps",
+    "edit decode_tps"
+   ]
+  },
+  {
+   "id": "q8-packed",
+   "what": "the Q8_0 matrices packed in place and the packed hyper-connection projections",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "env": {
+    "STRATA_Q8_INPLACE": "1",
+    "STRATA_HC_Q8": "1"
+   },
+   "where": {
+    "engine/src/core/native_dense.cpp": [
+     "native dense: STRATA_Q8_INPLACE=1 packed",
+     "strata: STRATA_HC_Q8=1:"
+    ]
+   },
+   "log_proof": "native dense: STRATA_Q8_INPLACE=1 packed",
+   "gain": null,
+   "gain_note": "measured only as part of the tuned set, see tuned-profile",
+   "protected_by": [
+    "code decode_tps",
+    "run vram_mib"
+   ]
+  },
+  {
+   "id": "suffix-drafts",
+   "what": "drafts from repeated text",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "env": {
+    "STRATA_SUFFIX_V2": "1",
+    "STRATA_SUFFIX_SHADOW": "1"
+   },
+   "gain": null,
+   "gain_note": "measured only as part of the tuned set, see tuned-profile",
+   "protected_by": [
+    "edit decode_tps"
+   ]
+  },
+  {
+   "id": "fixed-choices",
+   "what": "costs that the engine would otherwise estimate: no CPU share of the prompt, KV stays on the card, a fixed draft window",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "env": {
+    "STRATA_PREFILL_CPU_SHARE": "0",
+    "STRATA_KV_AUTO_RESIDENT": "0",
+    "STRATA_SPEC_COST": "0"
+   },
+   "gain": null,
+   "gain_note": "measured only as part of the tuned set, see tuned-profile",
+   "protected_by": [
+    "prompt-4k prompt_tps",
+    "code decode_tps",
+    "run vram_mib"
+   ]
+  },
+  {
+   "id": "kv-int8-reserve",
+   "what": "int8 KV cells and the VRAM kept free",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "args": {
+    "--kv": "int8",
+    "--vram-reserve-mib": null
+   },
+   "gain": null,
+   "gain_note": "measured only as part of the tuned set, see tuned-profile",
+   "protected_by": [
+    "run vram_mib",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "balanced-tier-extras",
+   "what": "six further settings of the balanced tier",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "env": {
+    "STRATA_HIP_QUEUE_PRIME": "nn",
+    "STRATA_EXP_MODE": "8",
+    "STRATA_GR_Q8_DOWN_MODE": "1",
+    "STRATA_GR_Q8_PFS": "0",
+    "STRATA_QFUSE_HC_LOCAL": "0"
+   },
+   "gain": [
+    {
+     "text": "short / edit decode +1.9 / +1.6 % together with VERIFY_QDEDUP (n=2)",
+     "evidence": "T-2357",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2",
+     "case": "short decode_tps",
+     "pct": 1.9
+    }
+   ],
+   "protected_by": [
+    "short decode_tps",
+    "edit decode_tps"
+   ]
+  },
+  {
+   "id": "gfx11-exact-defaults",
+   "what": "the exact switches that the engine turns on by itself on an RDNA3 card",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "where": {
+    "engine/include/strata/core/gfx11_extra.hpp": [
+     "{\"STRATA_GDN_HEAD\", \"1\"}",
+     "{\"STRATA_GDN_PP\", \"2\"}",
+     "{\"STRATA_GDN_CONVL2\", \"1\"}",
+     "{\"STRATA_GDN_NOY\", \"1\"}",
+     "{\"STRATA_CVEC_FUSE\", \"1\"}",
+     "{\"STRATA_PF_PAD\", \"1\"}",
+     "{\"STRATA_TOPK_REG_MIN_BLOCKS\", \"4096\"}",
+     "{\"STRATA_Q8_PACKED\", \"1\"}",
+     "{\"STRATA_Q6_PACKED\", \"1\"}",
+     "{\"STRATA_MMVF_ROWS\", \"1\"}",
+     "{\"STRATA_ATTN_LANECELL\", \"1\"}",
+     "{\"STRATA_ATTN_MERGE_V2\", \"1\"}",
+     "{\"STRATA_ATTN_V3\", \"1\"}",
+     "{\"STRATA_SELECT_LONG\", \"1\"}",
+     "{\"STRATA_EXPERT_V2\", \"1\"}",
+     "{\"STRATA_EXPERT_V2K\", \"1\"}",
+     "{\"STRATA_EXPDEC\", \"1\"}",
+     "{\"STRATA_TSUM\", \"1\"}",
+     "{\"STRATA_LFUSE\", \"1\"}",
+     "{\"STRATA_GDN_SPLIT\", \"1\"}",
+     "{\"STRATA_QFUSE\", \"1\"}",
+     "{\"STRATA_PLE_BATCH\", \"1\"}",
+     "{\"STRATA_HEAD_MIX_MULTI\", \"1\"}",
+     "{\"STRATA_SMALL_UNR\", \"3\"}",
+     "{\"STRATA_GR_Q32_G\", \"2\"}",
+     "{\"STRATA_GR_Q8_PFS\", \"1\"}"
+    ]
+   },
+   "log_proof": "^strata: gfx11 \\(RDNA3\\): \\d+ exact speed switches on by default \\([^)]*\\): (.+)$",
+   "proof_lists_names": true,
+   "gain": null,
+   "gain_note": "upstream defaults, not measured here as a set",
+   "protected_by": [
+    "prompt-4k prompt_tps",
+    "code decode_tps"
+   ]
+  },
+  {
+   "id": "gfx11-matrix-defaults",
+   "what": "the matrix-core switches that the engine turns on by itself on an RDNA3 card",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "where": {
+    "engine/include/strata/core/gfx11_extra.hpp": [
+     "{\"STRATA_HIP_WMMA\", \"1\"}",
+     "{\"STRATA_PA_FAST\", \"1\"}",
+     "{\"STRATA_SELECT_WMMA\", \"1\"}",
+     "{\"STRATA_PF_GEMM\", \"1\"}",
+     "{\"STRATA_PF_HCDOWN\", \"1\"}",
+     "{\"STRATA_HC_UPMIX\", \"1\"}",
+     "{\"STRATA_PF_FUSED\", \"1\"}",
+     "{\"STRATA_PF_F16\", \"2\"}",
+     "{\"STRATA_PF_DM16\", \"1\"}",
+     "{\"STRATA_PF_P1A\", \"1\"}",
+     "{\"STRATA_PF_P1A_L2\", \"1\"}",
+     "{\"STRATA_DFLASH_WMMA\", \"1\"}",
+     "{\"STRATA_HIP_FAST_DEC\", \"1\"}"
+    ]
+   },
+   "log_proof": "^strata: gfx11 \\(RDNA3\\): \\d+ matrix-core prompt & MoE switches on by default \\([^)]*\\): (.+)$",
+   "proof_lists_names": true,
+   "gain": null,
+   "gain_note": "upstream defaults, not measured here as a set",
+   "protected_by": [
+    "prompt-4k prompt_tps",
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "qwen4-nofp8-build",
+   "what": "build option that leaves the fp8 KV code out of the Qwen4 engine",
+   "status": "missing",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "where": {
+    "engine/cmake/strata_kv_fp8.cmake": "STRATA_KV_FP8_BUILD"
+   },
+   "gain": [
+    {
+     "text": "short decode +18.8 %, edit +28.7 % (n=3)",
+     "evidence": "T-2280",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2"
+    }
+   ],
+   "reason": "lost in the port to v0.2.41; the gain has to be measured again, the new decode kernels may already have it"
+  },
+  {
+   "id": "mtp-drop-tail",
+   "what": "the low-confidence last draft token of an MTP chain is not counted",
+   "status": "missing",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "env": {
+    "STRATA_MTP_DROP_TAIL": "1"
+   },
+   "gain": [
+    {
+     "text": "edit +10.3 %, with lookup windows +17 to +28 % (n=4 to 6)",
+     "evidence": "T-2435, T-2441, T-2443",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2"
+    }
+   ],
+   "reason": "lost in the port to v0.2.41; written again on branch perf-droptail-0245, not merged"
+  },
+  {
+   "id": "verify-defer-cpu",
+   "what": "CPU expert rows of draft tokens join one half-layer later",
+   "status": "missing",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "lossy": true,
+   "env": {
+    "STRATA_VERIFY_DEFER_CPU": "1"
+   },
+   "gain": [
+    {
+     "text": "edit +8 to +17 %, flat in one later run",
+     "evidence": "T-1881, T-1927",
+     "base": "v0.2.23 to v0.2.27 line"
+    }
+   ],
+   "reason": "lost in the port to v0.2.41; written again on branch perf-defer-0245, not merged"
+  },
+  {
+   "id": "q36-pf-grouped",
+   "what": "Ornith: grouped prompt route and requantised down rows",
+   "status": "missing",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "ornith"
+   ],
+   "lossy": true,
+   "env": {
+    "STRATA_Q36_PF_GROUPED": "1",
+    "STRATA_Q36_REQUANT_DOWN": "1"
+   },
+   "gain": [
+    {
+     "text": "16K prompt 14 to 19 times (one run)",
+     "evidence": "T-2269",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2"
+    }
+   ],
+   "reason": "lost in the port to v0.2.41"
+  },
+  {
+   "id": "ink-dec-fuse",
+   "what": "Inkling: fused decode steps",
+   "status": "missing",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "inkling"
+   ],
+   "env": {
+    "STRATA_INK_DEC_FUSE": "31"
+   },
+   "gain": [
+    {
+     "text": "decode +5.0 / +4.3 % (one start)",
+     "evidence": "T-2278",
+     "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2"
+    }
+   ],
+   "reason": "lost in the port to v0.2.41"
+  }
+ ]
+}

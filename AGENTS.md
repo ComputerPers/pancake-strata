@@ -85,6 +85,9 @@ Source setup does not make an unsupported model or backend compatible. Strata's 
   builds without the Qwen4 shape (cmake-metal on macOS, cuda-compile, hip-compile: a change to shared engine code must build in them). A change to a switch or a
   default (a model's release, a table, a source) moves tests in all of those folders: running only `terminal/tests/terminal` let a red check
   through for weeks. See [CONTRIBUTING.md](.github/CONTRIBUTING.md#run-the-whole-check-before-you-merge) for the Windows and macOS side.
+- **A port of a newer upstream, or a merge that touches the engine, also runs the performance guard** before it is merged:
+  `python tools/perf_guard.py check` (no GPU), then `run --model NAME --exe ENGINE`. Merge on exit code 0 only. A new speed feature adds its entry to
+  `bench/guard/ledger.json`. See [bench/guard/README.md](bench/guard/README.md).
 - Keep the docs' style: plain words, short sentences, written for non-technical users first. Give measured numbers
   with what they were measured on. Make no claim without a measurement.
 
