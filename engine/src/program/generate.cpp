@@ -22613,6 +22613,7 @@ int main(int argc, char** argv) {
             }
         };
 #endif
+        int park_cls = 1, live_cls = 1;   // STRATA_CLASS_POLICY: the class of the conversation a park saves, and of the running request's
         const strata::platform::ConversationPressure mem_pressure;   // STRATA_PSI_PARK_PCT, STRATA_PSI_SHED (off by default)
         auto park_source = [&](const ParkSource& src, size_t held) -> bool {
             // #2049: parking copies the outgoing conversation's running checkpoints and K/V into host memory, which
@@ -22631,6 +22632,11 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata serve: conversation cache: skip parking (%zu tokens, below the %lld "
                                      "minimum; parked=%zu)\n",
                              src.ids.size(), (long long) o.conversation_cache_min_tokens, conversations.size());
+                return true;
+            }
+            if (conversations.class_policy() > 0 && src.with_reuse && park_cls == 0) {   // STRATA_CLASS_POLICY (the main session's only)
+                std::fprintf(stderr, "strata serve: conversation cache: skip parking (%zu tokens of a prompt family that never came back; "
+                                     "STRATA_CLASS_POLICY)\n", src.ids.size());
                 return true;
             }
             if (std::string why; !src.to_disk && mem_pressure.blocks_parking(why)) {   // STRATA_PSI_PARK_PCT
@@ -23057,6 +23063,7 @@ int main(int argc, char** argv) {
                         moved.empty() ? nullptr : &moved);
                 for (ConvCheckpoint& c : storage) ckpt_pool.give(std::move(c));
                 if (!saved) return false;
+                image.cls = src.with_reuse ? park_cls : 1;   // STRATA_CLASS_POLICY (an idle slot's class is not known)
                 pool_topup();   // what the park took (and what moved out) is allocated again, in the background
                 for (size_t k = 0; k < n_st; ++k) {   // the later stages (the last one with the draft layer's K/V)
                     auto& st = stages[k];
@@ -26039,6 +26046,7 @@ int main(int argc, char** argv) {
 #else
                                        " slot_read=" + std::to_string(slot_read_cap ? 1 : 0)).c_str() : "");
 #endif
+            if (conversations.class_policy() > 0) std::printf("INFO conversation_class=1\n");   // STRATA_CLASS_POLICY: GEN reads cls=
             const std::string real_drafter = use_df2 ? "dflash2" : use_mtp ? "mtp" : (o.suffix_draft > 0 || o.lookup_chain > 0) ? "lookup" : "none";
             const int64_t kv_res_cells = g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1
                                              ? ss.qsa_states[ss.qsa_primary()].n_slots * 4 : o.max_context;
@@ -31447,6 +31455,7 @@ int main(int argc, char** argv) {
 #endif
         for (;;) {
             line_drain_ms = 0.0;
+            park_cls = live_cls;   // STRATA_CLASS_POLICY: what the main session holds now is what the next park saves
             strata::core::manifest::instance().flush_if_dirty("request");   // STRATA_MANIFEST: what the last request added (a no-op when off)
             // Between requests (nothing in flight): the park pools' upkeep, which the park and the prompt read leave alone
             if (!batch_on() && !(piped && pipe_inflight()) && !strata::core::progress().busy.load()) {
@@ -32167,6 +32176,7 @@ int main(int argc, char** argv) {
             bool req_min_p_set = false;
             double req_pipe = -1.0;   // --prefill-pipe for this request (setup's calibration of a layer split)
             int req_aux_cpus = -1;   // aux_cpus=0|1: --aux-cpus for this request (-1 = the start-up value)
+            live_cls = 1;            // cls=0|1|2 (GEN): the class of this request's conversation; park_cls keeps the outgoing one's
             // #2228: img_keys=<hex>,<hex>,... (GENI): each picture's key from the server (its normalized bytes' hash),
             // in prompt order.  With them the conversation cache matches a picture by its key and grid, not by its
             // embedding floats, so a picture encoded again with other bits still matches.  Absent: the embeddings' hash.
@@ -32235,6 +32245,7 @@ int main(int argc, char** argv) {
                     else if (key == "mask") req_mask = std::atoi(tok.c_str() + eq + 1) != 0;
                     else if (key == "pipe") req_pipe = std::max(0.0, (double) fv);
                     else if (key == "aux_cpus") req_aux_cpus = std::atoi(tok.c_str() + eq + 1) != 0 ? 1 : 0;
+                    else if (key == "cls") live_cls = std::clamp(std::atoi(tok.c_str() + eq + 1), 0, 2);   // STRATA_CLASS_POLICY
                     else if (key == "slot_read") req_slot_read = std::atoi(tok.c_str() + eq + 1) != 0;
                     else if (key == "img_keys") {
                         req_img_keys.clear();
