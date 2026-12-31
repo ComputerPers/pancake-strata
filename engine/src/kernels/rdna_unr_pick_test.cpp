@@ -5,6 +5,7 @@
 #include "strata/kernels/rdna_unr.hpp"
 
 #include <cstdio>
+#include <initializer_list>
 
 namespace k = strata::kernels;
 
