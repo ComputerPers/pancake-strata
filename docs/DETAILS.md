@@ -1562,6 +1562,15 @@ below sm_80 and without a card).
 
 ---
 
+## Server switches (off by default)
+
+These are read by the server process, not by the engine. Set one in the server's environment or in the run configuration's
+`"env"` (which wins). The server says so in one line at start when a switch is on. Unset, nothing changes.
+
+| Switch | What it does |
+|---|---|
+| `STRATA_STARTUP_WARM=1` | before it takes requests, the server reads a 64-token and a 4096-token throw-away prompt (`STRATA_STARTUP_WARM_TOKENS=N` for the second), so the first request does not pay the engine's first-use costs. `=2` adds two edit-like prompts of about 1,500 tokens with 64 reply tokens. The start takes longer. Not with replicas, split serving or an engine that starts on its first request; not after a reload. Not measured. |
+
 ## CPU workers and thread placement
 
 ### How many CPU threads (`--pool-workers`)

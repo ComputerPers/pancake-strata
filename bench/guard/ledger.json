@@ -1568,6 +1568,25 @@
     "code decode_tps",
     "edit decode_tps"
    ]
+  },
+  {
+   "id": "server-startup-warm",
+   "what": "the server sends throw-away prompts through the engine before it takes requests, so the first request after a start does not pay the first-touch costs",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake",
+   "where": {
+    "terminal/serve/startup_warm.py": "STRATA_STARTUP_WARM",
+    "terminal/serve/server.py": "startup_warm.maybe_warm("
+   },
+   "log_proof": "STRATA_STARTUP_WARM=\\d+: on",
+   "gain": null,
+   "gain_note": "Not measured.",
+   "unprotected": "every start of a guard run begins with a pass that is not counted, so no case sees the first request"
   }
  ]
 }
