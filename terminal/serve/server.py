@@ -424,6 +424,7 @@ from serve import logit_bias as bias_api  # noqa: E402
 from serve import grammar as grammar_api  # noqa: E402  (pancake --grammar on)
 from serve import lifeline  # noqa: E402
 from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
+from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
 from serve import startup_warm  # noqa: E402
 from serve.structured import StructuredOutputError, prepare_format, format_schema, validated_json, extract_json  # noqa: E402
 from serve import constrain  # noqa: E402   (constrained decoding: token masks, optional llguidance)
@@ -9833,11 +9834,14 @@ class Service:
         hold = ToolMarkupHold(bool(self.tool_markup_retry and declared and self.family in (None, "qwen4", "nemochonk")
                                    and issubclass(self.parser_cls, OutputParser)))
         parser_done, markup_retried, budget_wrapped = False, None, False
+        step = tool_steps.new_step()                    # STRATA_TOOL_STEP_SPLIT: this response's mark in its call ids
 
         def cut(evs):
             """The events with the answer's text cut at a stop string (OpenAI stop, Anthropic stop_sequences), then
             through the tool-markup hold (a).  A finished call's written values are kept for its return in the
             history (frontend.WrittenCalls)."""
+            if step is not None:
+                step.stamp(evs)                         # before the id is remembered or sent
             for ev in evs:
                 if ev.kind == "tool_call" and ev.call is not None:
                     WRITTEN_CALLS.remember(ev.call)
@@ -9865,6 +9869,8 @@ class Service:
         forced = force                                  # a forced call keeps the mask unarmed even once the
         if force and not thinking:                      # opening has been fed (see _with_constraint)
             opening, force = parser.feed(force), None
+            if step is not None:
+                step.stamp(opening)
         tail = ""                                       # the last characters written (the newlines before a call)
         ltail = ""                                      # the last characters written (reasoning_soft_landing)
         answered, close_retried = False, False          # #1053: content or a call came out; the thinking was closed
@@ -15161,6 +15167,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if a.engine == "strata":                            # STRATA_STARTUP_WARM (off by default): throw-away prompts before ready
         startup_warm.maybe_warm(engine, tok, lazy=lazy, environ=switches, say=lambda m: print(m, flush=True),
                                 skip="replicas" if groups else "split serving" if split else "")
+    tool_steps.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TOOL_STEP_SPLIT (off by default)
     aux_placement.apply(env=switches)                   # STRATA_SERVER_CPUS (off by default): the server's threads move, its children do not
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned

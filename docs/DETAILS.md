@@ -1571,6 +1571,7 @@ These are read by the server process, not by the engine. Set one in the server's
 |---|---|
 | `STRATA_STARTUP_WARM=1` | before it takes requests, the server reads a 64-token and a 4096-token throw-away prompt (`STRATA_STARTUP_WARM_TOKENS=N` for the second), so the first request does not pay the engine's first-use costs. `=2` adds two edit-like prompts of about 1,500 tokens with 64 reply tokens. The start takes longer. Not with replicas, split serving or an engine that starts on its first request; not after a reload. Not measured. |
 | `STRATA_SERVER_CPUS=auto` or a list such as `24,26-27` | keeps the server process (not the engine or other programs it starts) on these CPUs, away from the engine's decode threads. `auto`: the SMT siblings of the lowest allowed CPU's core, nothing when there is none. Tokenizing then runs on these CPUs too. Linux only. Not measured. |
+| `STRATA_TOOL_STEP_SPLIT=1` | for clients that send every tool call of a turn in one assistant message (Chat Completions): tool call ids name the response that issued them, and such a message is put back into its steps, so the cached start of the conversation is kept. Messages whose ids do not say this clearly stay as sent. Not measured. |
 
 ## CPU workers and thread placement
 
