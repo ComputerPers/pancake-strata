@@ -25,7 +25,7 @@ SessionSaveReclaimed session_save_reclaim(std::vector<ConversationCheckpoint>& c
     const uint64_t need_deepest = session_save_peak_bytes(selected, live);
     uint64_t need = need_deepest;
     if (root) {
-        const uint64_t twice = root->bytes() > UINT64_MAX / 2 ? UINT64_MAX : 2 * uint64_t(root->bytes());
+        const uint64_t twice = live.lent ? 0 : root->bytes() > UINT64_MAX / 2 ? UINT64_MAX : 2 * uint64_t(root->bytes());
         need = twice > UINT64_MAX - need ? UINT64_MAX : need + twice;
     }
     auto room = available();

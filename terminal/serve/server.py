@@ -425,6 +425,7 @@ from serve import grammar as grammar_api  # noqa: E402  (pancake --grammar on)
 from serve import lifeline  # noqa: E402
 from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
 from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
+from serve import class_profile  # noqa: E402  (STRATA_CLASS_POLICY)
 from serve import trailing_reminder  # noqa: E402  (STRATA_TRAILING_REMINDER)
 from serve import startup_warm  # noqa: E402
 from serve.domain_classify import DOMAIN_NAME, classify_domain, domain_profiles_on  # noqa: E402  (STRATA_DOMAIN_PROFILES)
@@ -3433,7 +3434,7 @@ class StrataEngine:
                             self.slot_prompt[0] = list(prompt)   # (a later pass, ckpt=0, keeps the first pass's checkpoint: so does this record, #7226)
                         solo_leg = (list(prompt), len(out), self.gen)
                     pf = self.pen_from_key(orig_len, len(prompt))
-                    head = f"GENI {left}{leg_keys()}{pf} {embeddings}" if embeddings else f"GEN {left}{leg_keys()}{pf}"
+                    head = f"GENI {left}{leg_keys()}{pf} {embeddings}" if embeddings else f"GEN {left}{leg_keys()}{pf}{class_profile.key(self.info, prompt)}"
                     if c is not None:
                         head += " mask=1"                   # the engine asks MQ before every window (as generate() does)
                     self._last_done = None                  # (#879: this request's DONE decides below)
@@ -4349,7 +4350,7 @@ class StrataEngine:
         carry = NO_LINE                  # a line read for a token's LP line, held until it is used
         # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
         head = f"GENI {int(max_new)}{self._gen_keys(sampling)} {embeddings}" if embeddings else \
-            f"GEN {int(max_new)}{self._gen_keys(sampling)}"
+            f"GEN {int(max_new)}{self._gen_keys(sampling)}{class_profile.key(getattr(self, 'info', None), ids)}"
         c = (sampling or {}).get(constrain.KEY) if self.supports_mask and not embeddings else None
         if c is not None:
             head += " mask=1"                               # the engine asks MQ before every window
@@ -10716,6 +10717,7 @@ class Service:
                                 t["requests"] += 1
                                 t["prompt_tokens"] += seen
                                 t["reused"] += last.get("reused") or 0
+                                class_profile.record(ids, last.get("reused"))   # STRATA_CLASS_POLICY
                                 t["output_tokens"] += n
                                 t["prompt_ms"] += last.get("prompt_ms") or 0.0
                                 t["wrapup_ms"] += last.get("wrapup_ms") or 0.0
@@ -15201,6 +15203,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         startup_warm.maybe_warm(engine, tok, lazy=lazy, environ=switches, say=lambda m: print(m, flush=True),
                                 skip="replicas" if groups else "split serving" if split else "")
     tool_steps.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TOOL_STEP_SPLIT (off by default)
+    class_profile.configure(switches, tok.decode, say=lambda m: print(m, flush=True))   # STRATA_CLASS_POLICY (off by default)
     trailing_reminder.configure(                        # STRATA_TRAILING_REMINDER (off by default)
         switches, say=lambda m: print(m, flush=True),
         applies=bool(svc.effort_end and not (svc.hy4 or svc.inkling or getattr(svc, "ling32", False) or getattr(svc, "nemochonk", False)

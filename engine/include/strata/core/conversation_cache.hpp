@@ -52,6 +52,14 @@ inline bool conv_cache_gdsf_env() noexcept {
     return v != nullptr && v[0] == '1' && v[1] == '\0';
 }
 
+/// STRATA_CLASS_POLICY (off by default): what the server's class of a conversation (GEN key cls=, serve/class_profile.py: 0 = its
+/// prompt family never came back, 1 = unknown, 2 = it does) decides here.  1: a conversation of class 0 is not parked (the park
+/// path in generate.cpp).  2: also, a full cache gives up the lowest class first, the oldest within a class.  With
+/// STRATA_CONV_CACHE_GDSF=1 that policy orders the evictions and level 2 adds nothing.  Idea from TwoAnts/Strata ab6e6edfe8 (MIT).
+inline int conversation_class_policy(const char* v) noexcept {
+    return v != nullptr && (v[0] == '1' || v[0] == '2') && v[1] == '\0' ? v[0] - '0' : 0;
+}
+
 struct ConversationImageKey {
     int64_t start = 0;
     uint64_t hash = 0;
@@ -246,6 +254,7 @@ struct SavedConversation {
     // STRATA_CONV_CACHE_GDSF metadata (only read/updated when GDSF is enabled; placed before pending/live_pending).
     uint64_t gdsf_touched = 0;
     uint32_t gdsf_hits = 0;
+    int cls = 1;   // STRATA_CLASS_POLICY: 0 never came back, 1 unknown, 2 comes back
     // with a layer split, the later stages' own images, one per stage, in stage order
     std::vector<SavedConversation> stage_images;
     // STRATA_PARK_ASYNC: set while a background copy fills this image's K/V; its deleter waits for that copy, and as
@@ -403,7 +412,12 @@ public:
     };
 
     ConversationCache(size_t budget, size_t slots, int64_t min_tokens = 0)
-        : budget_(budget), slots_(slots), min_tokens_(min_tokens), gdsf_(conv_cache_gdsf_env()) {
+        : budget_(budget), slots_(slots), min_tokens_(min_tokens), gdsf_(conv_cache_gdsf_env()),
+          class_policy_(conversation_class_policy(std::getenv("STRATA_CLASS_POLICY"))) {
+        if (enabled() && class_policy_ > 0)
+            std::fprintf(stderr, "strata serve: conversation cache: STRATA_CLASS_POLICY=%d: conversations of a family that never came "
+                                 "back are not parked%s\n", class_policy_,
+                         class_policy_ >= 2 ? ", and a full cache gives up the lowest class first" : "");
         if (enabled() && gdsf_) {
             static std::atomic<bool> logged{false};
             if (!logged.exchange(true, std::memory_order_relaxed)) {
@@ -414,6 +428,8 @@ public:
         }
     }
     void set_gdsf(bool on) { gdsf_ = on; }
+    void set_class_policy(int level) { class_policy_ = level; }
+    int class_policy() const { return class_policy_; }
     bool gdsf_enabled() const { return gdsf_; }
     bool enabled() const { return budget_ != 0 && slots_ != 0; }
     /// `--conversation-cache-min-tokens`: whether a conversation of this length is worth one of `slots`.  Every
@@ -1094,7 +1110,11 @@ private:
         uint64_t best_touched = 0;
         for (size_t i = 0; i < entries_.size(); ++i) {
             if (entries_[i].pinned() || sticky(i)) continue;
-            if (!gdsf_) return i;
+            if (!gdsf_) {
+                if (class_policy_ < 2) return i;
+                if (best_idx == SIZE_MAX || entries_[i].cls < entries_[best_idx].cls) best_idx = i;
+                continue;
+            }
             const double score = gdsf_score(i, by_bytes);
             if (best_idx == SIZE_MAX || score < best_score ||
                 (score == best_score && entries_[i].gdsf_touched < best_touched)) {
@@ -1206,6 +1226,7 @@ private:
     uint64_t next_serial_ = 1, guarded_ = 0, last_guarded_ = 0;
     bool guard_blocked_ = false;
     bool gdsf_ = false;                     // STRATA_CONV_CACHE_GDSF=1 (opt-in constraint-aware GDSF eviction)
+    int class_policy_ = 0;                  // STRATA_CLASS_POLICY
     uint64_t tick_ = 0;
     size_t taken_head_ = 0;
     std::array<TakenHint, 16> taken_ring_{};

@@ -68,6 +68,7 @@
 #include "strata/core/dma_batch.hpp"
 #include "strata/program/grammar/guard.hpp"   // pancake --grammar on
 #include "strata/program/adaptive_range.hpp"
+#include "strata/program/idle_drain.hpp"
 #include "strata/core/run_manifest.hpp"
 #include "strata/core/device.hpp"
 #include "strata/core/remote_expert_opt.hpp"
@@ -75,12 +76,14 @@
 #include "strata/core/expert_nibble.hpp"
 #include "strata/core/conversation_snapshot.hpp"
 #include "strata/core/lookup_default.hpp"
+#include "strata/core/nan_streak.hpp"
 #include "strata/core/serve_stop_bound.hpp"
 #include "strata/core/conversation_file.hpp"
 #include "strata/core/session_save_reclaim.hpp"
 #include "strata/core/conversation_memory.hpp"
 #include "strata/core/conversation_spill.hpp"
 #include "strata/core/park_pool_policy.hpp"
+#include "strata/platform/mem_pressure.hpp"
 #if defined(STRATA_Q4_LITE) && defined(STRATA_Q4_SM120_FILL)
 #include "strata/core/sm120_fill_stats.hpp"
 #include "strata/core/start_fast.hpp"
@@ -21879,6 +21882,9 @@ int main(int argc, char** argv) {
         const bool ckpt_default_on = ckpt_default_build && ckpt_pool_env_state() == -1 && cache_mib_now > 0 && stages.empty() && park_ckpt_bytes > 0;
         if (ckpt_default_on) ckpt_pool_ready_default().store(park_plan.ckpt_ready);
         ckpt_pool.configure(ckpt_pool_env() || slot_ckpt_move_env() || ckpt_default_on, ckpt_pool_cap_env());
+        (void) strata::core::session_state_f16_env();   // STRATA_SNAP_STATE_F16_DISK: its start line
+        (void) strata::core::session_streamed_env();    // STRATA_SESSION_STREAMED: the same
+        (void) strata::core::session_two_pass_env();    // STRATA_SESSION_TWO_PASS: the same
         if (strata::core::session_keep_root_env())
             std::fprintf(stderr, "strata serve: STRATA_SESSION_KEEP_ROOT=1: session files keep the root checkpoint "
                                  "beside the deepest\n");
@@ -22620,6 +22626,8 @@ int main(int argc, char** argv) {
             }
         };
 #endif
+        int park_cls = 1, live_cls = 1;   // STRATA_CLASS_POLICY: the class of the conversation a park saves, and of the running request's
+        const strata::platform::ConversationPressure mem_pressure;   // STRATA_PSI_PARK_PCT, STRATA_PSI_SHED (off by default)
         auto park_source = [&](const ParkSource& src, size_t held) -> bool {
             // #2049: parking copies the outgoing conversation's running checkpoints and K/V into host memory, which
             // is a silent stretch of the "request" stage; when the OS has paged that memory out it takes minutes.
@@ -22637,6 +22645,16 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata serve: conversation cache: skip parking (%zu tokens, below the %lld "
                                      "minimum; parked=%zu)\n",
                              src.ids.size(), (long long) o.conversation_cache_min_tokens, conversations.size());
+                return true;
+            }
+            if (conversations.class_policy() > 0 && src.with_reuse && park_cls == 0) {   // STRATA_CLASS_POLICY (the main session's only)
+                std::fprintf(stderr, "strata serve: conversation cache: skip parking (%zu tokens of a prompt family that never came back; "
+                                     "STRATA_CLASS_POLICY)\n", src.ids.size());
+                return true;
+            }
+            if (std::string why; !src.to_disk && mem_pressure.blocks_parking(why)) {   // STRATA_PSI_PARK_PCT
+                std::fprintf(stderr, "strata serve: conversation cache: skip parking (%zu tokens; %s; STRATA_PSI_PARK_PCT)\n",
+                             src.ids.size(), why.c_str());
                 return true;
             }
             // With a park pool, no pool memory is given back (shrink, eviction) while device work could still be pending: the GPU is
@@ -23058,6 +23076,7 @@ int main(int argc, char** argv) {
                         moved.empty() ? nullptr : &moved);
                 for (ConvCheckpoint& c : storage) ckpt_pool.give(std::move(c));
                 if (!saved) return false;
+                image.cls = src.with_reuse ? park_cls : 1;   // STRATA_CLASS_POLICY (an idle slot's class is not known)
                 pool_topup();   // what the park took (and what moved out) is allocated again, in the background
                 for (size_t k = 0; k < n_st; ++k) {   // the later stages (the last one with the draft layer's K/V)
                     auto& st = stages[k];
@@ -23278,6 +23297,15 @@ int main(int argc, char** argv) {
         // #879: this request met a window whose head logits were not all finite (nonfinite_hit): it ends with
         // DONE ... nonfinite, emitting none of that window's tokens
         bool nf_hit = false;
+        strata::core::NanStreak nan_streak(strata::core::NanStreak::parse(std::getenv("STRATA_NAN_RESTART")));   // off by default
+        if (nan_streak.on())
+            std::fprintf(stderr, "strata serve: STRATA_NAN_RESTART=%d: after %d request%s in a row with non-finite logits the engine ends, "
+                                 "and the server starts it again\n", nan_streak.limit(), nan_streak.limit(), nan_streak.limit() == 1 ? "" : "s");
+        auto nan_restart = [&] {   // one request, or one slot of a batch, ended on non-finite logits
+            if (!nan_streak.hit()) return;
+            exit_gpu_fatal("non-finite logits in " + std::to_string(nan_streak.streak()) + " requests in a row (STRATA_NAN_RESTART=" +
+                           std::to_string(nan_streak.limit()) + ")");
+        };
         auto nonfinite_hit = [&](const strata::core::Verifier& v, const char* what) -> bool {
             const int row = v.nonfinite_row();
             if (row < 0) return false;
@@ -23285,6 +23313,7 @@ int main(int argc, char** argv) {
                                  "tokens are not emitted, the request ends (DONE nonfinite) and the next request reads "
                                  "its prompt from token 0\n", what, (long long) v.nonfinite_pos(), row);
             std::fflush(stderr);
+            if (!nf_hit) nan_restart();
             nf_hit = true;
             nan_flush = true;
             if (std::strcmp(what, "prompt") == 0) nf_prompt_windows = true;
@@ -26095,6 +26124,7 @@ int main(int argc, char** argv) {
 #else
                                        " slot_read=" + std::to_string(slot_read_cap ? 1 : 0)).c_str() : "");
 #endif
+            if (conversations.class_policy() > 0) std::printf("INFO conversation_class=1\n");   // STRATA_CLASS_POLICY: GEN reads cls=
             const std::string real_drafter = use_df2 ? "dflash2" : use_mtp ? "mtp" : (o.suffix_draft > 0 || o.lookup_chain > 0) ? "lookup" : "none";
             const int64_t kv_res_cells = g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1
                                              ? ss.qsa_states[ss.qsa_primary()].n_slots * 4 : o.max_context;
@@ -29422,6 +29452,7 @@ int main(int argc, char** argv) {
                                  (long long) pos[first[t]]);
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                     std::printf("BDONE %d %lld nonfinite %.1f\n", b, (long long) sl.produced, ms);
+                    nan_restart();
                     sl.active = false;
                     sl.cached = false;
                     sl.checks.clear();
@@ -29490,6 +29521,7 @@ int main(int argc, char** argv) {
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                         char read_time[48] = {};
                         if (sl.rd_ms > 0.0) std::snprintf(read_time, sizeof read_time, " read=%.1f", sl.rd_ms);
+                        nan_streak.clean();
                         std::printf("BDONE %d %lld %s %.1f%s%s%s\n", b, (long long) sl.produced, fin, ms, read_time,
                                     strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str(),
                                     bdone_telemetry_text(sl).c_str());
@@ -30432,6 +30464,7 @@ int main(int argc, char** argv) {
                                          "nonfinite) and the next request reads its prompt from token 0\n", b, (long long) sl.p);
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                     std::printf("BDONE %d %lld nonfinite %.1f\n", b, (long long) sl.produced, ms);
+                    nan_restart();
                     sl.active = false;
                     sl.fly = 0;
                     sl.cached = false;
@@ -30448,6 +30481,7 @@ int main(int argc, char** argv) {
                     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                     char rd_txt[40] = "";   // (STRATA_SLOT_READ: what the slot's own read of the turn took)
                     if (sl.rd_ms > 0.0) std::snprintf(rd_txt, sizeof rd_txt, " read=%.1f", sl.rd_ms);
+                    nan_streak.clean();
                     std::printf("BDONE %d %lld %s %.1f%s%s%s\n", blk.b, (long long) sl.produced, fin, ms, rd_txt,
                                 strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str(),
                                 bdone_telemetry_text(sl).c_str());
@@ -30687,6 +30721,7 @@ int main(int argc, char** argv) {
                                      b, (long long) sl.p);
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
                         std::printf("BDONE %d %lld nonfinite %.1f\n", b, (long long) sl.produced, ms);
+                        nan_restart();
                         sl.active = false;
                         sl.cached = false;
                         sl.checks.clear();
@@ -30709,6 +30744,7 @@ int main(int argc, char** argv) {
                     sl.ids.push_back(sl.x);
                     if (fin != nullptr) {
                         const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
+                        nan_streak.clean();
                         std::printf("BDONE %d %lld %s %.1f%s%s\n", b, (long long) sl.produced, fin, ms,
                                     strata::program::bdone_drafts_text(sl.drafts_off, sl.drafts_acc).c_str(),
                                     bdone_telemetry_text(sl).c_str());
@@ -31503,11 +31539,28 @@ int main(int argc, char** argv) {
 #endif
         for (;;) {
             line_drain_ms = 0.0;
+            park_cls = live_cls;   // STRATA_CLASS_POLICY: what the main session holds now is what the next park saves
             strata::core::manifest::instance().flush_if_dirty("request");   // STRATA_MANIFEST: what the last request added (a no-op when off)
             // Between requests (nothing in flight): the park pools' upkeep, which the park and the prompt read leave alone
             if (!batch_on() && !(piped && pipe_inflight()) && !strata::core::progress().busy.load()) {
                 pool_topup();
                 segpool_kick();
+            }
+            // STRATA_IDLE_ADAPT_DRAIN: the adaptive round the last window left in flight lands now, not in the next request's prompt time
+            if (strata::program::idle_drain_env()) {
+                bool waiting = false;
+                { std::lock_guard<std::mutex> lk(in_mu); waiting = !in_lines.empty(); }
+                if (strata::program::idle_drain_now(true, ajob && astate != AState::Idle, batch_on() || piped,
+                                                    strata::core::progress().busy.load(), waiting)) {
+                    const auto id0 = Clock::now();
+                    if (!adapt_tick(true)) {
+                        std::printf("ERR an adaptive refill failed\n");
+                        return 1;
+                    }
+                    std::fprintf(stderr, "strata serve: the adaptive tier's round in flight landed while idle in %.1f ms "
+                                         "(STRATA_IDLE_ADAPT_DRAIN)\n",
+                                 std::chrono::duration<double, std::milli>(Clock::now() - id0).count());
+                }
             }
             if (batch_on() || (piped && pipe_inflight())) {
                 bool co_wait = false;
@@ -31647,6 +31700,15 @@ int main(int argc, char** argv) {
                                  (long long) kvg.refilled, (long long) kvg.fresh);
                 }
                 break;
+            }
+            if (std::string why; conversations.size() > 0 && mem_pressure.sheds(why)) {   // STRATA_PSI_SHED: one per request
+                strata::core::conversation_park_join();   // (STRATA_PARK_ASYNC: no background copy into an image about to go)
+                if (segpool != nullptr || ckpt_pool.on()) (void) cudaDeviceSynchronize();   // (pool memory goes back, as at a park)
+                if (conversations.evict_oldest()) {
+                    if (pools_budget.idle_bytes() > 0) pools_budget.shrink((size_t) -1);   // the pool's share goes back too
+                    std::fprintf(stderr, "strata serve: conversation cache: dropped the oldest parked conversation, %zu left (%s; "
+                                         "STRATA_PSI_SHED)\n", conversations.size(), why.c_str());
+                }
             }
             // the watchdog watches a request from here until this iteration ends, whichever way it ends
             struct BusyScope {
@@ -31821,6 +31883,7 @@ int main(int argc, char** argv) {
                 const size_t n_st = stages.size();
                 const strata::core::QsaState* draft0 = (use_mtp && (n_st == 0 || mtp_first)) ? &mtp.kv_state() : nullptr;
                 auto draft_of = [&](size_t k) -> const strata::core::QsaState* { return draft_stage_kv(k, n_st, mtp_first, use_mtp, mtp.kv_state()); };
+                const bool two_pass = strata::core::session_two_pass_env() && n_st == 0 && strata::core::session_state_streams();
                 if (save) {
                     if (!live_ok || live.empty()) { refuse("no complete session to save"); continue; }
                     size_t bytes = 0, kept = 0;
@@ -31848,13 +31911,14 @@ int main(int argc, char** argv) {
                                 const uint64_t q = (uint64_t) std::max<int64_t>(s.qsa_alloc, 0);
                                 const uint64_t per = (uint64_t) z.tail + z.dead + z.block_pos;
                                 if (q != 0 && per > (UINT64_MAX - z.gdn - z.ple) / q) { known = false; return; }
-                                const uint64_t carve = z.gdn + z.ple + q * per;
+                                const uint64_t carve = (two_pass ? 0 : z.gdn) + z.ple + q * per;
                                 if (carve > UINT64_MAX - state) known = false; else state += carve;
                                 kv_layers += q;
                             };
                             add_carve(ss);
                             for (const auto& st : stages) add_carve(st->ss);
                             sl.state_bytes = known ? state : UINT64_MAX;
+                            sl.lent = two_pass;
                             sl.tokens = live.size();
                             sl.images = live_imgs.size();
                             sl.kv_layers = kv_layers + (use_mtp ? 1 : 0);   // the draft ring, written once, only when there is one
@@ -31885,8 +31949,11 @@ int main(int argc, char** argv) {
                             return false;
                         };
                         std::vector<ConvCheckpoint> disk_checks;
+                        strata::core::SessionCheckpointLoan loan;   // STRATA_SESSION_TWO_PASS: `checks` gets its arrays back when this try block ends
+                        strata::core::SessionKvSource live_gdn;
                         std::string why;
-                        if (!strata::core::session_save_checkpoints(checks, sl, admit, disk_checks, why)) {
+                        if (two_pass ? !strata::core::session_lend_checkpoints(checks, sl, admit, loan, disk_checks, why)
+                                     : !strata::core::session_save_checkpoints(checks, sl, admit, disk_checks, why)) {
                             refuse(why, strata::core::SessionError::memory);
                             continue;
                         }
@@ -31916,7 +31983,7 @@ int main(int argc, char** argv) {
                         std::vector<strata::core::SessionKvSource> sources0;
                         // the live running state comes off the device in one synchronous copy
                         blocking("capture", sl.state_bytes == UINT64_MAX ? 0 : sl.state_bytes);
-                        if (!strata::core::conversation_snapshot_sources(meta, sources0, view0, ss, g, draft0, err)) {
+                        if (!strata::core::conversation_snapshot_sources(meta, sources0, view0, ss, g, draft0, err, two_pass ? &live_gdn : nullptr)) {
                             refuse(err, strata::core::SessionError::io);
                             continue;
                         }
@@ -31944,6 +32011,7 @@ int main(int argc, char** argv) {
                         wo.min_free_bytes = (uint64_t) o.session_min_free_mib << 20;
                         wo.progress = moving;
                         wo.phase = blocking;
+                        if (two_pass) wo.live_gdn = &live_gdn;
                         strata::core::SessionStatus st;
                         if (!strata::core::session_file_write(path, meta, kv_stages, id, bytes, err, wo, &st)) {
                             refuse(err, st.error, st.published);
@@ -31962,12 +32030,16 @@ int main(int argc, char** argv) {
                     std::printf("SAVED %zu %zu %.1f\n", live.size(), bytes, ms());
                 } else {
                     strata::core::SavedConversation image;
+                    strata::core::SessionStream stream;   // STRATA_SESSION_STREAMED: the K/V stays in the file until it is placed
+                    strata::core::SessionReadLimits limits;
+                    const bool streamed = (strata::core::session_streamed_env() || strata::core::session_two_pass_env()) && n_st == 0 &&
+                                          !any_shared_kv() && strata::core::session_stream_fits(ss, draft0);
+                    stream.live = streamed && two_pass;
                     size_t bytes = 0;
                     try {
                         // bounds this session can ever restore (geometry, layer range, tokens, checkpoints, every
                         // state and K/V part), checked as the file is parsed and before each array is allocated; the
                         // file size follows from them.  The RAM the parse needs at its peak is asked first.
-                        strata::core::SessionReadLimits limits;
                         limits.progress = moving;
                         const uint64_t floor = (uint64_t) o.conversation_cache_min_free_mib << 20;
                         pools_budget.shrink((size_t) -1);   // (the park pools' idle memory goes back before the RAM checks of a session load)
@@ -32003,7 +32075,8 @@ int main(int argc, char** argv) {
                         }
                         if (stage_limit_bad) { refuse(err, strata::core::SessionError::io); continue; }
                         strata::core::SessionStatus st;
-                        if (!strata::core::session_file_read(path, id, image, bytes, err, limits, &st)) {
+                        if (streamed ? !strata::core::session_file_read_streamed(path, id, image, stream, bytes, err, limits, &st)
+                                     : !strata::core::session_file_read(path, id, image, bytes, err, limits, &st)) {
                             refuse(err, st.error);
                             continue;
                         }
@@ -32028,7 +32101,8 @@ int main(int argc, char** argv) {
                                                                          draft_of(k), err)) { stage_bad = true; break; }
                     }
                     if (stage_bad) { refuse(err); continue; }
-                    if (!strata::core::conversation_snapshot_validate(image, ss, g, draft0, err)) {
+                    if (streamed ? !strata::core::conversation_snapshot_validate(image, stream, ss, g, draft0, err)
+                                 : !strata::core::conversation_snapshot_validate(image, ss, g, draft0, err)) {
                         refuse(err);
                         continue;
                     }
@@ -32040,6 +32114,7 @@ int main(int argc, char** argv) {
                         continue;
                     }
                     conversations.take_reuse();   // retained K/V described the outgoing session
+                    const bool was_ok = live_ok;
                     live_ok = false;
                     if (any_shared_kv() && !image.live.ids.empty()) {
                         truncate_main_shared_kv(0, nullptr);
@@ -32059,8 +32134,15 @@ int main(int argc, char** argv) {
                     sample_main_kv_stream(false);
                     const auto kv_post_file_restore = strata::program::kv_stream_telemetry::make_scope_exit(
                         [&] { sample_main_kv_stream(false); });
-                    if (strata::core::conversation_snapshot_restore(image, ss, g, draft0, err) !=
-                        strata::core::ConversationRestore::restored) {
+                    strata::core::SessionStatus placed;
+                    const auto done = streamed ? strata::core::conversation_snapshot_restore(image, stream, path, id, limits, ss, g, draft0, err, &placed)
+                                               : strata::core::conversation_snapshot_restore(image, ss, g, draft0, err);
+                    if (streamed && done == strata::core::ConversationRestore::invalid) {   // the second read stopped before the first write
+                        live_ok = was_ok;
+                        refuse(err, placed.error);
+                        continue;
+                    }
+                    if (done != strata::core::ConversationRestore::restored) {
                         // validated above: a failure here is a transfer failure, after device writes began - never
                         // decode from a partial state; the server starts the engine again
                         std::fprintf(stderr, "strata serve: session restore %s: transfer failed: %s\n", path.c_str(),
@@ -32199,6 +32281,7 @@ int main(int argc, char** argv) {
             bool req_min_p_set = false;
             double req_pipe = -1.0;   // --prefill-pipe for this request (setup's calibration of a layer split)
             int req_aux_cpus = -1;   // aux_cpus=0|1: --aux-cpus for this request (-1 = the start-up value)
+            live_cls = 1;            // cls=0|1|2 (GEN): the class of this request's conversation; park_cls keeps the outgoing one's
             // #2228: img_keys=<hex>,<hex>,... (GENI): each picture's key from the server (its normalized bytes' hash),
             // in prompt order.  With them the conversation cache matches a picture by its key and grid, not by its
             // embedding floats, so a picture encoded again with other bits still matches.  Absent: the embeddings' hash.
@@ -32268,6 +32351,7 @@ int main(int argc, char** argv) {
                     else if (key == "mask") req_mask = std::atoi(tok.c_str() + eq + 1) != 0;
                     else if (key == "pipe") req_pipe = std::max(0.0, (double) fv);
                     else if (key == "aux_cpus") req_aux_cpus = std::atoi(tok.c_str() + eq + 1) != 0 ? 1 : 0;
+                    else if (key == "cls") live_cls = std::clamp(std::atoi(tok.c_str() + eq + 1), 0, 2);   // STRATA_CLASS_POLICY
                     else if (key == "slot_read") req_slot_read = std::atoi(tok.c_str() + eq + 1) != 0;
                     else if (key == "img_keys") {
                         req_img_keys.clear();
@@ -42023,6 +42107,7 @@ int main(int argc, char** argv) {
                 live.swap(consumed);
                 live_imgs = imgs_below(req_imgs, (int64_t) live.size());
                 live_ok = o.prompt_cache > 0 && req_ckpt;   // ckpt=0: nothing to continue or park (#830)
+                if (!nf_hit) nan_streak.clean();
                 if (nf_hit || solo_mtp_oom_skip) live_ok = false;   // #879 / incomplete draft KV after pool pressure
                 if (live_ok) {
                     if (auto* mb = mtp_shared_binding()) {

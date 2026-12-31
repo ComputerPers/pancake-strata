@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -150,8 +151,18 @@ using SessionPhase = std::function<void(const char* phase, uint64_t bytes)>;
 // 4 MiB (a slow disk or network folder at 4 MiB/s), at most an hour.  1.2 GB: 345 s.
 int64_t session_phase_limit_s(uint64_t bytes);
 
+// STRATA_SNAP_STATE_F16_DISK=1 (off by default, LOSSY): the recurrent (GDN) state of the running conversation and of each
+// checkpoint goes into the file as FP16, half its bytes; a state with a value FP16 cannot hold stays FP32.  Says so once when on.
+bool session_state_f16_env();
+
+struct SessionKvSource;
+
 // Optional knobs of a write.
 struct SessionWriteOptions {
+    bool state_f16 = session_state_f16_env();
+    // STRATA_SESSION_TWO_PASS: the live state's first array (gdn), read from where it is as part 0 of this source; the image's own is
+    // empty then.  The file's bytes are the same, except that with `state_f16` this array stays FP32.  Not for a layer split.
+    const SessionKvSource* live_gdn = nullptr;
     // the free-space PREFLIGHT: refused when the disk has less than the new file plus this many bytes free before the
     // write starts.  Not a reservation: other writers can take the space afterwards.
     uint64_t min_free_bytes = 0;
@@ -231,6 +242,7 @@ struct SessionSaveLive {
     uint64_t state_bytes = 0;   // the live running state (gdn + ple + every owned QSA layer's tail, dead, block_pos)
     uint64_t tokens = 0, images = 0;
     uint64_t kv_layers = 0;     // K/V sources (owned QSA layers + the draft)
+    bool lent = false;          // STRATA_SESSION_TWO_PASS: the checkpoints are written from where they are (SessionCheckpointLoan)
 };
 // The peak, with saturating arithmetic: two copies of the deepest checkpoint (the list handed to the capture and the
 // one inside the captured image), the copied live state with its token and image lists, the K/V source directory,
@@ -245,6 +257,26 @@ uint64_t session_save_peak_bytes(const std::vector<const ConversationCheckpoint*
 bool session_save_checkpoints(const std::vector<ConversationCheckpoint>& chain, const SessionSaveLive& live,
                               const std::function<bool(uint64_t need_bytes, std::string& why)>& admit,
                               std::vector<ConversationCheckpoint>& out, std::string& why);
+
+// STRATA_SESSION_TWO_PASS=1 (off by default; read once): SAVE copies neither the live state's gdn (SessionWriteOptions::live_gdn) nor the
+// checkpoints into RAM, and RESTORE, read in two passes as with STRATA_SESSION_STREAMED=1, leaves the live state's gdn in the file too.
+bool session_two_pass_env();
+// Checkpoints that a save writes from the chain itself: while the loan lives, their arrays are in payloads that the lent copies
+// share, and its end moves them back.  The chain must not change in between.
+class SessionCheckpointLoan {
+public:
+    SessionCheckpointLoan() = default;
+    SessionCheckpointLoan(const SessionCheckpointLoan&) = delete;
+    SessionCheckpointLoan& operator=(const SessionCheckpointLoan&) = delete;
+    ~SessionCheckpointLoan();
+    ConversationCheckpoint lend(ConversationCheckpoint& c);   // not one with stage parts
+private:
+    std::vector<std::pair<ConversationCheckpoint*, std::shared_ptr<CheckpointSharedPayload>>> out_;
+};
+// session_save_checkpoints without the copy: the same choice and the same question (with live.lent)
+bool session_lend_checkpoints(std::vector<ConversationCheckpoint>& chain, const SessionSaveLive& live,
+                              const std::function<bool(uint64_t need_bytes, std::string& why)>& admit,
+                              SessionCheckpointLoan& loan, std::vector<ConversationCheckpoint>& out, std::string& why);
 
 // What a read checks before it allocates.  Every count is checked against the bytes left in the payload and against
 // these limits BEFORE its array is allocated; the defaults accept whatever the payload can hold.  The engine sets all
@@ -282,7 +314,8 @@ struct SessionReadLimits {
 // The largest file these limits admit (UINT64_MAX when one of them is open); session_file_read applies it.
 uint64_t session_read_max_file_bytes(const SessionReadLimits& limits);
 // What the RAM preflight is asked for a file of `file_bytes`: the parsed image (about the payload), the 16 MiB read
-// buffer, and the per-allocation overhead of its arrays (a page per 16 MiB segment plus the small vectors).
+// buffer, and the per-allocation overhead of its arrays (a page per 16 MiB segment plus the small vectors).  A file with
+// FP16 states asks for what they gain when read as well.
 uint64_t session_read_peak_bytes(uint64_t file_bytes);
 // Full validation (a regular file with one link, size, header, identity, bounded parse, payload hash) before `image`
 // is replaced.  The file is opened without following a symbolic link (or a reparse point) at its name, and the checks
@@ -290,6 +323,33 @@ uint64_t session_read_peak_bytes(uint64_t file_bytes);
 bool session_file_read(const std::string& path, const SessionFileIdentity& id, SavedConversation& image,
                        size_t& bytes, std::string& error, const SessionReadLimits& limits = {},
                        SessionStatus* status = nullptr);
+
+// STRATA_SESSION_STREAMED=1 (off by default; read once): RESTORE reads a session file in two passes and never holds its K/V in
+// RAM.  The first pass is the whole read above, with the same checks, except that the K/V is hashed and dropped; the
+// second one hands it over block by block.  Costs a second read of the file.  A layer split and paged (shared) K/V keep
+// the read above.
+bool session_streamed_env();
+struct SessionStream {
+    static constexpr size_t kLiveGdn = SIZE_MAX;   // the sink's `layer` for the live state's gdn (part 0, always FP32)
+    bool live = false;                          // set before the first pass (STRATA_SESSION_TWO_PASS): image.live.gdn stays in the file too
+    uint64_t live_gdn = 0;                      // its bytes, as FP32
+    std::vector<std::array<uint64_t, 5>> kv;    // per K/V layer the bytes of k, v, k_scale, v_scale, pooled
+    uint64_t file_bytes = 0, payload_hash = 0;
+    std::shared_ptr<void> file;                 // the file stays open: the second pass reads the one that was checked
+};
+// `image` as session_file_read gives it, with the K/V layers' headers and empty buffers.  `progress` counts both passes: this one
+// ends at half of the total.  `admit` is asked first for the read block and one state, then for the checkpoints.
+bool session_file_read_streamed(const std::string& path, const SessionFileIdentity& id, SavedConversation& image, SessionStream& stream,
+                                size_t& bytes, std::string& error, const SessionReadLimits& limits = {},
+                                SessionStatus* status = nullptr);
+// Bytes [offset, offset + n) of a K/V layer's part (or of the live gdn, before them), in the order of the file, at most 16 MiB at a
+// time; false stops the read.
+using SessionStreamSink = std::function<bool(size_t layer, size_t part, uint64_t offset, const uint8_t* p, size_t n)>;
+// The second pass.  A part whose size is another one than in the first pass is refused before the sink sees it; a file whose bytes
+// changed otherwise is found by its hash at the end, after the sink has seen them.
+bool session_file_place_streamed(const std::string& path, const SessionFileIdentity& id, SessionStream& stream,
+                                 const SessionStreamSink& sink, std::string& error, const SessionReadLimits& limits = {},
+                                 SessionStatus* status = nullptr);
 
 // The folder the free-space preflight asks about for `path`, by the rules of Windows or of POSIX (exposed so both can
 // be tested anywhere).  Windows: backslashes and a trailing backslash, as GetDiskFreeSpaceExW requires for a UNC
