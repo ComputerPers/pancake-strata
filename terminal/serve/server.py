@@ -427,6 +427,7 @@ from serve import aux_placement  # noqa: E402  (STRATA_SERVER_CPUS)
 from serve import tune as tune_api  # noqa: E402  (STRATA_TUNE)
 from serve import conv_router  # noqa: E402  (STRATA_CONV_ROUTE)
 from serve import gen_line  # noqa: E402  (STRATA_GEN_LINE_CACHE)
+from serve import async_compact  # noqa: E402  (STRATA_ASYNC_COMPACT)
 from serve import context_dedup  # noqa: E402  (STRATA_CONTEXT_DEDUP; ContextPilot port, Apache-2.0)
 from serve import prompt_kind  # noqa: E402  (STRATA_THINKING_POLICY)
 from serve import tool_snip  # noqa: E402  (STRATA_TOOL_SNIP)
@@ -9218,7 +9219,10 @@ class Service:
         the rest of the context.  `force` (forced_call): without thinking the reply starts with it, so it ends the
         prompt; with thinking, Service.run writes it once the thinking is over."""
         with contextlib.ExitStack() as retained:
-            return self._prepare(messages, tools, kwargs, max_new, force, req, cancel, retained)
+            out = self._prepare(messages, tools, kwargs, max_new, force, req, cancel, retained)
+        if async_compact.TOKENS:                         # STRATA_ASYNC_COMPACT (off by default)
+            async_compact.note(messages, tools, kwargs, out[0])
+        return out
 
     def _prepare(self, messages, tools, kwargs, max_new, force, req, cancel, retained):
         # `cancel` (#1999): set when the client hangs up; the downloads, the wait for the turn and the encodes stop
@@ -9807,6 +9811,11 @@ class Service:
                 gate.acquire(getattr(cancel, "_strata_key", None), cancel=cancel,
                              deadline=None if self.queue_timeout_s is None else time.monotonic() + self.queue_timeout_s)
                 counted = True
+            if async_compact.TOKENS and force is None and not raw:   # STRATA_ASYNC_COMPACT: a summary written ahead
+                ahead = async_compact.take(self, ids, max_new)
+                if ahead is not None:
+                    yield from ahead
+                    return
             reasoning, content, calls = [], [], []
             for item in self._run_opencc(ids, thinking, tools, max_new, sampling, cancel, force, declared_only, deferred,
                                          parse_tools, **({"raw": True} if raw else {})):
@@ -9817,6 +9826,8 @@ class Service:
                 elif item[0] == "done" and not raw:
                     self._remember_reasoning(ids, thinking, "".join(content), calls, "".join(reasoning).strip(),
                                              thread=getattr(cancel, "_strata_thread", None))
+                    if async_compact.TOKENS:             # STRATA_ASYNC_COMPACT: the turn ended
+                        async_compact.turn_end(self, ids, "".join(content), calls, item[1].get("finish"))
                 yield item
         finally:
             if counted:
@@ -12362,6 +12373,8 @@ def make_handler(svc: Service):
                 if path in ("/completion", "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses"):
                     self.record = svc.begin_request(path, req)
                     rt = getattr(svc, "request_trace", None)
+                    if async_compact.TOKENS:
+                        async_compact.on_request()           # STRATA_ASYNC_COMPACT: a summary being written gives way
                     svc.conv_route(req)                      # STRATA_CONV_ROUTE (off by default)
                     try:
                         from serve.caller import identify_caller
@@ -15319,6 +15332,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     tool_snip.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TOOL_SNIP (off by default, lossy)
     prompt_kind.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_THINKING_POLICY (off by default)
     context_dedup.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_CONTEXT_DEDUP (off by default, lossy)
+    async_compact.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_ASYNC_COMPACT (off by default, lossy)
     aux_placement.apply(env=switches)                   # STRATA_SERVER_CPUS (off by default): the server's threads move, its children do not
     httpd = serve(svc, host=a.host, port=a.port)
     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned
