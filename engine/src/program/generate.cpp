@@ -34502,6 +34502,7 @@ int main(int argc, char** argv) {
                                 }
                             }
                             if (tier_usage0.size() == drive.d.usage.size()) drive.d.usage = tier_usage0;
+                            if (kmiss.on()) kmiss.restart(drive.d.usage);
                             rounds = tier_rounds0;
                             if (!drive.d.fetch_avail.empty()) drive.d.fetch_avail.assign(drive.d.fetch_avail.size(), 0);
                             if (!drive.d.in_flight.empty()) drive.d.in_flight.assign(drive.d.in_flight.size(), 0);
