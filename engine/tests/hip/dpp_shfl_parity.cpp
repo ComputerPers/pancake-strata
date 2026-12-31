@@ -9,8 +9,8 @@
 // Then the reductions the kernels build from it (warp_sum and warp_max trees over 16, 8, 4, 2, 1) on finite values.
 // Also checks __shfl_xor_sync itself (the DPP form when the build switch is on, else the plain one) against __shfl_xor.
 //
-// Exit 77 (skip): no device, a wave64 device, or a device pass without the DPP form (not gfx1100..gfx1103 / gfx1150 /
-// gfx1151): both sides are then the same __shfl_xor and the comparison proves nothing.  GPU, synthetic, no model.
+// Exit 77 (skip): no device, a wave64 device, or a device pass without the DPP form (not gfx1100..gfx1103 / gfx1150..
+// gfx1152): both sides are then the same __shfl_xor and the comparison proves nothing.  GPU, synthetic, no model.
 #include <hip/hip_runtime.h>
 #include "strata/hip_compat/intrinsics.hpp"
 

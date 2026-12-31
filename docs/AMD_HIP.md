@@ -255,6 +255,11 @@ ctest --test-dir build-hip --output-on-failure --timeout 60 -E '^(ple_parity|pla
 
 `ple_parity` needs an external model fixture. `platform_memory_test` needs a memlock limit above the shell's default.
 
+A build option that changes the device code cannot be checked inside one binary. For the decode's expert kernels, build
+`native_grouped_parity` twice and compare what `native_grouped_parity --digest` prints: one hash per format pair, layout and
+`STRATA_EXPDEC` setting, from fixed data. Equal lines mean equal bytes. `-DSTRATA_HIP_DPP_SHFL=ON` is such an option (gfx11, off by
+default): every XOR shuffle becomes a register move in place of a round trip through LDS, which should give the same bits; not measured.
+
 ### Hy4-Flash: experts on multiple AMD GPUs
 
 `strata-hy4 --gpus 0,1` (or `--gpus 2` / `--devices 0,1`) distributes routed experts across all selected AMD GPUs by default (`HY4_HIP_PEERS=1`). When PCIe peer access (`hipDeviceCanAccessPeer`) is available, partial activations transfer directly with `hipMemcpyPeerAsync`; when peer access is unavailable (or disabled with `HY4_PEER_NO_P2P=1`), the runner falls back automatically to async pinned host bounce buffers.

@@ -121,7 +121,7 @@ __device__ __forceinline__ void syncwarp(uint32_t mask = 0xffffffffu) {
 // shfl_xor_dpp exists on every HIP target (plain __shfl_xor where this device pass has no DPP form), so the parity
 // test runs in a default build; STRATA_DPP_SHFL is defined only where __shfl_xor_sync really takes the DPP form.
 #if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1103__) || defined(__gfx1150__) || \
-    defined(__gfx1151__)
+    defined(__gfx1151__) || defined(__gfx1152__)
 #define STRATA_HIP_DPP_XOR 1
 __device__ __forceinline__ int dpp_xor32(int v, int m) {
     switch (m) {
