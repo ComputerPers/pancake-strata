@@ -21873,6 +21873,7 @@ int main(int argc, char** argv) {
         const bool ckpt_default_on = ckpt_default_build && ckpt_pool_env_state() == -1 && cache_mib_now > 0 && stages.empty() && park_ckpt_bytes > 0;
         if (ckpt_default_on) ckpt_pool_ready_default().store(park_plan.ckpt_ready);
         ckpt_pool.configure(ckpt_pool_env() || slot_ckpt_move_env() || ckpt_default_on, ckpt_pool_cap_env());
+        (void) strata::core::session_state_f16_env();   // STRATA_SNAP_STATE_F16_DISK: its start line
         if (strata::core::session_keep_root_env())
             std::fprintf(stderr, "strata serve: STRATA_SESSION_KEEP_ROOT=1: session files keep the root checkpoint "
                                  "beside the deepest\n");

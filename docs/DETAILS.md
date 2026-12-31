@@ -1067,6 +1067,9 @@ curl -X POST "http://127.0.0.1:8080/slots/0?action=restore" -H "Content-Type: ap
 - The reader is fail-closed: the magic, the version and the model-geometry hash are checked before any payload is
   read, and every count is bounded before its bytes are taken, so an unrelated, older or truncated file is refused
   rather than partly read.
+- `STRATA_SNAP_STATE_F16_DISK=1` (off by default, lossy) writes the recurrent state of the conversation and of its checkpoints as
+  FP16, here and in the conversation cache's SSD tier. Such a file says so in its header, and an engine without this switch in
+  its code refuses it; this one reads both kinds whether the switch is set or not.
 - With `--layer-split` a session file holds one image per stage: stage 0's own state, then the count of later stages and
   each later stage's state, checkpoints and K/V (format v3).  The draft layer's K/V is written once, with the stage that
   owns the draft head (the last stage when the drafter is loaded there, stage 0 otherwise).  Restore needs the identical

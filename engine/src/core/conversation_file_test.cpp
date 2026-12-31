@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <string>
 #include <new>
 #include <utility>
@@ -192,6 +193,7 @@ SavedConversation two_stage() {
 } // namespace
 
 int main() {
+    set_env("STRATA_SNAP_STATE_F16_DISK", nullptr);   // (its block sets the option of a write)
     const fs::path dir = fs::temp_directory_path() / ("strata-session-test-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(dir);
@@ -230,6 +232,72 @@ int main() {
         check(session_file_read(good.string(), id, back, read, error), "read succeeds");
         check(read == written, "read reports the file size");
         check(same(original, back), "round trip is identical");
+    }
+    // STRATA_SNAP_STATE_F16_DISK (off by default, lossy): a state that fits is stored as FP16 and read back widened, one that does
+    // not stays as it is, everything else is exact, and the reader refuses a file whose states are not what the header says
+    {
+        check(!SessionWriteOptions{}.state_f16, "f16: off by default");
+        auto state = [](std::initializer_list<float> v, size_t n) {
+            std::vector<uint8_t> b(4 * n);
+            for (size_t i = 0; i < n; ++i) {
+                const float x = v.begin()[i % v.size()] * float(1 + i / v.size() % 7);
+                std::memcpy(b.data() + 4 * i, &x, 4);
+            }
+            return b;
+        };
+        SavedConversation s = original;
+        s.live.gdn = state({0.1f, -3.14159f, 1e-7f, 0.f, -0.f, 9000.5f, 6.1e-5f}, 40000);   // over one slice of the writer
+        s.checkpoints.assign(3, s.live);
+        s.checkpoints[1].gdn = state({1.f, 70000.f}, 100);        // one value past FP16: the whole state stays FP32
+        s.checkpoints[2].gdn = {1, 2, 3, 4, 5};                   // not a list of floats
+        SessionWriteOptions f16;
+        f16.state_f16 = true;
+        const fs::path p = dir / "f16.bin", raw = dir / "f32.bin";
+        size_t small = 0, full = 0, read = 0;
+        check(session_file_write(raw.string(), s, id, full, error) && session_file_write(p.string(), s, id, small, error, f16), "f16: written");
+        check(full - small == 2 * (s.live.gdn.size() / 2), "f16: two states at half their size, nothing else moved");
+        SavedConversation back;
+        SessionReadLimits l;
+        uint64_t asked = 0;
+        l.admit = [&](uint64_t need, std::string&) { asked = need; return true; };
+        check(session_file_read(p.string(), id, back, read, error, l) && read == small, "f16: read");
+        check(asked == session_read_peak_bytes(small) + s.live.gdn.size(), "f16: the preflight counts what the states gain");
+        for (size_t i = 0; i < s.live.gdn.size(); i += 4) {
+            float a, b;
+            std::memcpy(&a, s.live.gdn.data() + i, 4);
+            std::memcpy(&b, back.live.gdn.data() + i, 4);
+            check(std::fabs(a - b) <= (std::fabs(a) >= 6.103515625e-05f ? std::fabs(a) / 2048 : 1.f / 33554432), "f16: within half a step");
+        }
+        check(back.checkpoints[0].gdn == back.live.gdn && back.checkpoints[1].gdn == s.checkpoints[1].gdn &&
+              back.checkpoints[2].gdn == s.checkpoints[2].gdn, "f16: a state that does not fit is exact");
+        SavedConversation rest = back;
+        rest.live.gdn = s.live.gdn;
+        rest.checkpoints[0].gdn = s.checkpoints[0].gdn;
+        check(same(s, rest), "f16: everything else is exact");
+        const fs::path twice = dir / "f16-again.bin";
+        check(session_file_write(twice.string(), back, id, read, error, f16) && slurp(twice) == slurp(p), "f16: saved again, nothing more is lost");
+        l.max_state_bytes[0] = s.live.gdn.size() - 1;
+        check(rejects(p, id, "exceeds this engine's limit", l), "f16: the limit counts the FP32 bytes");
+        s.live.gdn = s.checkpoints[2].gdn;
+        s.checkpoints.resize(1);
+        s.checkpoints[0].gdn = s.live.gdn;
+        check(session_file_write(p.string(), s, id, small, error, f16) && session_file_write(raw.string(), s, id, full, error) &&
+              slurp(p) == slurp(raw), "f16: without a state that fits it is the ordinary file");
+        auto resealed = [&](uint64_t flag, uint64_t gained) {   // the ordinary file with other reserved fields and a right header hash
+            std::vector<char> d = slurp(raw);
+            std::memcpy(d.data() + 40, &flag, 8);
+            std::memcpy(d.data() + 48, &gained, 8);
+            const uint64_t h = session_hash64(d.data(), 56, 0);
+            std::memcpy(d.data() + 56, &h, 8);
+            spit(twice, d);
+        };
+        resealed(2, 0);
+        check(rejects(twice, id, "invalid header fields"), "f16: an unknown flag refused");
+        resealed(0, 8);
+        check(rejects(twice, id, "invalid header fields"), "f16: a gain without the flag refused");
+        resealed(1, 8);
+        check(rejects(twice, id, "FP16 states"), "f16: a gain the states do not have refused");
+        for (const auto& f : {p, raw, twice}) fs::remove(f);
     }
     // writing twice produces the same bytes (deterministic format)
     {

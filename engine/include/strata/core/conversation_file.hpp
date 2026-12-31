@@ -150,8 +150,13 @@ using SessionPhase = std::function<void(const char* phase, uint64_t bytes)>;
 // 4 MiB (a slow disk or network folder at 4 MiB/s), at most an hour.  1.2 GB: 345 s.
 int64_t session_phase_limit_s(uint64_t bytes);
 
+// STRATA_SNAP_STATE_F16_DISK=1 (off by default, LOSSY): the recurrent (GDN) state of the running conversation and of each
+// checkpoint goes into the file as FP16, half its bytes; a state with a value FP16 cannot hold stays FP32.  Says so once when on.
+bool session_state_f16_env();
+
 // Optional knobs of a write.
 struct SessionWriteOptions {
+    bool state_f16 = session_state_f16_env();
     // the free-space PREFLIGHT: refused when the disk has less than the new file plus this many bytes free before the
     // write starts.  Not a reservation: other writers can take the space afterwards.
     uint64_t min_free_bytes = 0;
@@ -282,7 +287,8 @@ struct SessionReadLimits {
 // The largest file these limits admit (UINT64_MAX when one of them is open); session_file_read applies it.
 uint64_t session_read_max_file_bytes(const SessionReadLimits& limits);
 // What the RAM preflight is asked for a file of `file_bytes`: the parsed image (about the payload), the 16 MiB read
-// buffer, and the per-allocation overhead of its arrays (a page per 16 MiB segment plus the small vectors).
+// buffer, and the per-allocation overhead of its arrays (a page per 16 MiB segment plus the small vectors).  A file with
+// FP16 states asks for what they gain when read as well.
 uint64_t session_read_peak_bytes(uint64_t file_bytes);
 // Full validation (a regular file with one link, size, header, identity, bounded parse, payload hash) before `image`
 // is replaced.  The file is opened without following a symbolic link (or a reparse point) at its name, and the checks

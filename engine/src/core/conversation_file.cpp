@@ -1,4 +1,5 @@
 #include "strata/core/conversation_file.hpp"
+#include "strata/kernels/f16_bits.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -49,6 +50,23 @@ constexpr char kEnd[8] = {'S', 'T', 'R', 'S', 'E', 'N', 'D', '\x01'};
 constexpr uint32_t kVersion = 1;
 constexpr uint32_t kVersionStages = 3;   // a file that carries stage_images (a multi-GPU split); v2 is reserved for #2247's state codec
 constexpr size_t kHeader = 64, kTrailer = 16;
+
+// STRATA_SNAP_STATE_F16_DISK: such a file says 1 in the header's first reserved field (an engine that does not know it refuses the
+// file there) and, in the second, how many bytes its FP16 states gain when they are read as FP32.  A state's byte count is that of
+// the FP32 values, with the top bit set when they are stored as FP16.
+constexpr uint64_t kStateF16 = 1, kHalved = uint64_t(1) << 63;
+
+// true: every value of an FP32 array has a finite FP16 neighbour (below 65520 in size: 65504 is the largest half)
+bool state_fits_f16(const std::vector<uint8_t>& v) {
+    if (v.empty() || v.size() % 4) return false;
+    uint32_t wide = 0;
+    for (size_t i = 0; i < v.size(); i += 4) {
+        uint32_t x;
+        std::memcpy(&x, v.data() + i, 4);
+        wide |= (x & 0x7fffffffu) >= 0x477ff000u;
+    }
+    return wide == 0;
+}
 
 // Progress for a transfer: one report after every block that was handed to (or read from) the OS, whatever its size
 // - the last, partial block included - so a small file reports too, and each report follows real movement.
@@ -663,6 +681,25 @@ struct Out {
     void u64(uint64_t v) { raw(&v, 8); }
     void i64(int64_t v) { raw(&v, 8); }
     template<class T> void vec(const std::vector<T>& v) { u64(v.size()); raw(v.data(), v.size() * sizeof(T)); }
+    bool state_f16 = false;     // the file's states: FP16 where they fit
+    uint64_t gained = 0;        // what those gain when read
+    void gdn(const std::vector<uint8_t>& v) {
+        if (!state_f16 || !state_fits_f16(v)) { vec(v); return; }
+        u64(v.size() | kHalved);
+        gained += v.size() / 2;
+        if (!f) { count(v.size() / 2); return; }
+        std::array<uint16_t, 16384> half;
+        for (size_t at = 0; at < v.size() && ok;) {
+            const size_t c = std::min(half.size(), (v.size() - at) / 4);
+            for (size_t i = 0; i < c; ++i) {
+                float x;
+                std::memcpy(&x, v.data() + at + 4 * i, 4);
+                half[i] = kernels::f16_from_f32(x);
+            }
+            raw(half.data(), 2 * c);
+            at += 4 * c;
+        }
+    }
     void buffer(const ConversationBuffer& b) {
         u64(b.size());
         b.visit(0, b.size(), [&](const uint8_t* p, size_t c, size_t) { raw(p, c); return ok; });
@@ -701,7 +738,7 @@ void put_checkpoint(Out& o, const ConversationCheckpoint& c) {
     o.vec(c.ids);
     o.u64(c.imgs.size());
     for (const auto& k : c.imgs) { o.i64(k.start); o.u64(k.hash); }
-    o.vec(ckpt_gdn(c)); o.vec(ckpt_ple(c)); o.vec(ckpt_tails(c)); o.vec(ckpt_dead(c)); o.vec(ckpt_block_pos(c));
+    o.gdn(ckpt_gdn(c)); o.vec(ckpt_ple(c)); o.vec(ckpt_tails(c)); o.vec(ckpt_dead(c)); o.vec(ckpt_block_pos(c));
     o.u64(c.used);
 }
 
@@ -787,6 +824,32 @@ struct In {
         v.resize((size_t) n);
         return raw(v.data(), (size_t) n * sizeof(T));
     }
+    bool state_f16 = false;     // the header says that states may be FP16
+    uint64_t gained = 0;
+    bool gdn(std::vector<uint8_t>& v, uint64_t limit) {
+        if (!state_f16) return vec(v, limit);
+        uint64_t n = 0;
+        if (!u64(n)) return false;
+        const bool halved = (n & kHalved) != 0;
+        n &= ~kHalved;
+        const uint64_t stored = halved ? n / 2 : n;
+        if (halved && n % 4) return fail("invalid FP16 state size");
+        if (stored > left) return fail("element count exceeds the payload");
+        if (n > limit) return fail("element count " + std::to_string(n) + " exceeds this engine's limit " + std::to_string(limit));
+        v.resize((size_t) n);
+        uint8_t* const p = v.data();
+        const uint8_t* const q = p + (n - stored);
+        if (!raw(p + (n - stored), (size_t) stored)) return false;
+        if (!halved) return true;
+        gained += n / 2;
+        for (size_t i = 0; i < (size_t) n / 4; ++i) {   // from the upper half of the same array: a value is read before it is written over
+            uint16_t h;
+            std::memcpy(&h, q + 2 * i, 2);
+            const float x = kernels::f32_from_f16(h);
+            std::memcpy(p + 4 * i, &x, 4);
+        }
+        return true;
+    }
     bool buffer(ConversationBuffer& b, size_t part) {
         uint64_t n = 0;
         const auto& kvb = kv_bytes ? *kv_bytes : limits.max_kv_bytes;
@@ -811,7 +874,7 @@ bool get_checkpoint(In& in, ConversationCheckpoint& c) {
     for (auto& k : c.imgs) if (!in.i64(k.start) || !in.u64(k.hash)) return false;
     const auto& m = in.state_bytes ? *in.state_bytes : in.limits.max_state_bytes;   // byte arrays: element and byte counts are the same
     c.shared_payload.reset();
-    return in.vec(c.gdn, m[0]) && in.vec(c.ple, m[1]) && in.vec(c.tails, m[2]) && in.vec(c.dead, m[3]) &&
+    return in.gdn(c.gdn, m[0]) && in.vec(c.ple, m[1]) && in.vec(c.tails, m[2]) && in.vec(c.dead, m[3]) &&
            in.vec(c.block_pos, m[4]) && in.u64(c.used);
 }
 
@@ -894,8 +957,8 @@ bool has_stage_parts(const SavedConversation& s) {
 }
 
 // header v1/v3, little-endian: magic[8] version:u32 header_size:u32 model:u64 config:u64 payload:u64 reserved:u64[2]
-// header_hash:u64 (session_hash64 of bytes 0..55, seed 0)
-void header_bytes(uint8_t* h, const SessionFileIdentity& id, uint64_t payload, uint32_t version) {
+// header_hash:u64 (session_hash64 of bytes 0..55, seed 0).  The reserved fields are 0 except in a file with FP16 states (kStateF16).
+void header_bytes(uint8_t* h, const SessionFileIdentity& id, uint64_t payload, uint32_t version, bool state_f16, uint64_t gained) {
     std::memset(h, 0, kHeader);
     std::memcpy(h, kMagic, 8);
     const uint32_t size = kHeader;
@@ -904,6 +967,10 @@ void header_bytes(uint8_t* h, const SessionFileIdentity& id, uint64_t payload, u
     std::memcpy(h + 16, &id.model, 8);
     std::memcpy(h + 24, &id.config, 8);
     std::memcpy(h + 32, &payload, 8);
+    if (state_f16) {
+        std::memcpy(h + 40, &kStateF16, 8);
+        std::memcpy(h + 48, &gained, 8);
+    }
     const uint64_t hh = session_hash64(h, 56, 0);
     std::memcpy(h + 56, &hh, 8);
 }
@@ -1217,6 +1284,7 @@ bool write_impl(const std::string& path, const SavedConversation& image,
     }
     const uint32_t version = image.stage_images.empty() ? kVersion : kVersionStages;
     Out sizing;
+    sizing.state_f16 = opt.state_f16;
     put_payload(sizing, image, kv_stages);
     if (sizing.overflow || sizing.n > UINT64_MAX - kHeader - kTrailer ||
         sizing.n + kHeader + kTrailer > (uint64_t) std::numeric_limits<size_t>::max()) {
@@ -1259,12 +1327,14 @@ bool write_impl(const std::string& path, const SavedConversation& image,
     f.write_fault = injected(fault, "write");
     f.flush_fault = injected(fault, "file_flush");
     uint8_t h[kHeader];
-    header_bytes(h, id, payload, version);
+    const bool state_f16 = sizing.gained > 0;   // (no state fits: the ordinary file)
+    header_bytes(h, id, payload, version, state_f16, sizing.gained);
     bool ok = f.write(h, kHeader);
     SessionHasher hash(0);
     Out out;
     out.f = &f;
     out.hash = &hash;
+    out.state_f16 = state_f16;
     if (ok) put_payload(out, image, kv_stages);
     ok = ok && out.ok && out.n == payload;
     if (ok) {
@@ -1345,6 +1415,18 @@ const ConversationCheckpoint* session_deepest_checkpoint(const std::vector<Conve
     for (const auto& c : chain)
         if ((!any_pinned || c.pinned) && (!deepest || c.ids.size() > deepest->ids.size())) deepest = &c;
     return deepest;
+}
+
+bool session_state_f16_env() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_SNAP_STATE_F16_DISK");
+        const bool b = v != nullptr && std::strcmp(v, "1") == 0;
+        if (b)
+            std::fprintf(stderr, "strata serve: STRATA_SNAP_STATE_F16_DISK=1: LOSSY: session files and the conversation cache's SSD tier keep "
+                                 "the recurrent state as FP16 (half its size); a conversation read back from disk can answer differently\n");
+        return b;
+    }();
+    return on;
 }
 
 bool session_keep_root_env() {
@@ -1467,7 +1549,7 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
         // v2 is reserved for #2247's state codec; this build does not implement it.
         error = "session file: unsupported version " + std::to_string(version); return false;
     }
-    if (hsize != kHeader || r0 || r1) { error = "session file: invalid header fields"; return false; }
+    if (hsize != kHeader || r0 > kStateF16 || (r0 ? r1 > payload : r1 != 0)) { error = "session file: invalid header fields"; return false; }
     if (model != id.model) { error = "session file: saved with another model (model fingerprint differs)"; return false; }
     if (config != id.config) { error = "session file: saved with another engine configuration (config fingerprint differs)"; return false; }
     if (payload > size || size - kHeader - kTrailer != payload) {
@@ -1477,7 +1559,7 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
     }
     if (limits.admit) {
         std::string why;
-        if (!limits.admit(session_read_peak_bytes(size), why)) {
+        if (!limits.admit(sat_add(session_read_peak_bytes(size), r1), why)) {
             st.error = SessionError::memory;
             error = "session file: " + why;
             return false;
@@ -1485,7 +1567,9 @@ bool read_impl(const std::string& path, const SessionFileIdentity& id, SavedConv
     }
     SavedConversation parsed;
     In in{&f, SessionHasher(0), payload, error, limits};
+    in.state_f16 = r0 == kStateF16;
     if (!get_payload(in, parsed, version)) { st.error = in.kind; return false; }
+    if (in.gained != r1) { error = "session file: the FP16 states do not match the header"; return false; }
     if (in.left) { error = "session file: payload has " + std::to_string(in.left) + " unparsed bytes"; return false; }
     uint8_t t[kTrailer];
     if (!f.read(t, kTrailer)) { st.error = f.kind(); error = "session file: trailer read error: " + f.error(); return false; }
