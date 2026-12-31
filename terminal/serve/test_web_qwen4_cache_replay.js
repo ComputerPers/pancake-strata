@@ -15,7 +15,7 @@ function harness(){
   mcpInfo:{tools:0},thinkingForFamily:v=>v,renderChat(){},appendReply:()=>({}),refreshAfterReply(){},$:()=>({lastElementChild:{}}),
   AbortController,TextEncoder,TextDecoder,performance,setTimeout:()=>1,clearTimeout(){},window:{addEventListener(){},removeEventListener(){}},document:{addEventListener(){},removeEventListener(){}},
   setBusy(){},paintLive(){},projectionLoaded:()=>false,headers:()=>({}),requestAnimationFrame:()=>1,cancelAnimationFrame(){},
-  updateAssistant(){},scrollDown(){},saveChat(){return true},submitting:null,settlePending(){},toast(){},fmt:String,tr:(_k,s)=>s,userText:m=>m.text,
+  updateAssistant(){},scrollDown(){},saveChat(){return true},submitting:null,settlePending(){},prefillWaiting:false,prefillSchedule(){},toast(){},fmt:String,tr:(_k,s)=>s,userText:m=>m.text,
   fetch:async (_u,o)=>{
    sent.push(JSON.parse(o.body));
    const events=[{choices:[{delta:{reasoning_content:"Synthetic reasoning"}}]},{choices:[{delta:{content:"Answer"}}]}, {choices:[{delta:{},finish_reason:term}],usage:{completion_tokens:5}}];
