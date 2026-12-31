@@ -68,6 +68,7 @@
 #include "strata/core/dma_batch.hpp"
 #include "strata/program/grammar/guard.hpp"   // pancake --grammar on
 #include "strata/program/adaptive_range.hpp"
+#include "strata/program/idle_drain.hpp"
 #include "strata/core/run_manifest.hpp"
 #include "strata/core/device.hpp"
 #include "strata/core/remote_expert_opt.hpp"
@@ -31444,6 +31445,22 @@ int main(int argc, char** argv) {
             if (!batch_on() && !(piped && pipe_inflight()) && !strata::core::progress().busy.load()) {
                 pool_topup();
                 segpool_kick();
+            }
+            // STRATA_IDLE_ADAPT_DRAIN: the adaptive round the last window left in flight lands now, not in the next request's prompt time
+            if (strata::program::idle_drain_env()) {
+                bool waiting = false;
+                { std::lock_guard<std::mutex> lk(in_mu); waiting = !in_lines.empty(); }
+                if (strata::program::idle_drain_now(true, ajob && astate != AState::Idle, batch_on() || piped,
+                                                    strata::core::progress().busy.load(), waiting)) {
+                    const auto id0 = Clock::now();
+                    if (!adapt_tick(true)) {
+                        std::printf("ERR an adaptive refill failed\n");
+                        return 1;
+                    }
+                    std::fprintf(stderr, "strata serve: the adaptive tier's round in flight landed while idle in %.1f ms "
+                                         "(STRATA_IDLE_ADAPT_DRAIN)\n",
+                                 std::chrono::duration<double, std::milli>(Clock::now() - id0).count());
+                }
             }
             if (batch_on() || (piped && pipe_inflight())) {
                 bool co_wait = false;
