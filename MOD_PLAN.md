@@ -60,7 +60,7 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 **Work plan (updated 12-31 19:00)**
 
 1. Machine queue, one engine at a time, in this order:
-   1. STRATA_SUFFIX_V3 (running)
+   1. STRATA_SUFFIX_V3: speed done, long edits +8 to +16.5 % and nothing else slower (T-2502, T-2503); a text check with --deterministic runs after step 9
    2. tests of the small fixes; build and quality run of the 0.2.48 fork
    3. repeat of T-2499 for #12802
    4. #11480, #11481, #11483 on 0.2.48
@@ -76,7 +76,7 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
    | author | thread | what we bring |
    |---|---|---|
-   | 6Xkljk8Vj7Tk1k4 | #12090 | parts 3 and 6 on 0.2.48 with figures; the parity failures of STRATA_SELECT_PICK and STRATA_GDN_PP=3 (T-2479), once it is clear that our port did not cause them |
+   | 6Xkljk8Vj7Tk1k4 | #12090 | parts 3 and 6 on 0.2.48 with figures. From the code, neither parity failure of T-2479 is a fault of his: for STRATA_GDN_PP=3 our own `fp contract(off)` in prefill/kernels.cu changed the reference; for STRATA_SELECT_PICK the order of the products in upstream's reference kernel is left to the compiler. Runs on plain 0.2.48 are queued. The -6 to -7 % of STRATA_HIP_LEVELS (T-2492) was not a fair test: ROCm 10.2 lacks the runtime variable it needs |
    | routhjim | #9039 | the joined launches on 0.2.48, one commit per piece; his STRATA_HC_REQ8 prompt fix if still needed |
    | likemusic, matias-casal | #12694, #12660, #12026 | test results on Linux with an RX 7900 XT |
    | Alon-W | #10818, #10778 | measurements on gfx1100 |
