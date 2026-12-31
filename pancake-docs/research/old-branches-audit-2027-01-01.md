@@ -7,6 +7,12 @@ main reads, in the ledger and in the old logs. Nothing was measured for this rep
 813 names have a verdict: 332 were measured without a gain, 316 are not options (test flags, macros), 70 were never really tested, 36 are in
 main under another name, 26 are obsolete, 15 had a gain and were missing (the cost guard is listed twice), 13 are other people's work, 5 are unclear.
 
+**Added later the same night.** (1) The owner ordered the rest ported too, also what is marked "not carried" or "other people's work" below,
+except what measured slower or cannot act: see MOD_PLAN.md, STATE 2027-01-01 night. (2) This audit covered the 120 older branches only. The
+branches of 2026-12-29 to 12-31 were compared afterwards; 17 switches existed only there and are being ported. That comparison looked at every
+name in the code. A search for `getenv` alone had missed switches that are read through helper functions, and counting names in the docs had
+hidden others.
+
 ## Had a gain and was missing
 
 | Option | Old figure | What happens now |
