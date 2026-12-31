@@ -557,7 +557,50 @@ def extra_args(cfg: dict, base_args: list, exe: str | None = None, *, announce: 
     if "--kv-resident" not in mine and isinstance(kr_cfg, int) and not isinstance(kr_cfg, bool) and kr_cfg >= 0:
         args = _without(args, ("--kv-resident",)) + ["--kv-resident", str(kr_cfg)]
     args = args + kqp_default.lookup_args(cfg, args, announce=announce)       # a single chat on a wide-window (W>8) CUDA package gets the 8-row build's --lookup-max-t 12 (serve/kqp_default.py)
+    args = args + lookup_dt_args(cfg, args, build, exe, announce=announce)    # STRATA_LOOKUP_DT_DEFAULT=1 (off by default)
     return with_windows_vram_rule(cfg, args, announce=announce)
+
+
+LOOKUP_DT_ARGS = ("--lookup-max-t", "16", "--lookup-sizes", "10,12,16")
+
+
+def lookup_dt_args(cfg: dict, args: list, build: str | None, exe: str | None, *, archs=None, announce: bool = True) -> list:
+    """STRATA_LOOKUP_DT_DEFAULT=1 (off by default): longer prompt-lookup windows for one measured case, a Qwen4 UD-IQ4_XS GGUF start on HIP with every card a
+    gfx1100, its draft layer on and K 3 or 4.  -> the flags to add, or [].  A --lookup-max-t / --lookup-sizes / STRATA_LOOKUP_MAX_T of the person's wins.
+    The engine keeps these windows off on this card by itself because greedy text changes past 5 rows (strata/core/lookup_default.hpp), so this is lossy
+    for greedy text."""
+    env = {**os.environ, **{str(k): str(v) for k, v in (cfg.get("env") or {}).items()}}
+    value = str(env.get("STRATA_LOOKUP_DT_DEFAULT") or "").strip()
+    if value != "1":
+        return []
+    from strata_control import qwen4_family
+    words = [str(a) for a in args]
+    k = next((words[i + 1] for i in range(len(words) - 2, -1, -1) if words[i] == "--spec"), "3")
+    cards = qwen4_family._hip_archs_detected(archs)
+    program = _resolve_exe_path(exe, cfg)
+    why = ""
+    if str(cfg.get("backend") or "cuda").strip().lower() != "hip" or build != "UD-IQ4_XS" or is_strata_build(cfg):
+        why = "it is for the UD-IQ4_XS GGUF build on the HIP engine"
+    elif "--lookup-max-t" in words or "--lookup-sizes" in words or "STRATA_LOOKUP_MAX_T" in env:
+        why = "the lookup window is already set by you"
+    elif not cards or any(a != "gfx1100" for a in cards):
+        why = "every HIP card has to be a gfx1100"
+    elif "--mtp" not in words or "--dflash2" in words or k not in ("3", "4"):
+        why = "it needs the draft layer (not DFlash2) with --spec 3 or 4"
+    elif program is None or not _has_word(program, b"--lookup-sizes"):
+        why = "this engine does not take --lookup-sizes"
+    if announce:
+        print(f"[strata] STRATA_LOOKUP_DT_DEFAULT={value}: " + (f"not used: {why}" if why else
+              f"on: {' '.join(LOOKUP_DT_ARGS)}. LOSSY for greedy text: past 5 rows the text can differ on this card"), flush=True)
+    return [] if why else list(LOOKUP_DT_ARGS)
+
+
+def _has_word(program: str, word: bytes) -> bool:
+    try:
+        with open(program, "rb") as f:
+            return word in f.read()
+    except OSError:
+        return False
 
 
 def _resolve_engine_version(cfg: dict, exe: str | None = None) -> str:
