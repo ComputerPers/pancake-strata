@@ -3613,6 +3613,9 @@ __global__ void __launch_bounds__(QTH) gdn_rec_quad_pp_kernel(float* __restrict_
 // and two independent dependency chains in each wave).  Per column the same arithmetic in the same order.
 constexpr int C2CB = 64;                          // columns per block
 constexpr int C2PF = HT * 2 * S / 4 / QTH;        // float4 of q/k each thread prefetches per chunk (2)
+// XOR (STRATA_GDN_REC_XOR=1, opt-in): the four row groups summed by two XOR shuffles in place of four shuffles by index: (g0 + g1) + (g2 + g3)
+// for ((g0 + g1) + g2) + g3, so the last bits differ.  From Alon-W/Strata, commit f27fbe690 (MIT).
+template <bool XOR>
 __global__ void __launch_bounds__(QTH) gdn_rec_quad2c_kernel(float* __restrict__ state, const float* __restrict__ h,
                                                              const float* __restrict__ gate, const float* __restrict__ beta,
                                                              float* __restrict__ oc_out, int64_t T) {
@@ -3707,11 +3710,22 @@ __global__ void __launch_bounds__(QTH) gdn_rec_quad2c_kernel(float* __restrict__
             float kv0 = 0.0f, kv1 = 0.0f;
 #pragma unroll
             for (int r = 0; r < 32; ++r) { kv0 = fmaf(s0[r], k[r], kv0); kv1 = fmaf(s1[r], k[r], kv1); }
-            const float a0 = __shfl_sync(0xffffffffu, kv0, src0), a1 = __shfl_sync(0xffffffffu, kv0, src0 + 8),
-                        a2 = __shfl_sync(0xffffffffu, kv0, src0 + 16), a3 = __shfl_sync(0xffffffffu, kv0, src0 + 24);
-            const float b0 = __shfl_sync(0xffffffffu, kv1, src0), b1 = __shfl_sync(0xffffffffu, kv1, src0 + 8),
-                        b2 = __shfl_sync(0xffffffffu, kv1, src0 + 16), b3 = __shfl_sync(0xffffffffu, kv1, src0 + 24);
-            const float kvc0 = a0 + a1 + a2 + a3, kvc1 = b0 + b1 + b2 + b3;
+            float kvc0, kvc1;
+            if constexpr (XOR) {
+                kv0 += __shfl_xor_sync(0xffffffffu, kv0, 8);
+                kv0 += __shfl_xor_sync(0xffffffffu, kv0, 16);
+                kv1 += __shfl_xor_sync(0xffffffffu, kv1, 8);
+                kv1 += __shfl_xor_sync(0xffffffffu, kv1, 16);
+                kvc0 = kv0;
+                kvc1 = kv1;
+            } else {
+                const float a0 = __shfl_sync(0xffffffffu, kv0, src0), a1 = __shfl_sync(0xffffffffu, kv0, src0 + 8),
+                            a2 = __shfl_sync(0xffffffffu, kv0, src0 + 16), a3 = __shfl_sync(0xffffffffu, kv0, src0 + 24);
+                const float b0 = __shfl_sync(0xffffffffu, kv1, src0), b1 = __shfl_sync(0xffffffffu, kv1, src0 + 8),
+                            b2 = __shfl_sync(0xffffffffu, kv1, src0 + 16), b3 = __shfl_sync(0xffffffffu, kv1, src0 + 24);
+                kvc0 = a0 + a1 + a2 + a3;
+                kvc1 = b0 + b1 + b2 + b3;
+            }
             const float cbt = sgb[b][1][tt];
             const float d0 = (sv[b][tt][cl0] - g_exp * kvc0) * cbt, d1 = (sv[b][tt][cl1] - g_exp * kvc1) * cbt;
             float o0 = 0.0f, o1 = 0.0f;
@@ -3743,13 +3757,25 @@ __global__ void __launch_bounds__(QTH) gdn_rec_quad2c_kernel(float* __restrict__
                 o1 = fmaf(s1[r], q[r], o1);
             }
 #endif
-            const float x0 = __shfl_sync(0xffffffffu, o0, src0), x1 = __shfl_sync(0xffffffffu, o0, src0 + 8),
-                        x2 = __shfl_sync(0xffffffffu, o0, src0 + 16), x3 = __shfl_sync(0xffffffffu, o0, src0 + 24);
-            const float y0 = __shfl_sync(0xffffffffu, o1, src0), y1 = __shfl_sync(0xffffffffu, o1, src0 + 8),
-                        y2 = __shfl_sync(0xffffffffu, o1, src0 + 16), y3 = __shfl_sync(0xffffffffu, o1, src0 + 24);
+            float out0, out1;
+            if constexpr (XOR) {
+                o0 += __shfl_xor_sync(0xffffffffu, o0, 8);
+                o0 += __shfl_xor_sync(0xffffffffu, o0, 16);
+                o1 += __shfl_xor_sync(0xffffffffu, o1, 8);
+                o1 += __shfl_xor_sync(0xffffffffu, o1, 16);
+                out0 = o0;
+                out1 = o1;
+            } else {
+                const float x0 = __shfl_sync(0xffffffffu, o0, src0), x1 = __shfl_sync(0xffffffffu, o0, src0 + 8),
+                            x2 = __shfl_sync(0xffffffffu, o0, src0 + 16), x3 = __shfl_sync(0xffffffffu, o0, src0 + 24);
+                const float y0 = __shfl_sync(0xffffffffu, o1, src0), y1 = __shfl_sync(0xffffffffu, o1, src0 + 8),
+                            y2 = __shfl_sync(0xffffffffu, o1, src0 + 16), y3 = __shfl_sync(0xffffffffu, o1, src0 + 24);
+                out0 = x0 + x1 + x2 + x3;
+                out1 = y0 + y1 + y2 + y3;
+            }
             if (g == 0) {
-                oc_out[(t0 + tt) * HV * S + head * S + col0] = (x0 + x1 + x2 + x3) * rs_s;
-                oc_out[(t0 + tt) * HV * S + head * S + col1] = (y0 + y1 + y2 + y3) * rs_s;
+                oc_out[(t0 + tt) * HV * S + head * S + col0] = out0 * rs_s;
+                oc_out[(t0 + tt) * HV * S + head * S + col1] = out1 * rs_s;
             }
         }
     }
@@ -7153,6 +7179,28 @@ void gdn_conv(float* history, const float* qkv, const float* conv_w, float* h, i
     gdn_l2_kernel<<<dim3(2 * HK, (unsigned) T), S, 0, (cudaStream_t) stream>>>(h, eps);
     check("gdn_conv");
 }
+#if defined(__HIPCC__)
+// STRATA_GDN_REC_XOR=1 (opt-in): see gdn_rec_quad2c_kernel.  It is a form of that kernel only, and other programs can take a chunk before it, so the
+// line says what the first chunk ran on, and says it again when that changes.
+static bool gdn_rec_xor() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_GDN_REC_XOR"); return v != nullptr && v[0] == '1'; }();
+    return on;
+}
+static void gdn_rec_xor_note(const char* not_used, int64_t T) {   // not_used nullptr: it runs
+    if (!gdn_rec_xor()) return;
+    static std::atomic<unsigned> said{0};
+    const unsigned bit = not_used == nullptr ? 1u : 2u;
+    if ((said.fetch_or(bit) & bit) != 0) return;
+    if (not_used == nullptr)
+        std::fprintf(stderr, "strata prefill: STRATA_GDN_REC_XOR=1: the GDN recurrence sums its row groups by XOR shuffles (first call: %lld tokens; other last bits)\n", (long long) T);
+    else
+        std::fprintf(stderr, "strata prefill: STRATA_GDN_REC_XOR: not used for a chunk of %lld tokens: %s\n", (long long) T, not_used);
+}
+static void launch_gdn_rec_quad2c(float* state, const float* h, const float* gate, const float* beta, float* y, int64_t T, void* stream) {
+    if (gdn_rec_xor()) gdn_rec_quad2c_kernel<true><<<HV * (S / C2CB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
+    else gdn_rec_quad2c_kernel<false><<<HV * (S / C2CB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
+}
+#endif
 // The recurrence dispatch, shared by the two entry points below so the state-only form cannot drift from the full
 // one.  `with_out` false runs exactly the same kernels minus the output normalization (the CUDA-only KVA path).
 static void gdn_recurrence_impl(int variant, float* state, const float* h, const float* gate, const float* beta,
@@ -7173,9 +7221,11 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
             static std::atomic<bool> said{false};
             if (pp3 && !said.exchange(true))
                 std::fprintf(stderr, "strata prefill: STRATA_GDN_PP=3: not used for %lld tokens, the chunked recurrence goes first (STRATA_GDN_CHUNKED=0 turns it off)\n", (long long) T);
+            gdn_rec_xor_note("the chunked recurrence goes first (STRATA_GDN_CHUNKED=0 turns it off)", T);
             check("gdn_recurrence (chunked, WMMA)");
             return;
         }
+        if (variant == 0) gdn_rec_xor_note("it needs STRATA_GDN_HEAD=1 and STRATA_GDN_PP=2", T);
     }
     if (variant == 3) {   // diagnostics: the quad recurrence + the old norm kernel
         if (T > 0) {
@@ -7188,7 +7238,7 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
     if (variant == 4 || variant == 5) {   // diagnostics: the quad recurrence's PP / two-column kernels + the norm
         if (T > 0) {
             if (variant == 5)
-                gdn_rec_quad2c_kernel<<<HV * (S / C2CB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
+                launch_gdn_rec_quad2c(state, h, gate, beta, y, T, stream);
             else
                 gdn_rec_quad_pp_kernel<<<HV * (S / QCB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
             if (with_out)
@@ -7216,13 +7266,14 @@ static void gdn_recurrence_impl(int variant, float* state, const float* h, const
                                                      : "strata prefill: STRATA_GDN_PP=3: not used for %lld tokens, STRATA_GDN_PP=2's programs run (it needs a gfx1100, STRATA_GDN_NOY=1 and scratch on a 128-byte boundary)\n",
                                  (long long) T);
             }
+            gdn_rec_xor_note(one_program ? "STRATA_GDN_PP=3 runs one program of its own" : pp < 2 ? "it needs STRATA_GDN_PP=2" : nullptr, T);
             if (one_program) {   // y is its scratch
                 gdn_rec_gfx1100_kernel<<<HV, 384, 0, (cudaStream_t) stream>>>(state, h, gate, beta, z, gamma, eps, y, y16, ld16, (int) T);
                 check("gdn_recurrence (gfx1100)");
                 return;
             }
             if (pp >= 2)
-                gdn_rec_quad2c_kernel<<<HV * (S / C2CB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
+                launch_gdn_rec_quad2c(state, h, gate, beta, y, T, stream);
             else if (pp)
                 gdn_rec_quad_pp_kernel<<<HV * (S / QCB), QTH, 0, (cudaStream_t) stream>>>(state, h, gate, beta, y, T);
             else

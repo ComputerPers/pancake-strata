@@ -805,6 +805,10 @@ if(STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP)
     target_link_libraries(hip_gdn_rec_head PRIVATE strata_prefill strata_hip_runtime)
     add_test(NAME hip_gdn_rec_head COMMAND hip_gdn_rec_head)
     list(APPEND _strata_hip_tests hip_gdn_rec_head)
+    # STRATA_GDN_REC_XOR=1: variant 5 within rounding of variant 0
+    add_test(NAME hip_gdn_rec_head_xor COMMAND hip_gdn_rec_head)
+    set_tests_properties(hip_gdn_rec_head_xor PROPERTIES ENVIRONMENT "STRATA_GDN_REC_XOR=1")
+    list(APPEND _strata_hip_tests hip_gdn_rec_head_xor)
     # STRATA_PA_PAIRS=1: the prompt attention of gfx1100 for two queries at a time (int8 KV) against FP64 on the host and the general
     # matrix-core program; --off: with the switch unset the general program's bits.  GPU, synthetic, no model; exit 77 on another card
     add_executable(hip_attn_pairs tests/hip/attn_pairs.cpp)
