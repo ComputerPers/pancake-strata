@@ -47,6 +47,16 @@
   }
  },
  "features": {
+  "winners": {
+   "env": {
+    "STRATA_XTX_Q4_PF": "fp16",
+    "STRATA_PA_PAIRS": "1",
+    "STRATA_XTX_FUSE": "7782399",
+    "STRATA_MTP_LOOKUP_SKIP": "8",
+    "STRATA_MTP_LOOKUP_SKIP_FULL": "24",
+    "STRATA_SCORES_THREAD_F16": "1"
+   }
+  },
   "gdn-ab-hip": {
    "env": {
     "STRATA_GDN_AB_HIP": "1"

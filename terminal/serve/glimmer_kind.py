@@ -6,7 +6,7 @@ serve integration, supporting both `component:strata-glimmer` and `component:str
 
 from __future__ import annotations
 
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 from serve import muse_kind as _mk
 from strata_control import glimmer_family as fam

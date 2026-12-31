@@ -1,6 +1,6 @@
 {
  "about": "Every speed feature that this fork carries or rests on: its switch, its measured gain and the case of bench/guard/cases.json that notices its loss. Checked by tools/perf_guard.py check; how to keep it: bench/guard/README.md. T-numbers are rows of TEST_LEDGER.md.",
- "upstream_base": "03bfd7fa6",
+ "upstream_base": "0ad1f3d24",
  "backends": [
   "cuda-hip",
   "hip",
@@ -97,6 +97,14 @@
       "STRATA_PROMPT_TAIL_W": "64",
       "--adapt-every": "1",
       "--adapt-swaps": "32"
+     },
+     "features/winners": {
+      "STRATA_XTX_Q4_PF": "fp16",
+      "STRATA_PA_PAIRS": "1",
+      "STRATA_XTX_FUSE": "7782399",
+      "STRATA_MTP_LOOKUP_SKIP": "8",
+      "STRATA_MTP_LOOKUP_SKIP_FULL": "24",
+      "STRATA_SCORES_THREAD_F16": "1"
      }
     }
    },
@@ -278,7 +286,7 @@
    "models": [
     "qwen4"
    ],
-   "source": "pancake",
+   "source": "AlligatorDan/Strata-7900XTX b0c441354",
    "env": {
     "STRATA_GDN_AB_HIP": "1"
    },
@@ -1402,6 +1410,65 @@
    "gain": null,
    "gain_note": "leave it off: hip_select_pick fails on nearly equal scores (T-2479)",
    "unprotected": "off by default and in no shipped profile; the static check keeps it"
+  },
+  {
+   "id": "scores-thread-f16",
+   "what": "the block scores of a long prompt, threaded with FP16 inputs",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "upstream",
+   "models": [
+    "qwen4"
+   ],
+   "env": {
+    "STRATA_SCORES_THREAD_F16": "1"
+   },
+   "where": {
+    "engine/src/kernels/cuda/qsa_select.cu": "STRATA_SCORES_THREAD_F16=0 turns it off"
+   },
+   "gain": [
+    {
+     "text": "prompt +1.3 % at 8K, +5.7 % at 28K tokens (2 starts)",
+     "evidence": "T-2501",
+     "base": "v0.2.48, RX 7900 XT, ROCm 10.2",
+     "case": "prompt-32k prompt_tps",
+     "pct": 5.7
+    }
+   ],
+   "protected_by": [
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "verify-device-hits-7900xt",
+   "what": "the card plans the hits of its own experts: on by default for Qwen4 on an RX 7900 XT",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "pancake, upstream PR 12825",
+   "env": {
+    "STRATA_VERIFY_DEVICE_HITS": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "strata serve: STRATA_VERIFY_DEVICE_HITS=1: planning VRAM expert hits on-device"
+   },
+   "log_proof": "strata serve: STRATA_VERIFY_DEVICE_HITS=1: planning VRAM expert hits on-device",
+   "gain": [
+    {
+     "text": "decode +5.5 %, 32 of 32 answers equal",
+     "evidence": "T-2497",
+     "base": "v0.2.48, RX 7900 XT, ROCm 10.2",
+     "case": "code decode_tps",
+     "pct": 5.5
+    }
+   ],
+   "protected_by": [
+    "code decode_tps",
+    "edit decode_tps"
+   ]
   }
  ]
 }

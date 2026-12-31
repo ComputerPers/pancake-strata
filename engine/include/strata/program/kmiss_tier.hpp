@@ -45,6 +45,14 @@ public:
     /// The round ends: the counts as they stand now (after the decay) are the next round's baseline.
     void end_round(const std::vector<float>& usage) { prev_ = usage; }
 
+    /// The usage counts and the residency were put back (q4_tier_reset): forget the misses, count from here.
+    void restart(const std::vector<float>& usage) {
+        if (prev_.size() != usage.size()) return;   // observe() has not run yet
+        prev_ = usage;
+        std::fill(miss_.begin(), miss_.end(), (uint8_t) 0);
+        std::fill(last_.begin(), last_.end(), round_);
+    }
+
     /// Layer l's candidates (missed >= k times in the last W rounds, `allowed(e)`) and victims (resident, not routed this
     /// round), each paired best-first: the caller swaps cand[i] for vict[i].  Scores: misses then usage; age then usage.
     template <class Allowed>

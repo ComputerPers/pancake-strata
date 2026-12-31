@@ -1,4 +1,4 @@
-# pancake main: upstream Strata v0.2.41 + opt-in ported features (2026-12-24)
+# pancake main: upstream Strata v0.2.48 + opt-in ported features (2026-12-31)
 
 The features, their switches, credits and measured results are in [bench/pancake/README.md](bench/pancake/README.md).
 
