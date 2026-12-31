@@ -1077,6 +1077,65 @@ void test_foresight_exchange(bool two_phase) {
     src.close();
 }
 
+// STRATA_FS_RING on a card: a learned prediction is copied and served with the expert's own bytes, a class that is
+// seldom right is not copied, a slot is not written while a window may read it, and an exchange drops a slot.
+void test_foresight_ring() {
+    using namespace strata::core;
+    using namespace strata::kernels::cpu;
+    constexpr int64_t L = 3, E = 8;
+    TempDirectory dir;
+    std::string err;
+    require(expert_layout_load(dir.path.string(), L, E, err), err);
+    const size_t bytes = (size_t) BLOB;
+    struct Pinned : ExpertSource {
+        uint8_t* mem = nullptr;
+        ~Pinned() override { if (mem != nullptr) cudaFreeHost(mem); }
+        const uint8_t* blob(int64_t l, int64_t e) override { return mem + (size_t) (l * E + e) * (size_t) BLOB; }
+        bool pinned(int64_t, int64_t) const override { return true; }
+    } src;
+    require(cudaMallocHost((void**) &src.mem, (size_t) (L * E) * bytes) == cudaSuccess, "pinned host memory");
+    for (size_t i = 0; i < (size_t) (L * E) * bytes; ++i) src.mem[i] = (uint8_t) ((i * 131u) ^ (i >> 11) ^ (i / bytes));
+    int dev = 0;
+    cudaGetDevice(&dev);
+    ForesightSwap ring;
+    ring.verify = true;
+    ring.ring_copies = 1;
+    require(ring.init_ring(4, L, E, dev, err), err);
+    std::vector<int32_t> res((size_t) (L * E), -1);
+    std::vector<int32_t> picks(2, -1);   // (outlives every wait of the filler for a late pick)
+    unsigned long long ptr = 0;
+    // one window: layer 0 predicts experts a (rank 0) and b (rank 1) for layer 1, which then routes `routed`
+    auto window = [&](int32_t a, int32_t b, int32_t routed, bool late) {
+        ring.layer_begin(0);
+        picks[0] = a;
+        picks[1] = late ? -1 : b;
+        ring.layer_done(&src, 0, picks.data(), 1, 2, res.data());
+        if (late) *(volatile int32_t*) (picks.data() + 1) = b;   // the GPU writes the last pick after the pool has finished
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        ring.layer_begin(1);
+        const bool hit = ring.take(1, routed, ptr);
+        ring.layer_done(&src, 1, nullptr, 1, 2, res.data());
+        require(picks[0] == -1 && picks[1] == -1, "the picks were not reset");
+        ring.layer_begin(2);
+        ring.layer_done(&src, 2, nullptr, 1, 2, res.data());
+        return hit;
+    };
+    require(!window(1, 2, 1, false) && ring.copies == 0, "a copy without evidence");
+    for (int i = 0; i < 40; ++i) window(1, 2, 1, i % 2 != 0);
+    require(ring.copies == 1 && ring.hits > 20, "rank 0 was always right: one copy, served again and again");
+    require(window(3, 4, 3, false) && ring.copies == 2, "a new expert of the good class was not copied in time");
+    std::vector<uint8_t> back(bytes);
+    require(cudaMemcpy(back.data(), (const void*) ptr, bytes, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                std::memcmp(back.data(), src.blob(1, 3), bytes) == 0, "the slot does not hold the expert's bytes");
+    require(!window(5, 6, 6, false) && ring.r_gated > 0, "rank 1 was never right and was copied");
+    ring.hold(1, 3);
+    require(!ring.take(1, 3, ptr) && ring.dropped == 1, "a slot was served while an exchange moves its expert");
+    ring.unhold(1, 3);
+    for (int32_t e : {0, 1, 2, 3, 4, 7}) window(e, 6, e, false);   // more experts than slots: they are reused
+    require(ring.verify_bad == 0 && ring.busy == 0, "a bad slot, or none free");
+    std::cout << ring.report() << ": PASS\n";
+}
+
 // STRATA_RAM_ADAPT: an expert read from the file takes the RAM place of another of its layer.
 void test_replace_resident(bool pin) {
     using namespace strata::core;
@@ -1368,6 +1427,7 @@ int main(int argc, char** argv) {
             test_rotating_source(true, false);
             test_foresight_exchange(false);
             test_foresight_exchange(true);
+            test_foresight_ring();
             test_replace_resident(true);
             test_replace_resident(false);
         }

@@ -43,6 +43,7 @@
 #include "strata/core/r9700_q4_pf.hpp"
 #include "strata/core/per_device_scratch.hpp"
 #include "strata/core/kqp_amd.hpp"
+#include "strata/core/xtx_q4_pf.hpp"
 #include "strata/core/kqp_switches.hpp"
 #include "strata/kernels/tilecert_qsa_contract.hpp"
 #include "strata/quant/types.hpp"
@@ -917,6 +918,10 @@ int g_ring_override = 0;   // #340: set by a layer split (Prefill::set_ring_over
 // on one chunk the smaller ring only slowed it (RTX 5070, 4K prompts: Coder -15%, IQ3_S -5%, IQ3_XXS -2%).
 int g_ring_budget = 0;
 int64_t g_ring_small_max = 0;
+// The Hadamard-folded pairs the fused kernels rotate: the trellis ones at block 128 (run_impl's fold_ok).  Every other folded layer keeps MMQ or the FP16 path.
+constexpr bool fused_fold_pair(int gu_type, int d_type, int had_block) {
+    return had_block == 128 && ((gu_type == 145 && d_type == 146) || (gu_type == 144 && d_type == 144));
+}
 // #136: the fused experts (STRATA_PF_FUSED=1) launch on a batch of a layer's streamed experts at once, so the ring
 // should hold a whole layer's (~460 of 512 on Q2_0): with 384 slots a layer's last batch waits for slots its own
 // first batch frees.  Measured on the 5070, Q2_0, the 4K / 32K code-agent prompts (one run each): fused at 384 slots
@@ -951,9 +956,13 @@ inline bool fused_ring_impl(bool allow_mxf) {
     const int8_t known = per_dev[allow_mxf][dev].load(std::memory_order_relaxed);
     if (known != 0) return known == 1;
     bool all = !lay.fmt.empty();
+    // STRATA_XTX_Q4_PF: native_supported() then says yes to every K-quant pair, and it is asked for the types alone.  A folded layer of those types still takes the
+    // FP16 path (MMQ in a build with it), whose rows the fused layout's buffers cannot hold at the full chunk (run_impl stops there), so its pack keeps the larger ones.
+    const bool xtx_pf = strata::core::xtx_q4_pf() != strata::core::XtxPf::Off;
     for (const auto& f : lay.fmt)
-        if (!fused::native_supported(f.gu_type, f.d_type) &&
-            (!allow_mxf || f.had_gu || f.had_d || f.tail_off || !fp8_mxf_prefill_wanted(f.gu_type, f.d_type))) { all = false; break; }
+        if ((!fused::native_supported(f.gu_type, f.d_type) &&
+             (!allow_mxf || f.had_gu || f.had_d || f.tail_off || !fp8_mxf_prefill_wanted(f.gu_type, f.d_type))) ||
+            (xtx_pf && (f.had_gu || f.had_d) && !fused_fold_pair(f.gu_type, f.d_type, f.had_block))) { all = false; break; }
     per_dev[allow_mxf][dev].store(all ? 1 : 2, std::memory_order_relaxed);
     return all;
 }
@@ -1132,6 +1141,11 @@ static int64_t pf_switch_min_t() {   // S23: STRATA_PF_SWITCH_MIN_T=N - the roun
     // N or more tokens (shorter prompts keep the default numerics, and their outputs; the switches pay on long ones)
     static const int64_t v = [] { const char* e = std::getenv("STRATA_PF_SWITCH_MIN_T"); return e ? (int64_t) std::atoll(e) : (int64_t) 0; }();
     return v;
+}
+// STRATA_XTX_Q4_PF=fp16 (core/xtx_q4_pf.hpp) is on here, the FP16 input rows exist and the FP16 H rows of a call fit in H: experts_native's own test for its FP16
+// kernels.  Without it the int8 kernels take the call (run_impl's layer_xtx_fp16_ok asks this).
+inline bool xtx_pf_fp16_rows(int64_t rows, const void* mixed_h, size_t h_bytes) {
+    return strata::core::xtx_q4_pf() == strata::core::XtxPf::Fp16 && mixed_h != nullptr && (size_t) rows * (size_t) kFF * 2 <= h_bytes;
 }
 // STRATA_PF_DM16 (gfx11 + CUDA sm_80+): the down rows go to the combine as FP16 instead of FP32 (half the bytes written and read)
 #ifdef STRATA_RTX30_CUDA
@@ -6623,6 +6637,15 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
         bool inj_ready = false;   // K9-C2: the previous half's write already computed this half's inj into inj_cur
         float* inj_cur = m.inj;
         float* inj_alt = m.inj_next;
+        // STRATA_XTX_Q4_PF=fp16: layer l_idx's experts run on the FP16 kernels in this chunk, which read m.mixed_h alone: fused_nat's conditions (below) and
+        // experts_native's.  Asked once per layer, and both skips follow that answer: the FP32 rows, and their int8 copy.
+        [[maybe_unused]] const auto layer_xtx_fp16_ok = [&](int64_t l_idx) -> bool {
+            if (!stream_all || !xtx_pf_fp16_rows(T * K, m.mixed_h, m.H_bytes)) return false;
+            if (m.pp || strata::prefill::peer_keeps_mmq(core::peer_portable(), kPfOwnOnlyBuild) || !lay0.native) return false;
+            const auto& fl = lay0.fmt[(size_t) l_idx];
+            return !fl.had_gu && !fl.had_d && mmq_plan().any && (mmq_plan().layer[(size_t) l_idx] || mmq_plan().fo[(size_t) l_idx]) &&
+                   fused::h11p_takes_pair(fl.gu_type, fl.d_type) && fused::native_supported(fl.gu_type, fl.d_type);
+        };
 #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL)
         bool xn_fp8_ready = false;   // Fused xn_fp8 + xn_sf already written into aliased m.xn16 for next hc_down
         bool xq_fp4_ready = false;   // STRATA_PF_UPMIX_FP4_FUSE=1: gr_upmix_fp4 already wrote m.Xq for this MoE half
@@ -6879,6 +6902,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 bool moe_combine_deferred = false;
                 bool moe_combine_dm16 = false;
 #endif
+                bool xtx_fp16_layer = false;   // STRATA_XTX_Q4_PF=fp16: this layer's experts read m.mixed_h alone (layer_xtx_fp16_ok)
                 if (kva_moe_only && half == 1) {
                     // KVA moe-skip: the attention half wrote its output into R; this layer's MoE half has no consumer
                     // left for an approximated chunk, so it (and its expert transfers) is skipped.  R is not normed for
@@ -7046,6 +7070,9 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             need_mixed_h = false;
                     }
                 }
+                // STRATA_XTX_Q4_PF=fp16, after need_mixed_h is settled: without the FP16 rows both the FP32 rows and their int8 copy stay
+                xtx_fp16_layer = half == 1 && need_mixed_h && layer_xtx_fp16_ok(l);
+                if (xtx_fp16_layer && !m.f16_io) need_mixed_f32 = false;
 #endif
 #ifdef STRATA_WITH_LOOP
                 if (loop_on) need_mixed_f32 = true;
@@ -7747,7 +7774,24 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                                                                                strata::kernels::kStepNBid)] + 1) : 0;
                     bool lsa_pooled_ready = false;
                     int64_t nb = 0;
-                    for (int64_t t0 = 0; t0 < T; t0 += nb) {
+#if defined(STRATA_USE_HIP)
+                    // an RX 7900 (gfx1100): the same cells in one go, for calls that have to choose; its scratch is m.attn, as above
+                    const int64_t pick_blocks = layer_active_max - 1;
+                    const int64_t pick_batch = T >= 32 && pick_blocks > 512 && !sel_paged_direct && !tp_on && std::getenv("STRATA_SELECT_OLD") == nullptr
+                                                   ? strata::kernels::qsa_block_pick_batch(T, pick_blocks, s, m.cap, tp_bytes) : 0;
+                    // the rows that the last layer leaves out, in the loop's steps below
+                    if (pick_batch > 0 && l == 39 && ignored > 0 && bound->prune)
+                        while (pruned_rows + m.sel_batch <= ignored && T - pruned_rows - m.sel_batch >= (wide_terminal ? 256 : 128)) pruned_rows += m.sel_batch;
+                    for (int64_t t0 = pruned_rows; pick_batch > 0 && t0 < T; t0 += pick_batch) {
+                        const int64_t n = std::min(pick_batch, T - t0);
+                        const int64_t blocks = (int64_t) m.steps_host[(size_t) ((t0 + n - 1) * strata::kernels::kStepCount + strata::kernels::kStepNBid)];
+                        strata::kernels::qsa_block_pick(sel_pooled, m.q_idx + t0 * kIdxQW, m.steps_dev + t0 * strata::kernels::kStepCount, n, pick_batch,
+                                                        pick_blocks, std::max<int64_t>(blocks, 1), m.cap, m.sel_ids + t0 * m.cap, m.attn, t0 > pruned_rows, m.cs);
+                    }
+#else
+                    constexpr int64_t pick_batch = 0;
+#endif
+                    for (int64_t t0 = pick_batch > 0 ? T : 0; t0 < T; t0 += nb) {
                         nb = std::min(m.sel_batch, T - t0);
                         float* scores = m.sel_scores;
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER && !defined(STRATA_GPU_METAL)
@@ -8025,7 +8069,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                 !strata::kernels::qsa_prompt_attn_batch_gated(
                                     m.q + off*kQW, pools, m.sel_ids + off*m.cap,
                                     m.steps_dev + off*strata::kernels::kStepCount, m.cap, s,
-                                    m.Qf + off*kQFull, m.attn_h + off*ld, ld, T-off, m.cs, qsa_o_bf16_ptr)) {
+                                    m.Qf + off*kQFull, m.attn_h + off*ld, ld, T-off, m.cs, qsa_o_bf16_ptr,
+                                    m.attn, (uint64_t) m.T * ZV * sizeof(float))) {
                                 err="16-bit terminal suffix launch failed";
                                 return false;
                             }
@@ -8041,7 +8086,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     if (!gated && !pruned_rows) {
                         gated = !old_attn && !st.kv_rot && !st.kv_hybrid && qsa_fuse_gate() &&
                                 strata::kernels::qsa_prompt_attn_batch_gated(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s, m.Qf,
-                                                                             m.attn_h, ld_a > 0 ? ld_a : ZV, T, m.cs, qsa_o_bf16_ptr);
+                                                                             m.attn_h, ld_a > 0 ? ld_a : ZV, T, m.cs, qsa_o_bf16_ptr,
+                                                                             m.attn, (uint64_t) m.T * ZV * sizeof(float));   // (m.attn: free until this call)
                     }
                     {
                         static bool told = false;   // once: which of the two fusions this run took
@@ -8299,8 +8345,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     // a Hadamard-folded layer (APR / Gyro) on the fused kernels: only the trellis pairs (CUDA, STRATA_PF_FUSED_TQ=1: native_supported
                     // answers for them only with it), block 128: the gate/up input rotated into m.Xr as the MMQ path does, the down input
                     // rotated inside experts_native (fused::set_down_rotation); every other folded layer keeps MMQ
-                    const bool fold_ok = had_block == 128 && ((mmq_gt == 145 && mmq_dt == 146) || (mmq_gt == 144 && mmq_dt == 144)) &&
-                                         (!had_gu || m.Xr != nullptr);
+                    const bool fold_ok = fused_fold_pair(mmq_gt, mmq_dt, had_block) && (!had_gu || m.Xr != nullptr);
                     const bool fp8_supported = lay.native && !had_gu && !had_d && !lay.fmt[(size_t) l].tail_off && fp8_mxf_prefill_wanted(mmq_gt, mmq_dt);
                     const bool fused_nat = (use_mmq || fused_only) && stream_all && no_peer && lay.native &&
                                            ((((!had_gu && !had_d) || fold_ok) && fused::native_supported(mmq_gt, mmq_dt)) || fp8_supported);
@@ -8393,7 +8438,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                             fused::quantize_act_native(m.Xr, T, N, m.Xq, m.cs);
                         } else if (fused_nat) {
                             // When native_h12p/h11p (FP16 WMMA on m.mixed_h) handles this layer, skip unused INT8 activation quant
-                            if (!((strata::core::r9700_pf_active() || (strata::core::kqp_amd_pf() && m.mixed_h != nullptr)) && !had_gu && !had_d && fused::h11p_wanted() && fused::h11p_takes_pair(mmq_gt, mmq_dt)))
+                            if (!((strata::core::r9700_pf_active() || (strata::core::kqp_amd_pf() && m.mixed_h != nullptr) || xtx_fp16_layer) && !had_gu && !had_d && fused::h11p_wanted() && fused::h11p_takes_pair(mmq_gt, mmq_dt)))
                                 fused::quantize_act_native(m.mixed, T, N, m.Xq, m.cs);
                         }
                         else fused::quantize_act(m.mixed, T, N, m.Xq, m.cs);
@@ -12741,7 +12786,8 @@ bool Prefill::run_suffix_batch(const std::vector<Seg>& segs, std::string& err) {
                     const int64_t ld_a = pf_pad() && sl.n >= std::max<int64_t>(pf_switch_min_t(), 64) ? ZV + ZV_PAD : 0;
                     const bool gated = !old_attn && !st.kv_rot && !st.kv_hybrid && qsa_fuse_gate() &&
                                        strata::kernels::qsa_prompt_attn_batch_gated(m.q, pools, m.sel_ids, steps_s_dev, m.cap, s,
-                                                                                    m.Qf, m.attn_h, ld_a > 0 ? ld_a : ZV, sl.n, cs);
+                                                                                    m.Qf, m.attn_h, ld_a > 0 ? ld_a : ZV, sl.n, cs, nullptr,
+                                                                                    m.attn, (uint64_t) m.T * ZV * sizeof(float));
                     if (!gated && (old_attn || !strata::kernels::qsa_prompt_attn_batch(m.q, pools, m.sel_ids, steps_s_dev, m.cap, s, m.attn, sl.n, cs))) {
                         for (int64_t t0 = 0; t0 < sl.n; t0 += m.attn_batch) {
                             const int64_t nb = std::min(m.attn_batch, sl.n - t0);
@@ -14202,7 +14248,8 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                         bool qsa_o_bf16 = false;
                         const bool gated = !old_attn && !st.kv_rot && !st.kv_hybrid && qsa_fuse_gate() &&
                                            strata::kernels::qsa_prompt_attn_batch_gated(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s,
-                                                                                        m.Qf, m.attn_h, ZV, T, cs, &qsa_o_bf16);
+                                                                                        m.Qf, m.attn_h, ZV, T, cs, &qsa_o_bf16,
+                                                                                        m.attn, (uint64_t) m.T * ZV * sizeof(float));
                         if (!gated && (old_attn || !strata::kernels::qsa_prompt_attn_batch(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s,
                                                                                             m.attn, T, cs)))
                             for (int64_t q0 = 0; q0 < T; q0 += m.attn_batch) {

@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (1055)
+## Switches you can turn on (1065)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -187,6 +187,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_FILE_RELEASE` | on / off | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md), [README.md](bench-results/2026-10-04-windows-mapped-release/README.md) |
 | `STRATA_FILL_AHEAD` | number | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md) |
 | `STRATA_FLAGB_MEMOP` | on / off | NVIDIA | - |
+| `STRATA_FS_RING` | number | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [DETAILS.md](DETAILS.md), [DETERMINISM.md](DETERMINISM.md) |
 | `STRATA_FS_SLOTS` | on / off | NVIDIA and AMD | [BATCHING.md](BATCHING.md), [DETAILS.md](DETAILS.md), [DETERMINISM.md](DETERMINISM.md) |
 | `STRATA_GB10_GR_DOWN_W1` | number | NVIDIA and AMD | - |
 | `STRATA_GDN_AB_HIP` | on / off | AMD | - |
@@ -243,6 +244,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_GR_RDNA_Q8_MODE` | number | NVIDIA and AMD | [README.md](bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md) |
 | `STRATA_GR_SPLIT` | on / off | AMD | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_GR_V70` | number | NVIDIA and AMD | [NVIDIA_V100.md](NVIDIA_V100.md) |
+| `STRATA_GUMBEL_FAST` | number | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_HALO_Q4` | on / off | NVIDIA and AMD | [QWEN4_35B.md](QWEN4_35B.md) |
 | `STRATA_HALO_Q4_EXACT` | on / off | NVIDIA and AMD | [QWEN4_35B.md](QWEN4_35B.md) |
 | `STRATA_HALO_Q4_INJECT_EXACT` | on / off | NVIDIA and AMD | [QWEN4_35B.md](QWEN4_35B.md) |
@@ -277,6 +279,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_HIP_EXP8_EXPDEC_DOWN` | on / off | NVIDIA and AMD | [EXPERTDEC.md](EXPERTDEC.md) |
 | `STRATA_HIP_EXP_STRIDED8` | on / off | NVIDIA and AMD | [EXPERTDEC.md](EXPERTDEC.md) |
 | `STRATA_HIP_KV_FP8_SMALL` | on / off | AMD | [INKLING_KV.md](INKLING_KV.md) |
+| `STRATA_HIP_LEVELS` | text | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_HIP_MMVQ_IL` | number | NVIDIA and AMD | - |
 | `STRATA_HIP_RDNA2_MOE` | on / off | AMD | - |
 | `STRATA_HIP_ROUTER_OLD` | on / off | NVIDIA and AMD, Intel Arc | [AMD_HIP.md](AMD_HIP.md) |
@@ -444,6 +447,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_INK_ATTN_PROBE_NEEDLE` | on / off | NVIDIA and AMD | - |
 | `STRATA_INK_B70_KERNELS` | text | Intel Arc | - |
 | `STRATA_INK_B70_TURBO` | text | NVIDIA and AMD, Intel Arc | - |
+| `STRATA_INK_DEC_FUSE` | number | AMD | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_INK_DF2_RING_PLAN` | on / off | NVIDIA and AMD | - |
 | `STRATA_INK_DFLASH2_FORCE` | on / off | NVIDIA and AMD | [MODELS.md](MODELS.md) |
 | `STRATA_INK_DYNAMIC_PINNED_MIB` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
@@ -711,6 +715,8 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_MTP_DUAL_STREAM` | on / off | NVIDIA | - |
 | `STRATA_MTP_FAST_PROB_SAMPLE` | on / off | NVIDIA | - |
 | `STRATA_MTP_KEEP` | on / off | NVIDIA and AMD | [MULTI_GPU.md](MULTI_GPU.md) |
+| `STRATA_MTP_LOOKUP_SKIP` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
+| `STRATA_MTP_LOOKUP_SKIP_FULL` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_MTP_Q8_SM60` | on / off | NVIDIA and AMD | [release-notes-0.2.7.md](release-notes-0.2.7.md) |
 | `STRATA_MTP_ROOM_MIN` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_MTP_STOCH_TAU` | on / off | NVIDIA and AMD | - |
@@ -740,6 +746,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_PATTN_SM60` | number | NVIDIA and AMD | [OLDER_GPUS.md](OLDER_GPUS.md), [release-notes-0.2.7.md](release-notes-0.2.7.md) |
 | `STRATA_PA_I8_GATED` | on / off | NVIDIA and AMD | - |
 | `STRATA_PA_I8_UNION` | number | NVIDIA and AMD | - |
+| `STRATA_PA_PAIRS` | on / off | AMD | [AMD_HIP.md](AMD_HIP.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_PA_V2T` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_PCIE_AUTO_CANON` | on / off | NVIDIA and AMD | - |
 | `STRATA_PCIE_FAST_LINK` | text | NVIDIA and AMD | - |
@@ -961,6 +968,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_SELECT_F16_SINGLEPASS` | text | NVIDIA and AMD | - |
 | `STRATA_SELECT_LONG` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [NVIDIA_V100.md](NVIDIA_V100.md), [OLDER_GPUS.md](OLDER_GPUS.md) |
 | `STRATA_SELECT_LONG_AT` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [OLDER_GPUS.md](OLDER_GPUS.md) |
+| `STRATA_SELECT_PICK` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_SELECT_SIMT` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [DETAILS.md](DETAILS.md), [OLDER_GPUS.md](OLDER_GPUS.md) |
 | `STRATA_SELECT_TC_V2` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_SELECT_TIE_FAST` | on / off | NVIDIA and AMD | - |
@@ -1069,7 +1077,9 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_WATCHDOG_S` | text | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md) |
 | `STRATA_WDDM_BUDGET` | number | AMD, Intel Arc | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_XMXG_SMALL_BELOW` | number | Intel Arc | - |
+| `STRATA_XTX_FUSE` | number | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_XTX_Q4` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md) |
+| `STRATA_XTX_Q4_PF` | text | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_ZERO_COPY_COMBINE` | number | NVIDIA and AMD | - |
 
 ## Switches that go back to earlier behaviour (274)

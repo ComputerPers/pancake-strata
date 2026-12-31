@@ -64,6 +64,8 @@ struct Card {
     bool kqp_r9700_h12p = false;
     bool kqp_strix = false;
     bool kqp_strix_h11p = false;
+    bool xtx_pf_fp16 = false;   // STRATA_XTX_Q4_PF=fp16 on an RX 7900 XTX / XT (core/xtx_q4_pf.hpp)
+    bool xtx_pf_int8 = false;   // STRATA_XTX_Q4_PF=int8, the same cards
     bool pp890_on = false;
     bool h11p_f16_2 = false;    // STRATA_PF_F16=2
     bool f16_req = false;       // STRATA_PF_F16=1
@@ -126,6 +128,13 @@ constexpr bool is_kqp_d(int t, bool n_ff_256) noexcept {
     return n_ff_256 && (t == (int) T::Q2_K || t == (int) T::Q3_K);
 }
 
+// The pairs native_w11_kernel runs with int8 inputs on both sides on gfx11: every pair of the K-quant files but IQ1_M (it has no int8 instance in the
+// launch switches) and a Q5_0 down (the gfx11 int8 kernels were never set up for it: d_covered_on asks for the F16 ones).
+constexpr bool is_g11_int8_pair(int gu_type, int d_type, bool n_ff_256) noexcept {
+    using T = strata::quant::Type;
+    return is_kqp_gu(gu_type) && is_kqp_d(d_type, n_ff_256) && gu_type != (int) T::IQ1_M && d_type != (int) T::IQ1_M && d_type != (int) T::Q5_0;
+}
+
 constexpr bool is_kq23_pair(int gu_type, int d_type, bool n_ff_256) noexcept {
     using T = strata::quant::Type;
     const bool gu_k23 = gu_type == (int) T::Q2_K || gu_type == (int) T::Q3_K;
@@ -169,6 +178,7 @@ constexpr Path prompt_path(const Card& c, int gu_type, int d_type) noexcept {
 
     if (c.g11_wmma && !c.w12 && !c.rot_on && c.has_x16) {
         if (c.g1151 && c.kqp_strix_h11p && is_kqp_gu(gu_type) && is_kqp_d(d_type, c.n_ff_256)) return Path::kH11p;
+        if (c.g11 && c.xtx_pf_fp16 && is_kqp_gu(gu_type) && is_kqp_d(d_type, c.n_ff_256)) return Path::kH11p;   // STRATA_XTX_Q4_PF=fp16
         if (c.h11p_f16_2) {
             if (gu_type == T_NVFP4 && d_type == T_NVFP4 && c.nvfp4_w4a8) return Path::kH11p;
             const bool h11_gu = is_iq_gu(gu_type) || gu_type == T_Q2_0 || gu_type == T_Q4_K || gu_type == T_Q5_K;
@@ -177,6 +187,9 @@ constexpr Path prompt_path(const Card& c, int gu_type, int d_type) noexcept {
             if (h11_gu && h11_d) return Path::kH11p;
         }
     }
+
+    // STRATA_XTX_Q4_PF=int8: what STRATA_PF_F16=2 did not take above
+    if (c.g11 && c.g11_wmma && !c.w12 && !c.rot_on && c.xtx_pf_int8 && is_g11_int8_pair(gu_type, d_type, c.n_ff_256)) return Path::kW11;
 
     // 2. Strix Halo register-direct Wave32 INT8 WMMA for Q6_K/Q8_0
     if (c.g1151 && !c.w12 && c.halo_q4_fast && !c.rot_on) {

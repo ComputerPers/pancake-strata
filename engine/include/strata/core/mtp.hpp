@@ -19,6 +19,8 @@
 //   * all 512 routed experts live in VRAM (708 MB) and run through the grouped hit kernels.
 #pragma once
 
+#include <utility>
+#include "strata/kernels/fused_gr.hpp"
 #include "strata/core/layer.hpp"
 #include "strata/core/mtp_head_rule.hpp"
 #include "strata/core/mtp_rows.hpp"
@@ -201,6 +203,11 @@ public:
     /// STRATA_SPEC_COST: called after each draft step with (index, probability) instead of the `min_p` test; false ends the chain.
     /// Also called once for the last step of a chain that reached its length (so the rule sees every draft). Empty: min_p decides.
     void set_chain_rule(std::function<bool(int, float)> f) { chain_rule_ = std::move(f); }
+    /// STRATA_MTP_LOOKUP_SKIP: called with the chain's first draft; true ends the chain there (the caller has a lookup window that agrees with it).
+    /// While it is set the steps are launched one by one.  Empty (the default): no call.  Metal's own chain does not call it.
+    void set_first_gate(std::function<bool(int32_t)> f) { first_gate_ = std::move(f); }
+    /// A round that drafts nothing: the K/V of the window's first `n` rows (cells p.., tokens[i] = the token after row i), as draft() writes it.
+    bool catch_up(int n, const int32_t* tokens, int64_t p, std::string& err);
 
     bool draft_first(int T, const float* R_row, int32_t token, int64_t cell, int32_t* drafts, std::string& err,
                      float* probs = nullptr, float min_p = 0.0f, int* n_drafts = nullptr, DraftResult* result = nullptr);
@@ -234,6 +241,7 @@ public:
     void set_ple_session(SessionState* s) { ple_ss_ = s; }
     SessionState* ple_session() const { return ple_ss_ ? ple_ss_ : ss_; }
     std::function<bool(int, float)> chain_rule_;
+    std::function<bool(int32_t)> first_gate_;
     bool coupled() const { return coupled_active_; }
     /// PROBABILISTIC DRAFT ACCEPTANCE (core/spec_prob.hpp, STRATA_SPEC_PROB=1): this request's drafts are SAMPLED from
     /// q and each draft j's distribution is in spec_q() + j * kSpecQStride (ids, -1 terminated; then float bits),
@@ -433,6 +441,16 @@ private:
     float chain_prob_[8] = {};
     int64_t n_vocab_ = 0;
     uint64_t vram_ = 0;
+    // HIP (STRATA_XTX_FUSE & 512): fewer launches per draft step.  hc8_: the three hyper-connection reads' down / up matrices as
+    // int8 codes + one fp32 scale per 32 (the main model's STRATA_HC_REQ8 form); fz_: q8 counters [n_embd/32], then gate, up [n_ff], sg
+    uint8_t* hc8_ = nullptr;
+    std::vector<std::pair<std::string, std::pair<uint64_t, uint64_t>>> hc8_off_;   ///< tensor -> (codes, scales) offsets in hc8_
+    unsigned* fz_cnt_ = nullptr;
+    float* fz_ = nullptr;
+    bool q_in_front_ = false, q_seg_done_ = false, q_nr_done_ = false;
+    uint8_t* fz_xq_ = nullptr;   // STRATA_XTX_FUSE & 33554432: the q8_1 images of the draft layer's inputs, [max_t][1 + hc][n_embd]
+    bool make_fuse(const std::vector<uint8_t>& blob, std::string& err);
+    void hc8_bind(const char* base, strata::kernels::FusedGrArgs& a) const;
     cudaStream_t cs_ = nullptr;
     cudaGraphExec_t prefill_exec_[kMtpGraphT] = {};
     cudaGraphExec_t prefill_dev_exec_[kMtpGraphT] = {};

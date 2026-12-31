@@ -44,6 +44,7 @@
 #endif
 #include "strata/core/page_cache_drop.hpp"
 #include "strata/core/gfx11_extra.hpp"
+#include "strata/core/hip_levels.hpp"
 #include "strata/core/rdna23_opt.hpp"
 #include "strata/core/gfx12_chunk.hpp"
 #include "strata/core/nv_chunk.hpp"
@@ -4761,6 +4762,7 @@ int main(int argc, char** argv) {
             set_env_var("STRATA_ADAPT_ASYNC", "0", true);
             set_env_var("STRATA_ADAPT_FETCH", "0", true);
             set_env_var("STRATA_FS_SLOTS", "0", true);
+            set_env_var("STRATA_FS_RING", "0", true);
             set_env_var("STRATA_Q4S_TIER_PCIE", "1", true);
             // Activate 64 GPU overflow staging slots in verify.cpp without altering generate.cpp's kqp_spill_on flag.
             set_env_var("STRATA_KQP_SPILL", "1", false);
@@ -4813,6 +4815,11 @@ int main(int argc, char** argv) {
 #endif
         }
     }
+#if !defined(_WIN32)
+    // STRATA_HIP_LEVELS=1 (opt-in): independent programs of a window side by side on one hardware queue (hip_levels.hpp).  The runtime reads its settings when it
+    // starts, so they are set before the first HIP call
+    if (strata::core::hip_levels::wanted(::strata::program::RuntimeConfig::value("STRATA_HIP_LEVELS"))) strata::core::hip_levels::set_runtime_settings();
+#endif
     prime_hw_queues(argc, argv);
 #endif
     Options o;
@@ -5405,6 +5412,20 @@ int main(int argc, char** argv) {
             if (!o.suffix_draft_set) {   // STRATA_SUFFIX_DRAFT: the engine's own default, also what launch_default_env sets on Windows gfx12 (#10781)
                 if (const char* sd = std::getenv("STRATA_SUFFIX_DRAFT")) o.suffix_draft = std::max(0, std::atoi(sd));
             }
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(_WIN32)
+            {   // the recorder's branches, where they run side by side (hip_levels.hpp): the shared expert, and the mixers' work that reads only their input.
+                // A value the user set wins: STRATA_SH_STREAM=0 keeps the shared expert in line
+                using namespace strata::core::hip_levels;
+                const Rule rule = branches_rule(::strata::program::RuntimeConfig::value("STRATA_HIP_LEVELS"));
+                if (rule != Rule::none) {
+                    setenv("STRATA_SH_STREAM", "1", 0);
+                    setenv("STRATA_SIDE_MIXER", "2", 0);
+                    std::fprintf(stderr, "strata: STRATA_HIP_LEVELS=1: independent programs of a window on branches, one hardware queue, %s (STRATA_SH_STREAM=%s STRATA_SIDE_MIXER=%s)\n",
+                                 rule == Rule::built_in ? "the runtime's own rule (ROCm 10.2, not measured)" : "DEBUG_HIP_FORCE_ASYNC_QUEUE", std::getenv("STRATA_SH_STREAM"),
+                                 std::getenv("STRATA_SIDE_MIXER"));
+                }
+            }
+#endif
 #if defined(_WIN32)
             const bool win_host = true;
 #else
@@ -15618,11 +15639,12 @@ int main(int argc, char** argv) {
     // #1348, one prefetch design: with the Foresight swap space on (STRATA_FS_SLOTS or STRATA_KQP_SPILL=1 auto-ring)
     // the look-ahead also runs on the pinned-RAM tiers, where there are no pages to warm, and feeds its predictions to
     // the swap space (STRATA_FS_AHEAD=0: not).
-    const bool kqp_fs_auto_elig = kqp_spill_on && !gpu_holds_all && !multi_gpu &&
+    const bool fs_ring_asked = strata::core::foresight_ring_slots() > 0;   // STRATA_FS_RING: instead of the slots per layer
+    const bool kqp_fs_auto_elig = kqp_spill_on && !gpu_holds_all && !multi_gpu && !fs_ring_asked &&
                                   !strata::core::kqp_env_set("STRATA_FS_SLOTS") &&
                                   !strata::core::kqp_env_on("STRATA_VERIFY_DEVICE_PLAN") &&
                                   !strata::core::kqp_env_on("STRATA_VERIFY_DEVICE_HITS");
-    const bool fs_ahead = srcp != nullptr &&
+    const bool fs_ahead = srcp != nullptr && !fs_ring_asked &&
                           (kqp_fs_auto_elig || [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_FS_SLOTS"); return v != nullptr && std::atoi(v) > 0; }()) &&
                           [] { const char* v = ::strata::program::RuntimeConfig::value("STRATA_FS_AHEAD"); return v == nullptr || std::atoi(v) != 0; }();
     // STRATA_LOOKAHEAD_STATS=1 (measurement only): run the predictor on any tier and score it against the real routing
@@ -19819,6 +19841,14 @@ int main(int argc, char** argv) {
         ver.bind_providers(cuda_providers);
 #endif
         ver.bind_compiled_engine(&compiled_engine);
+        // STRATA_FS_RING (opt-in): what keeps it off here; else the window also predicts the next layer's experts
+        const char* fs_ring_off = !fs_ring_asked ? "" :
+                                  multi_gpu || !stages.empty() || peer.valid() || remote_opt || drive.d.remote_count > 0 ? "more than one GPU" :
+                                  o.batch > 0 ? "--batch" : o.pipeline_windows > 0 ? "--pipeline-windows" :
+                                  drive.d.src == nullptr ? "no expert source" : gpu_holds_all ? "every expert in VRAM" :
+                                  strata::core::kqp_env_on("STRATA_VERIFY_DEVICE_PLAN") || strata::core::kqp_env_on("STRATA_VERIFY_DEVICE_HITS")
+                                      ? "STRATA_VERIFY_DEVICE_PLAN/HITS (the device plans resident layers without the host)" : nullptr;
+        if (fs_ring_off == nullptr) ver.set_router_ahead(true);
 #if defined(STRATA_USE_HIP) && defined(_WIN32)
         const bool mtp_prebound_srv = prefill_head_alias_bound || hip_win_mtp_prebound;
 #else
@@ -20118,6 +20148,14 @@ int main(int argc, char** argv) {
         }
         std::vector<linear::Request> linear_slots(linear_on ? (size_t) std::max(1, o.batch) : 0);
         const bool draft_on = use_mtp || use_df2;   // some drafter proposes (--draft-fallback none: DFlash2 alone, use_mtp false)
+        // STRATA_MTP_LOOKUP_SKIP / _FULL: said at start-up, since a run where it cannot act looks like one without a long match
+        if (const int ls = strata::spec::mtp_lookup_skip_min(), lf = strata::spec::mtp_lookup_skip_full_min(); ls > 0 || lf > 0) {
+            const char* off = !use_mtp ? "no --mtp" : o.suffix_draft <= 0 ? "no prompt lookup: --suffix-draft 0" : nullptr;
+            if (off != nullptr) std::fprintf(stderr, "strata serve: STRATA_MTP_LOOKUP_SKIP=%d STRATA_MTP_LOOKUP_SKIP_FULL=%d: off (%s)\n", ls, lf, off);
+            else std::fprintf(stderr, "strata serve: STRATA_MTP_LOOKUP_SKIP=%d STRATA_MTP_LOOKUP_SKIP_FULL=%d: less MTP drafting before a lookup window of a long match%s%s%s\n",
+                              ls, lf, pipe ? "; not in pipelined windows (--pipeline-windows goes first)" : "", o.batch > 0 ? "; not in batch windows" : "",
+                              use_df2 ? "; not in requests that DFlash2 drafts" : "");
+        }
         if (pipe) mtp.set_source_R(ver.final_R_all());   // the serial decode's rows (the last stage's even verifier)
         namespace exec = strata::execution;
 #if defined(STRATA_GPU_METAL)
@@ -21829,10 +21867,15 @@ int main(int argc, char** argv) {
                     (void) cudaGetLastError();
                 }
             }
-            fs_swap.reset(strata::core::foresight_swap_from_env(
-                g.n_layers, g.n_expert, card, devs, auto_fs_slots, auto_fs_budget, auto_fs_depth, auto_fs_wait));
+            if (fs_ring_asked) {
+                if (fs_ring_off == nullptr && !ver.router_ahead_on()) fs_ring_off = "this build or model: the GPU look-ahead needs BF16 routers of 512 x 10 or 256 x 8";
+                if (fs_ring_off != nullptr) std::fprintf(stderr, "strata serve: foresight ring: off (%s)\n", fs_ring_off);
+                else fs_swap.reset(strata::core::foresight_ring_from_env(g.n_layers, g.n_expert, main_dev));
+            } else
+                fs_swap.reset(strata::core::foresight_swap_from_env(
+                    g.n_layers, g.n_expert, card, devs, auto_fs_slots, auto_fs_budget, auto_fs_depth, auto_fs_wait));
             drive.d.fs = fs_swap.get();
-            if (fs_swap && drive.d.lookahead != nullptr) lookahead.set_foresight(fs_swap.get());
+            if (fs_swap && !fs_ring_asked && drive.d.lookahead != nullptr) lookahead.set_foresight(fs_swap.get());
             src.set_foresight_swap(fs_swap.get());   // #2134: the exchanges hold the experts whose bytes they move
         }
         // the look-ahead thread and the exchanges must not touch the swap space once it is gone (declared after it:
@@ -33506,7 +33549,7 @@ int main(int argc, char** argv) {
                     strata::program::ConcurrentReadSetup s;
                     s.prefill_help = env_on("STRATA_PREFILL_HELP");
                     s.split_mtp_batch = env_on("STRATA_SPLIT_MTP_BATCH");
-                    s.fs_slots = env_on("STRATA_FS_SLOTS");
+                    s.fs_slots = env_on("STRATA_FS_SLOTS");   // (STRATA_FS_RING is off with --batch)
                     s.pcie_dma = o.pcie_mode == "dma";
                     // (--remote-expert-opt works only through a helper cache, so without one it does not count)
                     s.helper_caches = prefill_src != srcp;
@@ -37094,6 +37137,30 @@ int main(int argc, char** argv) {
                     dm.set_chain_rule(mtp.chain_rule_);
                 }
             }
+            // STRATA_MTP_LOOKUP_SKIP / _FULL (opt-in, spec/window_rule.hpp): the suffix match is long and the policy takes the lookup window, so the MTP
+            // chain drafted for that window would be thrown away.  Deterministic proposals of this loop only.  (The tree windows, which take raw SAM
+            // matches out of the policy's hands, need DFlash2 or the MTP tree: neither is on here.)
+            const bool mls_ok = use_mtp && !req_df2 && draft_on && o.suffix_draft > 0 && !spans && !gated_proposal && !srv_mtp_tree &&
+                                !trace_nopick && !active_mtp().prob();
+            const int mls_min = mls_ok && S_mtp > 2 ? strata::spec::mtp_lookup_skip_min() : 0;   // a chain of one draft has nothing to cut
+            const int mls_full = mls_ok ? strata::spec::mtp_lookup_skip_full_min() : 0;
+            int mls_T = 0, mls_match = 0;       // the lookup window chosen for the next round before its draft (0 = none)
+            int64_t mls_cut = 0, mls_none = 0;  // rounds whose chain ended after the first draft, rounds that drafted nothing
+            int64_t mls_late = 0;               // their windows that the policy no longer took once the round before them was counted
+            auto mls_lookup = [&]() -> int {    // the proposal's length as the policy may see it (the match: sfx_cached_match)
+                const int k = sfx_propose_once(S_look - 1);
+                return srv_sfx_raw_max_t > 0 && sfx_cached_src == 1 ? std::min(k, std::max(0, srv_sfx_raw_max_t - 1)) : k;
+            };
+            auto mls_pick = [&](int min_match) -> bool {
+                if (min_match <= 0 || dc_learning) return false;
+                const int k = mls_lookup();
+                if (!strata::spec::skip_draft_for_lookup(true, min_match, k, sfx_cached_match)) return false;
+                const auto pk = policy.rank_any(S_mtp, k, sfx_cached_match);   // the MTP window's own length is not known yet
+                if (!pk.lookup || pk.t < 2) return false;
+                mls_T = pk.t;
+                mls_match = sfx_cached_match;
+                return true;
+            };
             while (!pl_ran && !cancelled && produced_n < cap_now()) {
                 int T = 1;
                 policy.set_context(p);
@@ -37189,6 +37256,14 @@ int main(int argc, char** argv) {
                     }
                 }
 #endif
+                if (mls_T > 0) {   // the MTP draft was cut or skipped for this window
+                    const int k = mls_lookup();   // sbuf: the proposal it was chosen for (cached)
+                    const auto pk = policy.rank_any(S_mtp, k, mls_match);   // the last round's outcome and time are counted now
+                    if (pk.lookup && pk.t >= 2) mls_T = pk.t; else ++mls_late;
+                    policy.note_taken(mls_match);
+                    dfr_lookup = true; dfr_T = mls_T; dfr_match = mls_match;
+                    mls_T = 0;
+                }
                 if (gated_proposal) {
                     sfx_cached = false;
                     const int room = (int) std::min<int64_t>(S, o.max_context - p);
@@ -38269,6 +38344,20 @@ int main(int argc, char** argv) {
                     }
                     return ok;
                 };
+                auto draft_mtp = [&]() -> bool {   // draft_mtp_only(), or less of it before a lookup window
+                    if (mls_pick(mls_full)) {
+                        const bool ok = active_mtp().catch_up(a + 1, outv.data(), p, err);
+                        if (ok) ++mls_none; else mls_T = 0;
+                        return ok;
+                    }
+                    if (!mls_pick(mls_min)) return draft_mtp_only();
+                    bool cut = false;
+                    active_mtp().set_first_gate([&](int32_t d0) { return cut = d0 == sbuf[0]; });
+                    const bool ok = draft_mtp_only();
+                    active_mtp().set_first_gate({});
+                    if (ok && cut) ++mls_cut; else mls_T = 0;
+                    return ok;
+                };
                 const SpecWinProv srv_win_prov_snap = srv_bw_prov;
                 const int srv_win_sfx_src_snap = sfx_cached_src;
 #if defined(STRATA_HAVE_DFLASH2)
@@ -38282,7 +38371,7 @@ int main(int argc, char** argv) {
                 }
 #endif
                 bool drafted = !draft_on || solo_mtp_oom_skip || eos || produced_n >= cap_now() ||
-                               (req_df2 ? ((!merged && defer_df2(a)) || draft_df2(a)) : draft_mtp_only());
+                               (req_df2 ? ((!merged && defer_df2(a)) || draft_df2(a)) : draft_mtp());
 #ifdef STRATA_Q4_LITE
                 // F20 (#12170): on MTP cudaGraphInstantiate / draft allocation OOM (after MtpDrafter already
                 // tried evicting unused graphs), fall back cleanly to no-draft for this request instead of aborting.
@@ -38623,6 +38712,10 @@ int main(int argc, char** argv) {
                                  (d1.entries - ds0.entries) / (w * L), (d1.hits - ds0.hits) / (w * L), (d1.pcie - ds0.pcie) / (w * L),
                                  dt_adapt_wait / w, dt_adapt_join / w, (double) ((ajob ? a_swapped : adapt_nswaps) - dt_sw0) / w);
                 }
+                if (!pl_ran && (mls_min > 0 || mls_full > 0))
+                    std::fprintf(stderr, "strata decode MTP lookup skip: of %lld windows %lld cut the chain after its first draft, %lld drafted nothing; "
+                                         "%lld of these lookup windows were a close call the policy had dropped by the time they ran\n",
+                                 (long long) dec_windows, (long long) mls_cut, (long long) mls_none, (long long) mls_late);
                 if (aov)
                     std::fprintf(stderr, "strata decode adapt overlap: %lld windows took swaps still landing, a layer waited %.2f ms in all so far\n",
                                  (long long) aov_flips, ver.ms_gate);

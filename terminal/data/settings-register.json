@@ -17034,34 +17034,132 @@
    "retired_in": ""
   },
   {
-   "name": "STRATA_FS_SLOTS",
+   "name": "STRATA_FS_RING",
    "backends": [
     "cuda-hip"
    ],
    "reads": [
     {
      "file": "engine/src/core/expert_source.cpp",
-     "line": 8079,
+     "line": 8464,
      "backend": "cuda-hip",
      "fn": "getenv"
-    },
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [
     {
      "file": "engine/src/program/generate.cpp",
-     "line": 15209,
+     "line": 4765
+    }
+   ],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:845",
+    "docs/DETAILS.md:1355",
+    "docs/DETERMINISM.md:16",
+    "docs/HOW_IT_WORKS.md:70"
+   ],
+   "status": "opt-in",
+   "owner": "core",
+   "note": "Foresight ring: N VRAM slots shared by all layers for the predicted next-layer experts, off by default. RX 7900 XT, Flash-Next IQ2_XS, 0.2.45, 16 slots: decode +7% to +24% in two starts each. Off with every expert in VRAM, more than one GPU, --batch, --pipeline-windows, STRATA_VERIFY_DEVICE_HITS / _PLAN; a line says why.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_FS_RING_COPIES",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/expert_source.cpp",
+     "line": 8477,
+     "backend": "cuda-hip",
+     "fn": "env_int"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1355"
+   ],
+   "status": "research",
+   "owner": "core",
+   "note": "Copies in flight at most with STRATA_FS_RING (default 2).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_FS_RING_MIN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/core/expert_source.cpp",
+     "line": 8478,
+     "backend": "cuda-hip",
+     "fn": "env_int"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1355"
+   ],
+   "status": "research",
+   "owner": "core",
+   "note": "Used share, in percent, a class of predictions must reach before STRATA_FS_RING copies it (default 40; 101 copies nothing and only counts).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_FS_SLOTS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 15644,
      "backend": "cuda-hip",
      "fn": "kqp_env_set"
     },
     {
      "file": "engine/src/program/generate.cpp",
-     "line": 15213,
+     "line": 15648,
      "backend": "cuda-hip",
      "fn": "value"
     },
     {
      "file": "engine/src/program/generate.cpp",
-     "line": 32752,
+     "line": 33552,
      "backend": "cuda-hip",
      "fn": "env_on"
+    },
+    {
+     "file": "engine/src/core/expert_source.cpp",
+     "line": 8496,
+     "backend": "cuda-hip",
+     "fn": "getenv"
     },
     {
      "file": "engine/include/strata/core/kqp_switches.hpp",
@@ -17076,7 +17174,7 @@
    "engine_sets": [
     {
      "file": "engine/src/program/generate.cpp",
-     "line": 4670
+     "line": 4764
     }
    ],
    "engine_defaults": [],
@@ -17084,9 +17182,10 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/BATCHING.md:317",
-    "docs/DETAILS.md:1353",
-    "docs/DETAILS.md:1885",
+    "docs/BATCHING.md:318",
+    "docs/DETAILS.md:1354",
+    "docs/DETAILS.md:1355",
+    "docs/DETAILS.md:1888",
     "docs/DETERMINISM.md:16",
     "docs/OLDER_GPUS.md:225"
    ],
@@ -17109,7 +17208,13 @@
    "reads": [
     {
      "file": "engine/src/core/expert_source.cpp",
-     "line": 8094,
+     "line": 8479,
+     "backend": "cuda-hip",
+     "fn": "env_int"
+    },
+    {
+     "file": "engine/src/core/expert_source.cpp",
+     "line": 8511,
      "backend": "cuda-hip",
      "fn": "env_int"
     }
@@ -18531,7 +18636,13 @@
    "reads": [
     {
      "file": "engine/src/prefill/kernels.cu",
-     "line": 7152,
+     "line": 7132,
+     "backend": "hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/prefill/kernels.cu",
+     "line": 7169,
      "backend": "hip",
      "fn": "getenv"
     },
@@ -18572,14 +18683,17 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5662,
+     "line": 5676,
      "value": "\"2\""
     }
    ],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/STRIX_HALO.md:111",
-    "docs/RADEON_780M.md:84"
+    "docs/AMD_HIP.md:337",
+    "docs/AMD_HIP.md:851",
+    "docs/HOW_IT_WORKS.md:75",
+    "docs/RADEON_780M.md:84",
+    "docs/STRIX_HALO.md:111"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -18588,7 +18702,7 @@
    "last_date": "2026-12-21",
    "status": "default",
    "owner": "prefill",
-   "note": "[auto] on by default for some GPU architectures only (gfx12 src/core/arch_defaults.cpp:44=2; gfx1151 src/core/arch_defaults.cpp:70=2); opt-in elsewhere; the variable overrides it",
+   "note": "[auto] on by default for some GPU architectures only (gfx12 src/core/arch_defaults.cpp:44=2; gfx1151 src/core/arch_defaults.cpp:70=2); opt-in elsewhere; the variable overrides it; 3 = opt-in, gfx1100 only: recurrence and output norm in one program (gdn_rec_gfx1100.cuh), the same bits, needs STRATA_GDN_NOY=1",
    "retire_after": "",
    "retired_in": ""
   },
@@ -22780,6 +22894,43 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_GUMBEL_FAST",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/sampler.cu",
+     "line": 1588,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/core/mtp.cpp",
+     "line": 1415,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": "off",
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:374",
+    "docs/HOW_IT_WORKS.md:86"
+   ],
+   "status": "opt-in",
+   "owner": "",
+   "note": "with STRATA_SPEC_GUMBEL=1: the drafted token in one launch; ported from routhjim/Strata, not measured here yet",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_GU_LANES",
    "backends": [
     "sycl"
@@ -26943,6 +27094,47 @@
    "status": "opt-in",
    "owner": "inkling2/hip",
    "note": "HIP cards of 13 GB and less keep an FP16 K/V by default (lossless: FP8 K/V costs KLD 0.005-0.09 against FP16); =1 gives them the FP8 K/V (AMD-RDNA32, 11-27).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_HIP_LEVELS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 4821,
+     "backend": "cuda-hip",
+     "fn": "value"
+    },
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 5419,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:297",
+    "docs/AMD_HIP.md:843",
+    "docs/AMD_HIP.md:855",
+    "docs/AMD_HIP.md:864",
+    "docs/AMD_HIP.md:877",
+    "docs/HOW_IT_WORKS.md:75"
+   ],
+   "status": "opt-in",
+   "owner": "",
+   "note": "HIP, Linux: 1 = a window's independent programs side by side on one hardware queue (sets STRATA_SH_STREAM=1 and STRATA_SIDE_MIXER=2 unless they are set; ROCm 6.3 to 7.2 and 10.2). Unset or 0 = the chain. The branches go before STRATA_XTX_FUSE's bits for the same programs.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -38660,6 +38852,36 @@
    "status": "research",
    "owner": "inkling2/cuda",
    "note": "strata-inkling CUDA hybrid (0221 INKPLACE): prints how long the CPU lane spent on the cold experts; diagnostic.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_INK_DEC_FUSE",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/inkling2/hip/ink_hip_backend.hip.cpp",
+     "line": 1164,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:341"
+   ],
+   "status": "opt-in",
+   "owner": "inkling2/hip",
+   "note": "Inkling-2-Mini on gfx11: bit set 0..31 (31 = all) of fused launches in a decode step of one token: 1 QKV projection, 2 ShortConv of K / V, 4 split-KV attention, 8 router with top-8, 16 the mix before the MLP. Same bits (tokens and context hash equal at three lengths on an older base). RX 7900 XT, v0.2.41: decode 61.2 to 64.4 tok/s at 4K, 46.8 to 48.7 at 32K (two runs each, 0.2 % apart).",
    "retire_after": "",
    "retired_in": ""
   },
@@ -56898,13 +57120,13 @@
    "reads": [
     {
      "file": "engine/src/core/verify.cpp",
-     "line": 236,
+     "line": 241,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/core/verify.cpp",
-     "line": 2477,
+     "line": 2546,
      "backend": "cuda",
      "fn": "getenv"
     },
@@ -56952,49 +57174,49 @@
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 197,
+     "line": 202,
      "value": "1",
      "arch": "?"
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 243,
+     "line": 252,
      "value": "1",
      "arch": "?"
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 273,
+     "line": 284,
      "value": "1",
      "arch": "?"
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 304,
+     "line": 317,
      "value": "1",
      "arch": "?"
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 410,
+     "line": 433,
      "value": "1",
      "arch": "?"
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 429,
+     "line": 452,
      "value": "1",
      "arch": "?"
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 470,
+     "line": 493,
      "value": "1",
      "arch": "?"
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 491,
+     "line": 514,
      "value": "1",
      "arch": "?"
     }
@@ -57005,13 +57227,15 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5667,
+     "line": 5681,
      "value": "\"1\""
     }
    ],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/DETAILS.md:1630",
+    "docs/AMD_HIP.md:371",
+    "docs/AMD_HIP.md:384",
+    "docs/DETAILS.md:1633",
     "docs/NVIDIA_V100.md:57",
     "docs/QWEN4_35B.md:491",
     "docs/RADEON_780M.md:87",
@@ -65142,6 +65366,67 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_MTP_LOOKUP_SKIP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/program/runtime_config.hpp",
+     "line": 124,
+     "backend": "cuda-hip",
+     "fn": "number"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1367",
+    "docs/HOW_IT_WORKS.md:88"
+   ],
+   "status": "opt-in",
+   "owner": "spec",
+   "note": "Match length in tokens (0 or unset: off): when the prompt-lookup match is at least this long and the draft policy takes the lookup window, the MTP chain for that window ends after its first draft, which must still agree with the lookup. The windows can differ from a run without it (chosen before the last round is counted, and costs learned from round times): compare with STRATA_SPEC_FIXED=1 on both sides. Serial serve loop, deterministic proposals; not on Metal. Verified as always. RX 7900 XT, Qwen4, 0.2.45: =8 +2% decode on an edit, the same text.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_MTP_LOOKUP_SKIP_FULL",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/program/runtime_config.hpp",
+     "line": 125,
+     "backend": "cuda-hip",
+     "fn": "number"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:1367"
+   ],
+   "status": "opt-in",
+   "owner": "spec",
+   "note": "As STRATA_MTP_LOOKUP_SKIP, but no MTP draft at all: the accepted rows only update the draft layer's K/V, and nothing checks the lookup before the window runs. Match length in tokens, best longer than STRATA_MTP_LOOKUP_SKIP; 0 or unset: off. Verified as always. RX 7900 XT, Qwen4, 0.2.45: =24 with STRATA_MTP_LOOKUP_SKIP=8 +4% decode on an edit, the same text.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_MTP_MULTI_COPY",
    "backends": [
     "cuda-hip"
@@ -69307,6 +69592,40 @@
    "status": "opt-in",
    "owner": "cuda",
    "note": "Opt-in (=1) unified INT8 prompt-attention kernel variant on CUDA.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_PA_PAIRS",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/attn_pf_gfx1100.cuh",
+     "line": 277,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:340",
+    "docs/AMD_HIP.md:422",
+    "docs/AMD_HIP.md:833",
+    "docs/AMD_HIP.md:849",
+    "docs/HOW_IT_WORKS.md:84"
+   ],
+   "status": "opt-in",
+   "owner": "kernels/cuda",
+   "note": "gfx1100, int8 KV, the Qwen4-35B-A3B shape, with STRATA_PA_FAST=1: 1 = the prompt attention for two queries at a time (attn_pf_gfx1100.cuh) instead of the general matrix-core program; the bits differ. By 6Xkljk8Vj7Tk1k4, commit 0ee261839. RX 7900 XT, 0.2.45: a 29K prompt +7%.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -100626,6 +100945,39 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_SELECT_PICK",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/select_pf_gfx1100.cuh",
+     "line": 436,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:338",
+    "docs/AMD_HIP.md:849",
+    "docs/AMD_HIP.md:850",
+    "docs/HOW_IT_WORKS.md:75"
+   ],
+   "status": "opt-in",
+   "owner": "",
+   "note": "gfx1100: 1 = a prompt's block selection from FP16 estimates and an error bound (qsa_block_pick): the FP32 scorer's cells. Unset or 0 = the scorer and top-k programs.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_SELECT_SIMT",
    "backends": [
     "cuda-hip",
@@ -101597,7 +101949,7 @@
    "reads": [
     {
      "file": "engine/src/core/verify.cpp",
-     "line": 304,
+     "line": 309,
      "backend": "cuda",
      "fn": "getenv"
     }
@@ -101610,7 +101962,10 @@
    "launch_files": [],
    "launch_sets": [],
    "launch_reads": [],
-   "doc_mentions": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:844",
+    "docs/HOW_IT_WORKS.md:90"
+   ],
    "first_commit": "94dde6d77e",
    "first_date": "2026-12-21",
    "since": null,
@@ -101618,7 +101973,7 @@
    "last_date": "2026-12-21",
    "status": "research",
    "owner": "core",
-   "note": "Opt-in (=1, off by default): reuses quantized shared-expert Q8 activations across verify sub-ops.",
+   "note": "Opt-in (=1, off by default): reuses quantized shared-expert Q8 activations across verify sub-ops; CUDA and HIP wave32.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -101630,51 +101985,63 @@
    ],
    "reads": [
     {
-     "file": "engine/src/core/arch_defaults_test.cpp",
-     "line": 220,
-     "backend": "cuda-hip",
-     "fn": "getenv"
-    },
-    {
-     "file": "engine/src/core/arch_defaults_test.cpp",
-     "line": 220,
-     "backend": "cuda-hip",
-     "fn": "getenv"
-    },
-    {
-     "file": "engine/src/core/arch_defaults_test.cpp",
-     "line": 223,
-     "backend": "cuda-hip",
-     "fn": "getenv"
-    },
-    {
-     "file": "engine/src/core/arch_defaults_test.cpp",
-     "line": 231,
-     "backend": "cuda-hip",
-     "fn": "getenv"
-    },
-    {
-     "file": "engine/src/core/arch_defaults_test.cpp",
-     "line": 231,
-     "backend": "cuda-hip",
-     "fn": "getenv"
-    },
-    {
-     "file": "engine/src/core/arch_defaults_test.cpp",
-     "line": 234,
-     "backend": "cuda-hip",
-     "fn": "getenv"
-    },
-    {
-     "file": "engine/src/core/arch_defaults_test.cpp",
-     "line": 234,
+     "file": "engine/src/program/generate.cpp",
+     "line": 5424,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/core/verify.cpp",
-     "line": 614,
+     "line": 619,
      "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/core/arch_defaults_test.cpp",
+     "line": 221,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/core/arch_defaults_test.cpp",
+     "line": 221,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/core/arch_defaults_test.cpp",
+     "line": 224,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/core/arch_defaults_test.cpp",
+     "line": 232,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/core/arch_defaults_test.cpp",
+     "line": 232,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/core/arch_defaults_test.cpp",
+     "line": 235,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/core/arch_defaults_test.cpp",
+     "line": 235,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/sycl/src/program/generate.cpp",
+     "line": 5401,
+     "backend": "sycl",
      "fn": "getenv"
     },
     {
@@ -101685,13 +102052,7 @@
     },
     {
      "file": "engine/sycl/src/core/verify.cpp",
-     "line": 788,
-     "backend": "sycl",
-     "fn": "getenv"
-    },
-    {
-     "file": "engine/sycl/src/program/generate.cpp",
-     "line": 5397,
+     "line": 792,
      "backend": "sycl",
      "fn": "getenv"
     }
@@ -101699,7 +102060,12 @@
    "parse": "flag",
    "default_state": "on",
    "code_default": null,
-   "engine_sets": [],
+   "engine_sets": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 5421
+    }
+   ],
    "engine_defaults": [
     {
      "file": "engine/src/core/arch_defaults.cpp",
@@ -101715,7 +102081,7 @@
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 431,
+     "line": 454,
      "value": "1",
      "arch": "?"
     }
@@ -101726,7 +102092,7 @@
    "launch_sets": [
     {
      "file": "terminal/setup.py",
-     "line": 5668,
+     "line": 5682,
      "value": "\"1\""
     }
    ],
@@ -101738,16 +102104,12 @@
     "docs/AMD_HIP.md:310",
     "docs/AMD_HIP.md:318",
     "docs/AMD_HIP.md:321",
-    "docs/DETAILS.md:1630",
-    "docs/NVIDIA_V100.md:57",
-    "docs/RADEON_780M.md:87",
-    "docs/STRIX_HALO.md:118",
-    "docs/STRIX_HALO.md:234",
-    "docs/STRIX_HALO_WINDOWS.md:64",
-    "docs/STRIX_HALO_WINDOWS.md:89",
-    "docs/STRIX_HALO_WINDOWS.md:94",
-    "docs/STRIX_HALO_WINDOWS.md:111",
-    "docs/bench-results/COMMUNITY.md:53",
+    "docs/AMD_HIP.md:371",
+    "docs/AMD_HIP.md:380",
+    "docs/AMD_HIP.md:384",
+    "docs/AMD_HIP.md:843",
+    "docs/AMD_HIP.md:859",
+    "docs/AMD_HIP.md:875",
     "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:20",
     "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:29",
     "docs/bench-results/2026-10-04-community-rx-6800-windows/README.md:72",
@@ -101764,7 +102126,17 @@
     "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:9",
     "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:71",
     "docs/bench-results/2026-10-09-community-2x-rx-6900xt-0.1.41/README.md:78",
-    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:78"
+    "docs/bench-results/2026-10-12-hc-persist-gfx1030/README.md:78",
+    "docs/bench-results/COMMUNITY.md:53",
+    "docs/DETAILS.md:1633",
+    "docs/NVIDIA_V100.md:57",
+    "docs/RADEON_780M.md:87",
+    "docs/STRIX_HALO.md:118",
+    "docs/STRIX_HALO.md:234",
+    "docs/STRIX_HALO_WINDOWS.md:64",
+    "docs/STRIX_HALO_WINDOWS.md:89",
+    "docs/STRIX_HALO_WINDOWS.md:94",
+    "docs/STRIX_HALO_WINDOWS.md:111"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -101836,16 +102208,27 @@
    ],
    "reads": [
     {
+     "file": "engine/src/program/generate.cpp",
+     "line": 5425,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
      "file": "engine/src/core/verify.cpp",
-     "line": 441,
+     "line": 446,
      "backend": "cuda-hip",
      "fn": "getenv"
     }
    ],
-   "parse": "int",
+   "parse": "string",
    "default_state": null,
    "code_default": "-1",
-   "engine_sets": [],
+   "engine_sets": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 5422
+    }
+   ],
    "engine_defaults": [
     {
      "file": "engine/src/core/nv_defaults.cpp",
@@ -101861,31 +102244,25 @@
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 195,
+     "line": 200,
      "value": "2",
      "arch": "?"
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 240,
+     "line": 249,
      "value": "2",
      "arch": "?"
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 270,
+     "line": 281,
      "value": "2",
      "arch": "?"
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 301,
-     "value": "2",
-     "arch": "?"
-    },
-    {
-     "file": "engine/src/core/nv_defaults.cpp",
-     "line": 404,
+     "line": 314,
      "value": "2",
      "arch": "?"
     },
@@ -101903,13 +102280,19 @@
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 465,
+     "line": 473,
      "value": "2",
      "arch": "?"
     },
     {
      "file": "engine/src/core/nv_defaults.cpp",
-     "line": 487,
+     "line": 488,
+     "value": "2",
+     "arch": "?"
+    },
+    {
+     "file": "engine/src/core/nv_defaults.cpp",
+     "line": 510,
      "value": "2",
      "arch": "?"
     }
@@ -101919,19 +102302,25 @@
    "launch_reads": [],
    "doc_mentions": [
     "docs/AMD_HIP.md:311",
-    "docs/DETAILS.md:1385",
-    "docs/DETAILS.md:1629",
-    "docs/DETAILS.md:1630",
-    "docs/DETAILS.md:1631",
+    "docs/AMD_HIP.md:371",
+    "docs/AMD_HIP.md:380",
+    "docs/AMD_HIP.md:384",
+    "docs/AMD_HIP.md:843",
+    "docs/AMD_HIP.md:859",
+    "docs/AMD_HIP.md:873",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:68",
+    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:135",
+    "docs/DETAILS.md:1388",
     "docs/DETAILS.md:1632",
-    "docs/DETAILS.md:1878",
+    "docs/DETAILS.md:1633",
+    "docs/DETAILS.md:1634",
+    "docs/DETAILS.md:1635",
+    "docs/DETAILS.md:1881",
     "docs/DGX_SPARK_LINUX.md:116",
     "docs/NVIDIA_V100.md:57",
     "docs/OLDER_GPUS.md:148",
     "docs/QWEN4_35B.md:488",
-    "docs/QWEN4_35B.md:491",
-    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:68",
-    "docs/bench-results/2026-12-06-community-rx-6900-xt-qwen4-35b-a3b-q6k-384k/README.md:135"
+    "docs/QWEN4_35B.md:491"
    ],
    "first_commit": "4058aa782b",
    "first_date": "2026-11-17",
@@ -114923,6 +115312,47 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_XTX_FUSE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/xtx_fuse.hpp",
+     "line": 39,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [
+    {
+     "file": "engine/src/kernels/xtx_expert_bench.cpp",
+     "line": 21
+    }
+   ],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:360",
+    "docs/AMD_HIP.md:363",
+    "docs/AMD_HIP.md:843",
+    "docs/AMD_HIP.md:844",
+    "docs/AMD_HIP.md:845",
+    "docs/AMD_HIP.md:867",
+    "docs/HOW_IT_WORKS.md:86"
+   ],
+   "status": "opt-in",
+   "owner": "",
+   "note": "a sum of bits (engine/include/strata/core/xtx_fuse.hpp); ported from routhjim/Strata. RX 7900 XT, 0.2.45: 7782399 +4% decode on an edit. The branches of STRATA_SH_STREAM / STRATA_SIDE_MIXER (STRATA_HIP_LEVELS=1 sets both) go before its bits for the same programs; the start-up line names them",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_XTX_Q4",
    "backends": [
     "cuda-hip"
@@ -114956,6 +115386,40 @@
    "status": "opt-in",
    "owner": "",
    "note": "HIP RX 7900 XTX only opt-in Q4 path (ignored on non-HIP builds).",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_XTX_Q4_PF",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/xtx_q4_pf.hpp",
+     "line": 40,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/AMD_HIP.md:790",
+    "docs/AMD_HIP.md:846",
+    "docs/AMD_HIP.md:847",
+    "docs/AMD_HIP.md:848",
+    "docs/HOW_IT_WORKS.md:82"
+   ],
+   "status": "opt-in",
+   "owner": "",
+   "note": "RX 7900 XTX / XT only: fp16 = a long prompt's routed experts on the FP16 matrix-core kernels, int8 = on the int8 ones; unset or 0 = off. Changes the answers.",
    "retire_after": "",
    "retired_in": ""
   },

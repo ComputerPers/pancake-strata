@@ -38,3 +38,11 @@ mtp-drop-tail
 verify-defer-cpu
 q36-pf-grouped
 ink-dec-fuse
+xtx-q4-pf
+pa-pairs
+xtx-fuse
+mtp-lookup-skip
+fs-ring
+gumbel-fast
+hip-levels
+select-pick

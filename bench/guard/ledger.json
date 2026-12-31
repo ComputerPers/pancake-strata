@@ -1175,7 +1175,7 @@
   {
    "id": "ink-dec-fuse",
    "what": "Inkling: fused decode steps",
-   "status": "missing",
+   "status": "carried",
    "kind": "speed",
    "origin": "fork",
    "models": [
@@ -1191,7 +1191,217 @@
      "base": "v0.2.27 to v0.2.29 line, RX 7900 XT, ROCm 10.2"
     }
    ],
-   "reason": "lost in the port to v0.2.41"
+   "unprotected": "no baseline for Inkling yet; a start of that model checks it"
+  },
+  {
+   "id": "xtx-q4-pf",
+   "what": "a long prompt's experts on the gfx11 matrix cores, FP16 or int8 inputs",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "6Xkljk8Vj7Tk1k4/Strata 752237e19",
+   "lossy": true,
+   "env": {
+    "STRATA_XTX_Q4_PF": null
+   },
+   "where": {
+    "engine/include/strata/core/xtx_q4_pf.hpp": "strata: STRATA_XTX_Q4_PF=%s: device %d"
+   },
+   "log_proof": "STRATA_XTX_Q4_PF=(fp16|int8): device \\d+",
+   "gain": [
+    {
+     "text": "together with STRATA_PA_PAIRS=1: prompt +61.8 / +51.9 / +61.5 % at 2.9K / 8K / 28K tokens (2 starts)",
+     "evidence": "T-2478",
+     "base": "v0.2.47, RX 7900 XT, ROCm 10.2",
+     "case": "prompt-32k prompt_tps",
+     "pct": 61.5
+    }
+   ],
+   "protected_by": [
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "pa-pairs",
+   "what": "prompt attention for two queries at a time",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "6Xkljk8Vj7Tk1k4/Strata 0ee261839",
+   "lossy": true,
+   "env": {
+    "STRATA_PA_PAIRS": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/attn_pf_gfx1100.cuh": "strata: STRATA_PA_PAIRS: the prompt attention for two queries at a time"
+   },
+   "log_proof": "STRATA_PA_PAIRS: the prompt attention for two queries at a time on",
+   "gain": [
+    {
+     "text": "together with STRATA_XTX_Q4_PF=fp16, see xtx-q4-pf",
+     "evidence": "T-2478",
+     "base": "v0.2.47, RX 7900 XT, ROCm 10.2",
+     "case": "prompt-32k prompt_tps",
+     "pct": 61.5
+    }
+   ],
+   "protected_by": [
+    "prompt-32k prompt_tps"
+   ]
+  },
+  {
+   "id": "xtx-fuse",
+   "what": "joined launches of a decode window and of the draft step",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "routhjim/Strata, branch xtx-qwen4",
+   "lossy": true,
+   "env": {
+    "STRATA_XTX_FUSE": null
+   },
+   "where": {
+    "engine/src/core/verify.cpp": "strata verify: STRATA_XTX_FUSE=%ld: joined launches"
+   },
+   "log_proof": "strata verify: STRATA_XTX_FUSE=\\d+: joined launches",
+   "gain": [
+    {
+     "text": "together with STRATA_MTP_LOOKUP_SKIP=8/24: edit +7.5 % (2 starts, same text)",
+     "evidence": "T-2478",
+     "base": "v0.2.47, RX 7900 XT, ROCm 10.2",
+     "case": "edit decode_tps",
+     "pct": 7.5
+    }
+   ],
+   "protected_by": [
+    "edit decode_tps"
+   ]
+  },
+  {
+   "id": "mtp-lookup-skip",
+   "what": "no MTP draft before a lookup window of a long match",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "pancake, idea: ExLlamaV3 PR 856",
+   "env": {
+    "STRATA_MTP_LOOKUP_SKIP": null,
+    "STRATA_MTP_LOOKUP_SKIP_FULL": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "strata serve: STRATA_MTP_LOOKUP_SKIP=%d STRATA_MTP_LOOKUP_SKIP_FULL=%d: less MTP drafting"
+   },
+   "log_proof": "strata serve: STRATA_MTP_LOOKUP_SKIP=\\d+",
+   "gain": [
+    {
+     "text": "together with STRATA_XTX_FUSE=7782399, see xtx-fuse",
+     "evidence": "T-2478",
+     "base": "v0.2.47, RX 7900 XT, ROCm 10.2",
+     "case": "edit decode_tps",
+     "pct": 7.5
+    }
+   ],
+   "protected_by": [
+    "edit decode_tps"
+   ]
+  },
+  {
+   "id": "fs-ring",
+   "what": "predicted experts copied into slots shared by all layers",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "flash-next"
+   ],
+   "source": "pancake, ideas: Apex, Speculating Experts, radiance",
+   "env": {
+    "STRATA_FS_RING": null,
+    "STRATA_FS_RING_COPIES": null,
+    "STRATA_FS_RING_MIN": null
+   },
+   "where": {
+    "engine/src/core/expert_source.cpp": "strata serve: foresight ring: %d slots shared by all layers"
+   },
+   "log_proof": "strata serve: foresight ring: \\d+ slots",
+   "gain": null,
+   "gain_note": "no gain against the served setup on Flash-Next (T-2472, 4 starts per arm: edit -0.4, code -0.4, explain +1.1, list -0.3 %)",
+   "unprotected": "off by default and in no shipped profile; the static check keeps it"
+  },
+  {
+   "id": "gumbel-fast",
+   "what": "the draft head picks its tokens in one launch",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "routhjim/Strata, branch xtx-qwen4",
+   "env": {
+    "STRATA_GUMBEL_FAST": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/sampler.cu": "STRATA_GUMBEL_FAST"
+   },
+   "gain": null,
+   "gain_note": "not measured alone",
+   "unprotected": "off by default and in no shipped profile; the static check keeps it"
+  },
+  {
+   "id": "hip-levels",
+   "what": "independent programs of a window on branches",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "6Xkljk8Vj7Tk1k4/Strata f6e1f23dd",
+   "env": {
+    "STRATA_HIP_LEVELS": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "strata: STRATA_HIP_LEVELS=1: independent programs of a window on branches"
+   },
+   "log_proof": "STRATA_HIP_LEVELS=1: independent programs",
+   "gain": null,
+   "gain_note": "not measured on this card",
+   "unprotected": "off by default and in no shipped profile; the static check keeps it"
+  },
+  {
+   "id": "select-pick",
+   "what": "a prompt's block selection from FP16 estimates and an error bound",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4"
+   ],
+   "source": "6Xkljk8Vj7Tk1k4/Strata 08c5a6abc",
+   "lossy": true,
+   "env": {
+    "STRATA_SELECT_PICK": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/qsa_select.cu": "qsa select: STRATA_SELECT_PICK=1: a prompt"
+   },
+   "log_proof": "qsa select: STRATA_SELECT_PICK=1: a prompt",
+   "gain": null,
+   "gain_note": "leave it off: hip_select_pick fails on nearly equal scores (T-2479)",
+   "unprotected": "off by default and in no shipped profile; the static check keeps it"
   }
  ]
 }
