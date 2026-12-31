@@ -1389,6 +1389,20 @@ slightly from a run without it.
   with it on is 0.96, 0.97, 0.98 and 0.98 of skip off at 4K, 16K, 32K and 65K tokens. Earlier measurements on 2-3-bit packs are in
   [History](#history--older-measurements) (KL 0.0058 / 0.0056 on an RTX 3060 and 0.0032 / 0.0030 on an RTX A4000).
 
+### Draft-row expert cap (`STRATA_VERIFY_ECAP`): off, changes the answers
+
+An opt-in switch for a card that holds only some of the experts, so the CPU computes the rest. It is lossy: the answers differ from a
+run without it. Not measured on this version. On a v0.2.45 build (Flash-Next IQ2_XS, RX 7900 XT, two starts per arm) `=1` with the MTP drafter
+decoded 5 to 33% faster, depending on which base starts count, but `=2` with the DFlash2 drafter, the served default there, gained nothing.
+
+- **`STRATA_VERIFY_ECAP=<n>`** (a count, 0 to 63). In a speculative-decoding window the first row is the last committed token and the
+  other rows are drafts. With the cap on, each draft row reads at most `n` CPU experts that the first row and the rows before it do not
+  read anyway; the entries of the other experts are skipped like a skipped tail expert (a zero row, no renormalisation). A draft row
+  keeps every expert that is in VRAM. `STRATA_VERIFY_ECAP_MIN_ROWS=<N>` (default 2) sets the shortest window the cap acts in; a larger
+  value keeps the short windows exact. It does nothing in a prompt read, a merged first window, a tree window, under a grammar mask, in a batch or a pipelined window, and it
+  is refused (one log line) with `--remote-expert-opt` or `STRATA_ROUTE_TAIL_RENORM`. Start-up prints `STRATA_VERIFY_ECAP=<n> (changes
+  the output)`; the server logs the number of skipped experts.
+
 ### Opt-in switches
 
 None changes the default answers unless the table says so. Each was measured against the default with interleaved off/on
