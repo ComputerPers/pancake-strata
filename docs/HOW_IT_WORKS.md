@@ -112,6 +112,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [Alon-W/Strata](https://github.com/Alon-W/Strata) (commit `f27fbe690`, MIT).
 - `STRATA_WMMA_SMALL_T` (AMD, off by default): that prompt products of 9 to 14 tokens are worth a kernel of their own is an observation of
   [llama.cpp PR 34229](https://github.com/ggml-org/llama.cpp/pull/34229) (MIT). No code was taken; the kernel is Strata's.
+- `STRATA_PF_CVEC_FUSE_TOK` (off by default): the control vector inside the one-program hyper-connection write is from
+  [Alon-W/Strata](https://github.com/Alon-W/Strata) (commit `8d9635474`, MIT).
 
 ## License
 

@@ -1436,6 +1436,12 @@ inline bool cvec_fuse() {
     static const bool v = [] { const char* e = std::getenv("STRATA_CVEC_FUSE"); return e && e[0] == '1'; }();
     return v;
 }
+// STRATA_PF_CVEC_FUSE_TOK=1 (opt-in, with STRATA_CVEC_FUSE=1; default off): a steered layer's write also takes the
+// MoE combine and the next half's HC inject (fork Alon-W/Strata 8d9635474).  Off: the steered write as before.
+inline bool cvec_fuse_tok() {
+    static const bool v = [] { const char* e = std::getenv("STRATA_PF_CVEC_FUSE_TOK"); return e && e[0] == '1'; }();
+    return v;
+}
 // S23 (opt-in STRATA_PF_PAD=1 with STRATA_PF_GEMM=1): the FP16 activations of the two K 6144 projections (ssm_out's
 // y_h, attn_output's attn_h) with row stride 6144 + 64, so the GEMM's rows do not camp on the memory channels (the
 // 4 KB-multiple stride; Gemm::native pads the weight the same way).  Same bits.
@@ -1461,6 +1467,29 @@ constexpr int64_t ZV_PAD = 64;
 inline bool gr_unfused() {
     static const bool v = [] { const char* e = std::getenv("STRATA_GR_UNFUSED"); return e && e[0] == '1'; }();
     return v;
+}
+// STRATA_PF_CVEC_FUSE_TOK says once whether it can act: it only lets a steered layer join two fusions that have their own switches (off by default on Radeon RX cards).
+inline void cvec_fuse_tok_note(bool lo_parts) {
+    if (!cvec_fuse_tok()) return;
+    static std::atomic<bool> said{false};
+    if (said.exchange(true)) return;
+#if !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL)
+    const bool comb = pf_fuse_combine_write_on(), inj = pf_fuse_inject_mode() > 0 && !pf_hcdown();
+    const char* off = !strata::kernels::cvec().loaded() ? "no control vector is loaded"
+                      : !cvec_fuse()                    ? "it needs STRATA_CVEC_FUSE=1"
+                      : gr_unfused() || lo_parts        ? "this run keeps the hyper-connection writes apart"
+                      : !comb && !inj                   ? "it needs STRATA_PF_FUSE_COMBINE_WRITE=1, or STRATA_PF_FUSE_INJECT=1 without STRATA_PF_HCDOWN"
+                                                        : nullptr;
+    if (off == nullptr) {
+        std::fprintf(stderr, "strata prefill: STRATA_PF_CVEC_FUSE_TOK=1: a steered layer's write also takes %s (chunks of 64 tokens or more; other last bits)\n",
+                     comb && inj ? "the MoE combine and the next half's inject" : comb ? "the MoE combine" : "the next half's inject");
+        return;
+    }
+#else
+    (void) lo_parts;
+    const char* off = "not in this build";
+#endif
+    std::fprintf(stderr, "strata prefill: STRATA_PF_CVEC_FUSE_TOK: off (%s)\n", off);
 }
 
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -6919,6 +6948,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
              (size_t) T * (size_t) D * sizeof(uint16_t));
         uint8_t* const xn_fp8_ptr = reinterpret_cast<uint8_t*>(m.xn16);
         uint8_t* const xn_sf_ptr = xn_fp8_ptr + xn_fp8_sf_off;
+        cvec_fuse_tok_note(m.xn16_lo != nullptr);
         bool r16_live = false;
         static const int hc_upmix_check_env = [] { const char* e = std::getenv("STRATA_HC_UPMIX_CHECK"); return e ? std::atoi(e) : 0; }();
         const bool r16_ok = pf_r16() && m.R16 != nullptr && !gr_unfused() && !m.xn16_lo && !m.lo16_lo &&
@@ -11118,7 +11148,14 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         const bool dual_coda_m = false;
 #endif
                         const bool steered_m = strata::kernels::cvec().covers(l);
-                        const bool fuse_m = !gr_unfused() && !loop_mat_m && next_ex_m && !(nl_m == 1 && ple_on) && !steered_m;
+                        bool steered_fusable = false;   // STRATA_PF_CVEC_FUSE_TOK: the same conditions as cv_fused below
+                        if (steered_m && cvec_fuse() && cvec_fuse_tok()) {
+                            const float *vd = nullptr, *vs = nullptr;
+                            const int* vo = nullptr;
+                            steered_fusable = strata::kernels::cvec().n_embd == N && strata::kernels::cvec().hc == HC &&
+                                              strata::kernels::cvec_tables(&vd, &vs, &vo);
+                        }
+                        const bool fuse_m = !gr_unfused() && !loop_mat_m && next_ex_m && !(nl_m == 1 && ple_on) && (!steered_m || steered_fusable);
                         auto ranges_overlap = [](const void* a, size_t asz, const void* b, size_t bsz) -> bool {
                             if (!a || !b || asz == 0 || bsz == 0) return false;
                             const uintptr_t a0 = reinterpret_cast<uintptr_t>(a), a1 = a0 + asz;
@@ -11240,7 +11277,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #else
                         !xf16;
 #endif
-                    if (!cv_fused && !m.xn16_lo && xf16_ok && !pf_hcdown() && pf_fuse_inject_mode() > 0 && T >= 64 && inj_alt != nullptr) {
+                    if ((!cv_fused || cvec_fuse_tok()) && !m.xn16_lo && xf16_ok && !pf_hcdown() && pf_fuse_inject_mode() > 0 && T >= 64 && inj_alt != nullptr) {
                         const core::WeightRef* cand = need(vn, half == 0 ? "hc_ffn_inject.weight" : "hc_attn_inject.weight", err);
                         if (!cand) return false;
                         if (cand->kind == core::WeightKind::Bf16InF32 && cand->data && cand->q8_scale == nullptr &&
@@ -11257,6 +11294,12 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     static int checks = [] { const char* e = std::getenv("STRATA_CVEC_FUSE_CHECK"); return e ? std::atoi(e) : 0; }();
                     if (checks > 0) {
                         --checks;
+                        if (half == 1 && moe_combine_deferred) {   // STRATA_PF_CVEC_FUSE_TOK: the check reads m.bo
+                            if (moe_combine_dm16)
+                                moe_combine16(reinterpret_cast<const uint16_t*>(m.Dm), m.slot_dev, m.w, m.shared, m.sg, m.bo, T, m.cs);
+                            else
+                                moe_combine(m.Dm, m.slot_dev, m.w, m.shared, m.sg, m.bo, T, m.cs, nullptr);
+                        }
                         float *Rc = nullptr, *rc = nullptr;
                         uint16_t* xc = nullptr;
                         cudaMalloc(&Rc, (size_t) T * D * 4); cudaMalloc(&rc, (size_t) T * HC * 4);
@@ -11283,10 +11326,46 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                      std::memcmp(a.data(), b.data(), a.size() * 4) ? "DIFFERS" : "identical",
                                      std::memcmp(ra.data(), rb.data(), ra.size() * 4) ? "DIFFERS" : "identical",
                                      std::memcmp(xa.data(), xb.data(), xa.size() * 2) ? "DIFFERS" : "identical");
-                    } else
-                    gr_write_cvec_norm_rs(m.R, m.bo, inj_cur, HC, cv_dir + l * N, cv_s + l, cv_on,
-                                          strata::kernels::cvec().mode, (const float*) wnn->data, EPS, m.grs, m.xn16,
-                                          T, m.cs, m.xn16_lo, ldx, xf16);
+                    } else {
+                        bool wrote_cv = false;
+#if !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL)
+                        if (half == 1 && moe_combine_deferred) {
+                            if (win) {
+                                wrote_cv = gr_combine_f32_write_cvec_norm_rs_inject(
+                                    m.R, m.Dm, m.slot_dev, m.w, m.shared, m.sg, inj_cur, HC,
+                                    cv_dir + l * N, cv_s + l, cv_on, strata::kernels::cvec().mode,
+                                    (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs, m.xn16,
+                                    inj_alt, T, m.cs, m.xn16_lo, ldx, xf16, moe_combine_dm16);
+                                if (wrote_cv) { std::swap(inj_cur, inj_alt); inj_ready = true; }
+                            }
+                            if (!wrote_cv) {
+                                wrote_cv = gr_combine_f32_write_cvec_norm_rs(
+                                    m.R, m.Dm, m.slot_dev, m.w, m.shared, m.sg, inj_cur, HC,
+                                    cv_dir + l * N, cv_s + l, cv_on, strata::kernels::cvec().mode,
+                                    (const float*) wnn->data, EPS, m.grs, m.xn16,
+                                    T, m.cs, m.xn16_lo, ldx, xf16, moe_combine_dm16);
+                            }
+                            if (!wrote_cv) {
+                                if (moe_combine_dm16)
+                                    moe_combine16(reinterpret_cast<const uint16_t*>(m.Dm), m.slot_dev, m.w, m.shared, m.sg, m.bo, T, m.cs);
+                                else
+                                    moe_combine(m.Dm, m.slot_dev, m.w, m.shared, m.sg, m.bo, T, m.cs, nullptr);
+                            }
+                        }
+                        if (!wrote_cv && win) {
+                            wrote_cv = gr_write_cvec_norm_rs_inject(
+                                m.R, m.bo, inj_cur, HC, cv_dir + l * N, cv_s + l, cv_on, strata::kernels::cvec().mode,
+                                (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs, m.xn16,
+                                inj_alt, T, m.cs, m.xn16_lo, ldx, xf16);
+                            if (wrote_cv) { std::swap(inj_cur, inj_alt); inj_ready = true; }
+                        }
+#endif
+                        if (!wrote_cv) {
+                            gr_write_cvec_norm_rs(m.R, m.bo, inj_cur, HC, cv_dir + l * N, cv_s + l, cv_on,
+                                                  strata::kernels::cvec().mode, (const float*) wnn->data, EPS, m.grs, m.xn16,
+                                                  T, m.cs, m.xn16_lo, ldx, xf16);
+                        }
+                    }
                     normed = true;
                 } else if (wnn) {
                     bool wrote = false;
