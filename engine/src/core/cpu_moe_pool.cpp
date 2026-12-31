@@ -222,6 +222,9 @@ void CpuMoeMissPool::configure(const CpuMoeActivationPlan& plan, double link_gbs
     reprobe_countdown_= 0;
     reprobe_interval_ = 256;
     prev_hybrid_frac_ = clamp01(plan.initial_pcie_frac < 0.99 ? plan.initial_pcie_frac : 0.55);
+    watch_            = false;
+    ref_us_           = 0.0;
+    slowdown_         = 1.0;
 }
 
 int CpuMoeMissPool::current_pcie_num() const noexcept {
@@ -235,14 +238,40 @@ void CpuMoeMissPool::mark(double ms_run, int64_t jobs) noexcept {
 
 void CpuMoeMissPool::force_share(double pcie_frac) noexcept {
     calib_on_ = false;
+    watch_ = false;
     cur_pcie_frac_ = clamp01(pcie_frac);
+}
+
+// The calibration is over: the share stays, and with STRATA_PCIE_RECALIB the cost at this share is watched.
+void CpuMoeMissPool::settle() noexcept {
+    calib_on_ = false;
+    watch_ = recalib_;
+    ref_us_ = 0.0;
+    slowdown_ = 1.0;
+}
+
+// One reading of the settled split.  Its reference is the first reading AFTER the last share change: the cost per
+// expert also depends on how many experts a layer leaves to the CPU, so a cost read at another share says nothing.
+void CpuMoeMissPool::watch_reading(double tc_us) noexcept {
+    if (!(tc_us > 1.0)) return;
+    if (ref_us_ <= 0.0) { ref_us_ = tc_us; return; }
+    slowdown_ = kSlowdownKeep * slowdown_ + (1.0 - kSlowdownKeep) * (tc_us / ref_us_);
+    if (slowdown_ <= kSlowdownBand && slowdown_ >= 1.0 / kSlowdownBand) return;
+    const double ceiling = (discrete_ && !defaults_026_) ? thr_.share_ceiling : strata::kPcieCeilingShipped;
+    const auto share = [&](double us) { return strata::pcie_share_for(link_gbs_, blob_bytes_ / (us * 1e-6) / 1e9, ceiling, k_rule_on_); };
+    if (std::fabs(share(ref_us_ * slowdown_) - share(ref_us_)) < 0.025) return;   // the rule gives the same share
+    watch_ = false;
+    calib_on_ = true;
+    updates_ = 0;
+    slow_dma_streak_ = 0;
+    reprobe_interval_ = 256;
 }
 
 double CpuMoeMissPool::on_window(double ms_run, int64_t jobs, double cur_frac,
                                  double* out_tc_us, double* out_cpu_gbs,
                                  bool* out_dma_won, int active_batch_rows) noexcept {
     if (out_dma_won != nullptr) *out_dma_won = false;
-    if (!calib_on_) return -1.0;
+    if (!calib_on_ && !watch_) return -1.0;
 
     // A10 (#11311): when settled on pure DMA after 2 slow readings, count down 256..1024 windows
     // and then temporarily restore the previous hybrid share for 12 windows to test whether CPU recovered.
@@ -275,7 +304,7 @@ double CpuMoeMissPool::on_window(double ms_run, int64_t jobs, double cur_frac,
     const int first_win = (batch_slots_ >= 2 || active_batch_rows >= 4) ? 8 : 12;
     const int later_win = (batch_slots_ >= 2 || active_batch_rows >= 4) ? 32 : 48;
     const int need_win = dma_reprobe_trial_ ? 12 : ((updates_ == 0 || slow_dma_streak_ == 1) ? first_win : later_win);
-    const bool cpu_stalling = (!dma_reprobe_trial_ && updates_ == 0 && acc_win_ >= 3 && acc_jobs_ >= 32 && acc_ms_ >= 1500.0);
+    const bool cpu_stalling = (calib_on_ && !dma_reprobe_trial_ && updates_ == 0 && acc_win_ >= 3 && acc_jobs_ >= 32 && acc_ms_ >= 1500.0);
     if (!cpu_stalling) {
         if (acc_win_ < need_win) return -1.0;
 
@@ -288,7 +317,7 @@ double CpuMoeMissPool::on_window(double ms_run, int64_t jobs, double cur_frac,
                 cur_pcie_frac_ = 1.0;
                 return std::fabs(1.0 - cur_frac) < 0.025 ? -1.0 : 1.0;
             }
-            if (acc_win_ >= 2000) calib_on_ = false;
+            if (calib_on_ && acc_win_ >= 2000) settle();
             return -1.0;
         }
     }
@@ -299,6 +328,7 @@ double CpuMoeMissPool::on_window(double ms_run, int64_t jobs, double cur_frac,
     acc_jobs_ = 0;
     acc_rows_ = 0;
     acc_win_ = 0;
+    if (watch_) { watch_reading(tc_us); return -1.0; }
     const bool was_trial = dma_reprobe_trial_;
     dma_reprobe_trial_ = false;
     if (!was_trial) ++updates_;
@@ -338,7 +368,7 @@ double CpuMoeMissPool::on_window(double ms_run, int64_t jobs, double cur_frac,
         next_frac = strata::pcie_share_for(link_gbs_, cpu_gbs, ceiling, k_rule_on_);
         next_frac = std::min(ceiling, std::max(thr_.share_floor, next_frac));
         prev_hybrid_frac_ = next_frac;
-        if (!was_trial && updates_ >= 3) calib_on_ = false;
+        if (!was_trial && updates_ >= 3) settle();
     }
 
     if (out_tc_us != nullptr) *out_tc_us = tc_us;
