@@ -82,6 +82,7 @@
 #include "strata/core/conversation_memory.hpp"
 #include "strata/core/conversation_spill.hpp"
 #include "strata/core/park_pool_policy.hpp"
+#include "strata/platform/mem_pressure.hpp"
 #if defined(STRATA_Q4_LITE) && defined(STRATA_Q4_SM120_FILL)
 #include "strata/core/sm120_fill_stats.hpp"
 #include "strata/core/start_fast.hpp"
@@ -22612,6 +22613,7 @@ int main(int argc, char** argv) {
             }
         };
 #endif
+        const strata::platform::ConversationPressure mem_pressure;   // STRATA_PSI_PARK_PCT, STRATA_PSI_SHED (off by default)
         auto park_source = [&](const ParkSource& src, size_t held) -> bool {
             // #2049: parking copies the outgoing conversation's running checkpoints and K/V into host memory, which
             // is a silent stretch of the "request" stage; when the OS has paged that memory out it takes minutes.
@@ -22629,6 +22631,11 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "strata serve: conversation cache: skip parking (%zu tokens, below the %lld "
                                      "minimum; parked=%zu)\n",
                              src.ids.size(), (long long) o.conversation_cache_min_tokens, conversations.size());
+                return true;
+            }
+            if (std::string why; !src.to_disk && mem_pressure.blocks_parking(why)) {   // STRATA_PSI_PARK_PCT
+                std::fprintf(stderr, "strata serve: conversation cache: skip parking (%zu tokens; %s; STRATA_PSI_PARK_PCT)\n",
+                             src.ids.size(), why.c_str());
                 return true;
             }
             // With a park pool, no pool memory is given back (shrink, eviction) while device work could still be pending: the GPU is
@@ -31600,6 +31607,15 @@ int main(int argc, char** argv) {
                                  (long long) kvg.refilled, (long long) kvg.fresh);
                 }
                 break;
+            }
+            if (std::string why; conversations.size() > 0 && mem_pressure.sheds(why)) {   // STRATA_PSI_SHED: one per request
+                strata::core::conversation_park_join();   // (STRATA_PARK_ASYNC: no background copy into an image about to go)
+                if (segpool != nullptr || ckpt_pool.on()) (void) cudaDeviceSynchronize();   // (pool memory goes back, as at a park)
+                if (conversations.evict_oldest()) {
+                    if (pools_budget.idle_bytes() > 0) pools_budget.shrink((size_t) -1);   // the pool's share goes back too
+                    std::fprintf(stderr, "strata serve: conversation cache: dropped the oldest parked conversation, %zu left (%s; "
+                                         "STRATA_PSI_SHED)\n", conversations.size(), why.c_str());
+                }
             }
             // the watchdog watches a request from here until this iteration ends, whichever way it ends
             struct BusyScope {
