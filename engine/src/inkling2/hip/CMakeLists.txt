@@ -91,6 +91,7 @@ add_custom_command(
           "${CMAKE_CURRENT_SOURCE_DIR}/ink_hip_decfuse.hip.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/ink_hip_decfuse_rules.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/ink_hip_fast_rules.h"
+          "${CMAKE_CURRENT_SOURCE_DIR}/ink_hip_splits_rules.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/ink_hip_tree.hip.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/ink_hip_gqa.hip.h"
           "${CMAKE_CURRENT_SOURCE_DIR}/ink_hip_moe_topup.hip.h"
