@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -209,11 +210,12 @@ class OldString(unittest.TestCase):
 
     def test_settings(self):
         self.assertFalse(AL.settings({}).active)
+        folder = os.path.abspath(os.path.join(os.sep, "tmp", "x-ext"))
         s = AL.settings({"STRATA_EDIT_OLDSTRING_CHECK": "note", "STRATA_TEST_BEFORE_DONE": "1",
                          "STRATA_AGENT_COUNTERS": "1", "STRATA_EXTERNALIZE_TOKENS": "2000",
-                         "STRATA_EXTERNALIZE_DIR": "/tmp/x-ext"})
+                         "STRATA_EXTERNALIZE_DIR": folder})
         self.assertEqual((s.oldstring, s.finish_nudge, s.counters, s.externalize_tokens, s.externalize_dir),
-                         ("note", True, True, 2000, "/tmp/x-ext"))
+                         ("note", True, True, 2000, folder))
         self.assertTrue(s.active and s.needs_counters)
         self.assertEqual(AL.settings({"STRATA_EDIT_OLDSTRING_CHECK": "1"}).oldstring, "log")
         self.assertEqual(AL.settings({"STRATA_EXTERNALIZE_TOKENS": "900"}).needs_counters, False)
@@ -249,7 +251,9 @@ class Externalize(unittest.TestCase):
         self.assertLess(len(got), len(text) // 5)
         path = Path(got.split("saved in the file ")[1].split(" - read it")[0])
         self.assertEqual(path.read_text(), text)                        # the whole result, exactly
-        self.assertEqual(oct(path.parent.stat().st_mode & 0o777), "0o700")
+        if os.name != "nt":                                              # Windows has no such mode bits
+            self.assertEqual(oct(path.parent.stat().st_mode & 0o777), "0o700")
+            self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
         # the client's messages and the short result are untouched
         self.assertEqual(msgs[2]["content"], text)
         self.assertEqual(ext.messages[4]["content"], "a b c")
