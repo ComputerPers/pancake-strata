@@ -18,11 +18,12 @@ test('each workspace row has a New chat button that starts a chat in that worksp
 });
 
 test('three actions on a workspace row sit side by side, not on top of each other', () => {
-  const css = src('styles/liquid.css').replace(/\r\n/g, '\n');
-  const right = n => Number(new RegExp(`\\.ws__row > \\.st-btn--icon:nth-last-child\\(${n}\\) \\{\\n  right: (\\d+)px;`).exec(css)?.[1]);
-  const spots = [2, right(2), right(3)];            // Remove (last), Rename, New chat; a button is 28px wide
-  assert.deepEqual(spots, [2, 30, 58]);
-  assert.ok(spots[1] - spots[0] >= 28 && spots[2] - spots[1] >= 28, 'each button clears the next');
+  const css = src('styles/liquid.css');
+  // the three buttons are laid out by one flex row, so none can cover another (they used to be placed by hand with `right:`)
+  assert.match(css, /^\.ws__actions \{[^}]*\bgap: 1px;/m);
+  assert.match(css, /^\.ws__row:hover \.ws__actions,\n\.ws__row:focus-within \.ws__actions \{\n  display: flex;/m);
+  assert.doesNotMatch(css, /\.ws__(row|actions)[^{}]*\.st-btn--icon[^{}]*\{[^}]*position: absolute/);
+  assert.match(src('app/Sidebar.tsx'), /<div className="ws__actions"><IconBtn name="new-chat"[^\n]*<IconBtn name="pencil"[^\n]*<IconBtn name="x"[^\n]*<\/div><\/div>/, 'New chat, Rename and Remove are in that row');
 });
 
 test('the chat is started in the active workspace (the rule the button relies on)', () => {
