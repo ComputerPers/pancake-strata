@@ -35,6 +35,16 @@ class Parameters(unittest.TestCase):
         for params in ({"type": "object"}, {"type": "object", "properties": props, "additionalProperties": False}):
             self.assertIsNotNone(spec(params=params), params)
 
+    def test_a_conditional_part_that_adds_a_name_is_not_held(self):
+        top = {"type": "object", "properties": {"cmd": {"type": "string"}}, "if": {"required": ["cmd"]}}
+        more = {"properties": {"cwd": {"type": "string"}}}
+        for part in ({"then": more}, {"else": more}, {"dependentSchemas": {"cmd": more}}, {"dependencies": {"cmd": more}},
+                     {"then": {"$ref": "#/$defs/A"}}, {"then": {"then": more}}):
+            self.assertIsNone(spec(params={**top, **part}), part)
+        for part in ({"then": {"required": ["cmd"]}}, {"else": {"properties": {"cmd": {"const": "a"}}}},
+                     {"dependencies": {"cmd": ["cmd"]}}):
+            self.assertIsNotNone(spec(params={**top, **part}), part)
+
 
 if __name__ == "__main__":
     unittest.main()

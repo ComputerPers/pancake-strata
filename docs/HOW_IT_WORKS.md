@@ -138,7 +138,7 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   - `STRATA_TUNE`, `STRATA_CONV_ROUTE` and `STRATA_THINKING_POLICY`: rwkeyes, upstream PRs #5516 and #5512.
   - `STRATA_CONTEXT_DEDUP`: ContextPilot (University of Edinburgh), commit b4c80327, Apache-2.0; licence text:
     `notices/CONTEXTPILOT-APACHE-2.0.txt`.
-- Fixes carried over from pancake's older branches (all MIT):
+- Fixes carried over from pancake's older branches, each from a fork of Strata:
   - The token of a logits row that is all NaN, and the lower bound of `--hybrid-rows`, in `strata-q36`:
     [DamirLukina88/Strata](https://github.com/DamirLukina88/Strata), commit d5ba8b3333.
   - Freeing the verify graphs of more than 8 rows when VRAM runs out (8-row builds):

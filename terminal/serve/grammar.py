@@ -47,6 +47,23 @@ def _parameters(fn: dict):
     return fn["parameters"] if fn.get("parameters") is not None else fn.get("input_schema")
 
 
+def _branch_names(params: dict) -> bool:
+    """A conditional part (then, else, dependentSchemas, dependencies) that can give the arguments a name `properties`
+    does not hold, or is open or nested itself.  One that only constrains declared names gives none."""
+    declared = params.get("properties")
+    declared = set(declared) if isinstance(declared, dict) else set()
+    parts = [params.get("then"), params.get("else")]
+    for key in ("dependentSchemas", "dependencies"):
+        if isinstance(params.get(key), dict):
+            parts += params[key].values()
+    for part in parts:
+        if isinstance(part, dict):
+            names = part.get("properties")
+            if (isinstance(names, dict) and not set(names) <= declared) or _unheld({**part, "type": "object"}):
+                return True
+    return False
+
+
 def _unheld(params) -> bool:
     """Arguments the engine's tool grammar cannot hold: it allows exactly the declared properties of one plain object, so
     a $ref, a combinator, another type, patternProperties or additionalProperties that takes others would make it refuse
@@ -58,7 +75,7 @@ def _unheld(params) -> bool:
     if params.get("type") not in (None, "object"):
         return True
     extra = params.get("additionalProperties")
-    return extra is True or isinstance(extra, dict)
+    return extra is True or isinstance(extra, dict) or _branch_names(params)
 
 
 def _choice(tool_choice, names: set):
