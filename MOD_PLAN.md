@@ -17,6 +17,12 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 
 Checks on 2027-01-01, no speed figures: Flash-Next build 62 of 64 tests. The two others are `hip_gdn_rec_head` with `STRATA_GDN_PP=3`, known since 12-31. Python: 351 test files, 12 fail, the same 12 as on main. Qwen4 build 29 of 33, the build with the three compile options 11 of 13; what fails was known before or sits in code the ports do not touch (T-2521). A real save and restore is exact with the session switches off and on, only SNAP_STATE_F16_DISK changes the answer, as declared (T-2522).
 
+**Where it stands, 2027-01-01 morning.** Both pull requests are in the fork's main: #50 (a1bb5afad) and #51 (9d59c040b). Steps 1 and 2 of the list below are done. How it was done, the faults found and what did not work: pancake-docs/research/port-night-2027-01-01.md.
+- Running: the rest of step 3, then the final tuning (step 6) for Qwen4, Inkling, Ornith, Qwen3.6 and Agnes. Flash-Next follows, Mistral is last.
+- Dense MMQ on Qwen3.6 was measured again on this base: prompt +48 % at 32K and +35 % at 64K on top of flash attention, quality PASS (T-2527). The tuning of Qwen3.6 and Ornith tries it.
+- For step 9, ten small repairs of faults that upstream has too are prepared (branches `up/*`), with their texts. Before they are sent: run their tests on the branch and on plain upstream main, and the source check `tools/check_no_ggml.py --sources`.
+- perf_guard had no run for these two merges: there is no stored Qwen4 baseline for 0.2.48 yet (item 6 below). The tuning runs give it.
+
 **Forgotten, found in this check**
 1. The branch audit skipped the branches of 12-29 to 12-31. Ported on 2027-01-01 (`port-rest-dec`): DRAFT_VFILE_CURSOR, COPY_LANE, ROUTE_MEM, FS_RING_ROUTER, ARENA_LOCK_FIRST, ARENA_PIN_SLICE_MIB, PCIE_RECALIB, WARM_JOIN, VRAM_LIMIT_MIB, IQ256_GEMM, PF_CVEC_FUSE_TOK, GDN_REC_XOR, WMMA_SMALL_T, PCIE_SKIP_EMPTY. MTP_LOOKUP_HOLD, HIP_GFX11_DPP and EXPERT_GFX11 are covered by newer switches (MTP_LOOKUP_SKIP, HIP_DPP_SHFL, HIP_IQ_DOWN_SUB8). TOOL_GUARD needs no port: main has the fuller `--grammar on`.
 2. VOID, not negative: GDN_REC_XOR and WMMA_SMALL_T never engaged in T-2469. Cause found: GDN_CHUNKED=2 takes every chunk of 64 tokens or more first, and prompt pieces of up to `--short-read` tokens (64) never reach the matrix cores. They need a real run with `STRATA_GDN_CHUNKED=0` and with `--short-read 8`; the log now says whether they ran.

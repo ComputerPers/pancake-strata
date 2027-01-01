@@ -29,13 +29,16 @@ To use them: `winners` in [bench/pancake/profile-qwen4-gfx1100.json](bench/panca
   `python tools/perf_guard.py run --model NAME --exe ENGINE`, and is merged on exit code 0 only
 - [MOD_PLAN.md](MOD_PLAN.md): the plan; [TEST_LEDGER.md](TEST_LEDGER.md): all measurements;
   [negative results](pancake-docs/research/negative-results-2026-12-31.md): what did not work;
-  [audit of the old branches](pancake-docs/research/old-branches-audit-2027-01-01.md): where each option of the earlier fork went
+  [audit of the old branches](pancake-docs/research/old-branches-audit-2027-01-01.md): where each option of the earlier fork went;
+  [the port of 2027-01-01](pancake-docs/research/port-night-2027-01-01.md): steps, faults found, what did not work
 
 ## In work
 
 | model | state |
 |---|---|
 | Agnes 3.1 Flash | runs: build with `-DSTRATA_GEOMETRY=agnes31`. With its own MTP layer and the Qwen4 settings: code 167, 8K prompt 167, edit 290 tok/s, long prompts about 5,000 tok/s (RX 7900 XT). Those settings PASS the quality check on this model twice. Packed by hand, no catalog entry; upstream PR #12908 |
+| All models: levels exact, balanced, performance | every option of the earlier fork is in main since 2027-01-01, all off by default. Which of them go into which level on the RX 7900 XT is being measured |
+| Qwen3.6-35B-A3B | dense MMQ on top of flash attention: prompt 2,286 tok/s at 32K and 1,649 at 64K (1,076 and 683 with the engine defaults), quality PASS. Build with `-DSTRATA_MMQ=ON`, set `STRATA_DENSE_MMQ=1`; not in a level yet |
 | Mistral 5 Nano (NemoChonk) | upstream already runs it on AMD; baseline on the RX 7900 XT is next |
 
 ## The earlier fork
