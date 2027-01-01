@@ -205,6 +205,7 @@ bool conversation_session_zero_prefix(SessionState& s, const ModelGeometry& g, i
 #include "strata/program/adapt_decay.hpp"
 #include "strata/program/kmiss_tier.hpp"   // STRATA_ADAPT_KMISS (LEADS.md Z14, MOD_PLAN item 14)
 #include "strata/program/prompt_tail.hpp"   // STRATA_PROMPT_TAIL (LEADS.md Part Q2)
+#include "strata/program/late_refill.hpp"   // STRATA_REFILL_OVERLAP
 #include "strata/program/swap_budget.hpp"   // STRATA_ADAPT_SWAPS_AUTO (MOD_PLAN item 53)
 #include "strata/program/batch_direct_slot.hpp"
 #if defined(STRATA_Q4_LITE)
@@ -24589,6 +24590,62 @@ int main(int argc, char** argv) {
         // STRATA_ADAPT_CHECKRES=1 reads the tables back at each launch and compares them with the host's.
         const bool piped_groups = o.batch > 0 && o.batch_groups > 1 && !stages.empty();
         const bool serial_windows = !pipe && !piped_groups;
+        // STRATA_REFILL_OVERLAP (opt-in; include/strata/program/late_refill.hpp): the slots a prompt borrowed come back beside
+        // the first decode windows, in parts.  `late_parts` holds what is still out; while it is not empty the adaptive tier
+        // rests, and whoever moves slots (adapt_quiesce) or takes the next request has all of it back first (late_finish).
+        struct LatePart {
+            std::vector<strata::program::late_refill::Row> rows;
+            int64_t due = 0;
+            cudaEvent_t ev = nullptr;
+        };
+        std::vector<LatePart> late_parts;
+        int64_t late_windows = 0;   // decode windows since the prompt whose slots are out
+        const strata::program::late_refill::Config late_cfg = strata::program::late_refill::config(
+            ::strata::program::RuntimeConfig::value("STRATA_REFILL_OVERLAP"), ::strata::program::RuntimeConfig::value("STRATA_REFILL_TRANCHES"),
+            ::strata::program::RuntimeConfig::value("STRATA_REFILL_HEAD"), ::strata::program::RuntimeConfig::value("STRATA_REFILL_HEAD_MIN"));
+        const bool late_on = [&] {
+            if (!late_cfg.on()) return false;
+            bool tp2 = false;
+#ifdef STRATA_Q4_TP2
+            tp2 = tp2_active;
+#endif
+            const char* off = multi_gpu || !stages.empty() || tp2 ? "more than one GPU"
+                            : peer.valid() || remote_opt ? "a second card holds experts"
+                            : o.batch > 0 ? "--batch"
+                            : !serial_windows ? "--pipeline-windows"
+                            : src.complement_ready() ? "the resident RAM mode"
+                            : drive.d.fetch_admit > 0 ? "STRATA_ADAPT_FETCH changes the cache during a window"
+                            : xcache.sealed() ? "the cache's slots are not rewritten in this run"
+                            : pf_parts.empty() ? "the prompt path has its own buffers and borrows no slot" : nullptr;
+            if (off != nullptr) {
+                std::fprintf(stderr, "strata serve: STRATA_REFILL_OVERLAP: off (%s)\n", off);
+                return false;
+            }
+            std::fprintf(stderr, "strata serve: STRATA_REFILL_OVERLAP=%lld: the cache slots a prompt borrowed come back beside the decode "
+                                 "windows, in %lld parts, one every %lld windows (until then their experts run on the CPU, which rounds "
+                                 "differently)\n", (long long) late_cfg.windows, (long long) late_cfg.parts, (long long) late_cfg.windows);
+            if (late_cfg.head > 0)
+                std::fprintf(stderr, "strata serve: STRATA_REFILL_HEAD=%lld: the most used of them before the first token, after prompts that "
+                                     "read at least %lld tokens\n", (long long) late_cfg.head, (long long) late_cfg.head_min);
+            return true;
+        }();
+        // the parts that are due (`all`: every one) are waited for and join the tables; the GPU reads the tables between windows only
+        auto late_join = [&](bool all) -> bool {
+            bool ok = true, any = false;
+            while (!late_parts.empty() && (all || late_parts.front().due <= late_windows)) {
+                LatePart& t = late_parts.front();
+                if (cudaEventSynchronize(t.ev) != cudaSuccess) {
+                    std::fprintf(stderr, "strata serve: STRATA_REFILL_OVERLAP: a refill copy failed: %s\n", cudaGetErrorString(cudaGetLastError()));
+                    ok = false;
+                } else {
+                    for (const auto& [i, slot] : t.rows) host_res[(size_t) i] = slot;
+                    any = true;
+                }
+                cudaEventDestroy(t.ev);
+                late_parts.erase(late_parts.begin());
+            }
+            return (!any || res_upload() == cudaSuccess) && ok;
+        };
         bool has_pinned_source = false;
         if (!drive.d.usage.empty() && srcp != nullptr) {
             for (int64_t l = 0; l < g.n_layers && !has_pinned_source; ++l)
@@ -24793,6 +24850,7 @@ int main(int argc, char** argv) {
         // the VRAM tier follows the conversation (the same rule as the speculative loop below)
         auto adapt = [&](const std::vector<float>& usage_all) -> bool {
             if (!pending.empty()) return true;   // the previous swaps are still in flight
+            if (!late_parts.empty()) return true;   // STRATA_REFILL_OVERLAP: a lent expert looks like a miss until its slot is back
             std::vector<float> usage_masked;
             if (tmiss.on()) { usage_masked = usage_all; tmiss.mask(usage_masked); }   // STRATA_TIER_MISS_BUDGET (the peers and helpers keep the real counts)
             const std::vector<float>& usage_snap = tmiss.on() ? usage_masked : usage_all;
@@ -25482,7 +25540,7 @@ int main(int argc, char** argv) {
                 if (a_err.load()) return false;
                 switch (astate) {
                 case AState::Idle:
-                    if (drain || tier_rests() || a_win - a_last < (int64_t) o.adapt_every) return true;
+                    if (drain || tier_rests() || !late_parts.empty() || a_win - a_last < (int64_t) o.adapt_every) return true;
                     a_last = a_win;
                     ++a_rounds;
                     a_t0 = Clock::now();
@@ -25623,6 +25681,7 @@ int main(int argc, char** argv) {
             }
 #endif
             apply_pending(true);
+            if (!late_parts.empty() && !late_join(true)) a_err = true;   // STRATA_REFILL_OVERLAP
             if (!adapt_tick(true)) {   // a failed round still has copies in flight: they land before any slot moves
                 a_err = true;
                 if (ajob) ajob->wait();
@@ -31742,6 +31801,10 @@ int main(int argc, char** argv) {
                                  "adapt_decay, adapt_min_gain, spec_min_p, pcie_frac, prompt_cache, prompt_cache_every, short_read\n");
         for (;;) {
             line_drain_ms = 0.0;
+            if (!late_parts.empty() && !late_join(true)) {   // STRATA_REFILL_OVERLAP: a short answer ended before its slots were all back
+                std::printf("ERR refilling a lent slot failed\n");
+                return 1;
+            }
             park_cls = live_cls;   // STRATA_CLASS_POLICY: what the main session holds now is what the next park saves
             strata::core::manifest::instance().flush_if_dirty("request");   // STRATA_MANIFEST: what the last request added (a no-op when off)
             // Between requests (nothing in flight): the park pools' upkeep, which the park and the prompt read leave alone
@@ -35742,6 +35805,77 @@ int main(int argc, char** argv) {
                 }
                 return true;
             };
+            // STRATA_REFILL_OVERLAP: the refill at the prompt's end.  What must be back before the first token (STRATA_REFILL_HEAD, a slot
+            // the prompt never wrote, the boundary slot, an expert that is not in pinned RAM) goes through `refill`; the rest is
+            // queued on the adaptive tier's stream, and late_join puts it into the tables between the decode windows.
+            auto refill_late = [&](std::string& e, int64_t read) -> bool {
+                constexpr size_t kLateMin = 64;   // fewer slots than this are back in a few milliseconds
+                if (!late_on || pf_parts.size() != 1 || pf_parts[0].cache != &xcache || pf_parts[0].sp == nullptr ||
+                    pf_parts[0].lent.size() < kLateMin)
+                    return refill(e);
+                PfPart& p = pf_parts[0];
+                std::vector<strata::program::late_refill::Row> rows(p.lent.begin(), p.lent.end()), late;
+                strata::program::late_refill::order(rows, drive.d.usage);
+                const size_t head = read >= late_cfg.head_min ? (size_t) late_cfg.head : 0;
+                const uint8_t* const base = p.first_now >= 0 ? p.cache->device_slot(p.first_now) : nullptr;
+                p.lent.clear();
+                for (size_t j = 0; j < rows.size(); ++j) {
+                    const auto [i, slot] = rows[j];
+                    bool now = j < head || slot == p.first_now || !srcp->pinned(i / g.n_expert, i % g.n_expert);
+                    if (!now && base != nullptr && slot > p.first_now) {   // never written: refill_issue only marks it resident again
+                        const uint64_t lo = (uint64_t) (p.cache->device_slot(slot) - base);
+                        now = !p.sp->borrow_slot_touched(lo, lo + (uint64_t) p.cache->slot_capacity(slot));
+                    }
+                    if (now) p.lent.emplace_back(i, slot);
+                    else late.push_back(rows[j]);
+                }
+                const strata::core::OnDevice on(p.dev);
+                if (!p.sp->idle(e)) return false;   // nothing of the prompt writes its buffers any more
+                const size_t n_now = p.lent.size();
+                if (n_now > 0) {
+                    if (!refill(e)) return false;
+                } else {
+                    if (!refill_one(p, e)) return false;
+                    p.sp->reset_borrow_tracking();
+                    p.lent_chunk = 0;
+                }
+                late_windows = 0;
+                for (const auto& pt : strata::program::late_refill::parts(late.size(), late_cfg)) {
+                    LatePart t;
+                    t.due = pt.due;
+                    t.rows.assign(late.begin() + (std::ptrdiff_t) pt.lo, late.begin() + (std::ptrdiff_t) pt.hi);
+                    for (const auto& [i, slot] : t.rows) {
+                        const int64_t l = i / g.n_expert, x = i % g.n_expert;
+#if defined(STRATA_HAVE_Q4S)
+                        const auto& rlay = strata::kernels::cpu::expert_layout();
+                        if (rlay.sk) {
+                            strata::core::BlobPart bp[3];
+                            const int np = srcp->blob_parts(l, x, bp);
+                            if (np <= 0 || !p.cache->fill_slot_parts(slot, bp, np, adapt_stream, e)) return false;
+                            continue;
+                        }
+                        const int64_t nb = (int64_t) rlay.blob_bytes(l, x);
+#else
+                        const int64_t nb = (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(l);
+#endif
+                        const uint8_t* b = srcp->blob_stable(l, x);
+                        if (b == nullptr || !p.cache->fill_slot(slot, b, adapt_stream, e, nb)) return false;
+                        srcp->note_async_read(b, adapt_stream);   // #1237
+                    }
+                    if (cudaEventCreateWithFlags(&t.ev, cudaEventDisableTiming) != cudaSuccess ||
+                        cudaEventRecord(t.ev, adapt_stream) != cudaSuccess) {
+                        e = std::string("STRATA_REFILL_OVERLAP: ") + cudaGetErrorString(cudaGetLastError());
+                        return false;
+                    }
+                    late_parts.push_back(std::move(t));
+                }
+                if (trace) {
+                    std::fprintf(stderr, "strata trace: late refill: %zu slots back before the first token, %zu beside the windows in %zu parts\n",
+                                 n_now, late.size(), late_parts.size());
+                    std::fflush(stderr);
+                }
+                return true;
+            };
             // lend the slots `tokens` batched prompt tokens need: the prompt path's buffers for min(chunk, tokens
             // rounded up to 256), laid out in the last of the slots it may borrow - per participant, out of that
             // participant's own cache, and marking only that participant's own layers
@@ -38301,7 +38435,7 @@ int main(int argc, char** argv) {
                 }
                 co_set.clear();
             }
-            if (!refill(err)) {
+            if (!(cancelled || shared_kv_oom_abort ? refill(err) : refill_late(err, n - resume))) {
                 std::printf("ERR refilling a lent slot failed: %s\n", err.c_str());
                 return 1;
             }
@@ -41287,6 +41421,13 @@ int main(int argc, char** argv) {
                 // #463: the previous adapt round's copies land first - with a non-blocking query, whether a swapped-in
                 // expert ran on the GPU or the CPU (they round differently) depended on the copy's timing
                 // (STRATA_ADAPT_NOWAIT=1: 0.1.37's non-blocking query, the A/B)
+                if (!late_parts.empty()) {   // STRATA_REFILL_OVERLAP: the part this window's turn has come for
+                    if (!late_join(false)) {
+                        std::printf("ERR refilling a lent slot failed\n");
+                        return 1;
+                    }
+                    ++late_windows;
+                }
                 const Clock::time_point taw0 = Clock::now();
                 const bool asw_skip = first_window || merged || tier_rests();   // the session's tier choice counts steady decode windows only
                 double asw_wait_ms = 0;
