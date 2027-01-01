@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "ink_hip_fast_rules.h"
 #include "strata/hip_uma_guard.hpp"
 
 namespace strata::inkling2::hip {
@@ -23,10 +24,17 @@ namespace strata::inkling2::hip {
 struct StrixHaloCfg {
     bool enabled = false;        // Master switch (STRATA_INK_STRIXHALO=1) AND real-card gate passed
     bool exact_mode = false;     // STRATA_INK_STRIXHALO_EXACT=1 -> forces ALL lossy paths OFF (bit-exact to OFF)
-    bool gfx11_fast = false;     // STRATA_INK_GFX11_FAST=1 on gfx1100..gfx1103: the fused SWA prefill attention on a card that is not a Strix Halo
+    bool gfx11_fast = false;     // STRATA_INK_GFX11_FAST=1 or a STRATA_INK_FAST_<NAME>=1 on gfx1100..gfx1103: parts of the fast set on a card that is not a Strix Halo
+    unsigned fast_bits = 0;      // ... which ones (fastset::k*); 0 without gfx11_fast
     bool default_set = false;    // STRATA_INK_STRIXHALO unset: the release default for a verified gfx1151 (fused SWA prefill attention only); =1 is the full FAST set, =0 turns everything off
     bool fused_ctrl = true;      // the fused loop controllers (B <= 16) run whenever this state exists; off only for STRATA_INK_Q8_TRUNK=1 alone, which changes nothing but the trunk weights
     bool q8t_rows = false;       // STRATA_INK_Q8_TRUNK=1 on gfx1100..gfx1103: the Q8_G32 kernels are row-independent, so verify windows that run in exact-rows mode read the Q8 copy as well
+
+    // The fused prefill attention per visit kind, and the non-blocking flush: one choice each on a Strix Halo, two bits and one of the fast set on gfx110x.
+    bool attn_fused(bool is_swa) const noexcept { return is_swa || !gfx11_fast ? swa_fused : (fast_bits & fastset::kAttnGlobal) != 0u; }
+    bool flush_nonblocking() const noexcept { return !gfx11_fast || (fast_bits & fastset::kFlush) != 0u; }
+    // This state only carries gfx110x parts (the fast set, the Q8 trunk): the generic decode and verify attention of those cards runs, so STRATA_INK_GQA_SHARED may replace it
+    bool gfx110x_parts() const noexcept { return gfx11_fast || q8t_rows; }
 
     // Lossless / exact-safe workstreams (enabled in both Exact and Fast modes unless overridden)
     bool slab_arena = false;     // WS1: 256 MiB UmaSlabArena spanning carveout hipMalloc + WDDM mapped slabs
@@ -174,7 +182,14 @@ inline bool gfx110x_switch(const char* name, const char* v, int dev) noexcept {
                  name, dev, dp.gcnArchName, dp.integrated);
     return false;
 }
-inline bool gfx11_fast_requested(int dev) noexcept { return gfx110x_switch("STRATA_INK_GFX11_FAST", std::getenv("STRATA_INK_GFX11_FAST"), dev); }
+// The parts of the fast set that are asked for and that this card takes (fastset::k* bits).
+inline unsigned gfx11_fast_bits(int dev) noexcept {
+    const char* bundle = std::getenv("STRATA_INK_GFX11_FAST");
+    const unsigned bits = fastset::fast_bits(bundle, std::getenv("STRATA_INK_FAST_CHUNK"), std::getenv("STRATA_INK_FAST_ATTN_SWA"), std::getenv("STRATA_INK_FAST_ATTN_GLOBAL"),
+                                             std::getenv("STRATA_INK_FAST_LOOPCTRL"), std::getenv("STRATA_INK_FAST_FLUSH"));
+    if (bits == 0u) return 0u;
+    return gfx110x_switch(fastset::flag_on(bundle) ? "STRATA_INK_GFX11_FAST" : "STRATA_INK_FAST_<NAME>", "1", dev) ? bits : 0u;
+}
 
 }  // namespace detail
 
@@ -182,16 +197,18 @@ inline bool gfx11_fast_requested(int dev) noexcept { return gfx110x_switch("STRA
 // Returns an all-false StrixHaloCfg with ZERO HIP calls when STRATA_INK_STRIXHALO is unset/0.
 inline StrixHaloCfg query_strixhalo_cfg(int dev, bool ep2_active = false, int peer_dev = -1) noexcept {
     StrixHaloCfg cfg{};
-    // STRATA_INK_GFX11_FAST: this state carries the fused SWA prefill attention, the fused loop controllers, the non-blocking flush and a fixed prefill
-    // chunk; every other Strix Halo part stays off.  Never with the two-GPU split.
+    // STRATA_INK_GFX11_FAST: this state carries the fused prefill attention, the fused loop controllers, the non-blocking flush and a fixed prefill
+    // chunk (STRATA_INK_FAST_<NAME>: the named ones of these); every other Strix Halo part stays off.  Never with the two-GPU split.
     const bool want_q8t = !ep2_active && detail::gfx110x_switch("STRATA_INK_Q8_TRUNK", std::getenv("STRATA_INK_Q8_TRUNK"), dev);
-    if (!ep2_active && detail::gfx11_fast_requested(dev)) {
+    if (const unsigned fast = ep2_active ? 0u : detail::gfx11_fast_bits(dev); fast != 0u) {
         cfg.enabled = true;
         cfg.gfx11_fast = true;
+        cfg.fast_bits = fast;
         cfg.default_set = true;       // no Strix Halo banner
         cfg.wddm_flush_stride = -1;   // leave the shipped flush stride alone
-        cfg.swa_fused = true;
-        cfg.prefill_chunk = detail::env_int("STRATA_INK_GFX11_CHUNK", 2048, 64, 16384);
+        cfg.swa_fused = (fast & fastset::kAttnSwa) != 0u;
+        cfg.fused_ctrl = (fast & fastset::kLoopCtrl) != 0u;
+        if ((fast & fastset::kChunk) != 0u) cfg.prefill_chunk = detail::env_int("STRATA_INK_GFX11_CHUNK", 2048, 64, 16384);
         if (want_q8t) { cfg.trunk_q8 = true; cfg.q8t_rows = true; }   // the Q8 trunk on top of the fast set
         return cfg;
     }

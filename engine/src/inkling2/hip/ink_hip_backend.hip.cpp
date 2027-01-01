@@ -1119,7 +1119,13 @@ public:
             if (hcfg.prefill_chunk > 0) guard_.max_prefill_chunk = hcfg.prefill_chunk;
             if (hcfg.wddm_flush_stride >= 0) guard_.visit_flush_stride = hcfg.wddm_flush_stride;
             if (hcfg.zen5_l3) pin_zen5_physical_core_high_qos(0);
-            if (hcfg.gfx11_fast)
+            if (hcfg.gfx11_fast && hcfg.fast_bits != fastset::kAll)
+                std::fprintf(stderr, "[ink-halo] STRATA_INK_FAST_<NAME> on %s (%s): CHUNK=%d (prefill chunk=%d) ATTN_SWA=%d ATTN_GLOBAL=%d (fp16 WMMA flash kernel) LOOPCTRL=%d (fused loop controllers) "
+                                     "FLUSH=%d; %s\n",
+                             mem_info_.device_name, mem_info_.arch_name, (int)((hcfg.fast_bits & fastset::kChunk) != 0u), guard_.max_prefill_chunk,
+                             (int)((hcfg.fast_bits & fastset::kAttnSwa) != 0u), (int)((hcfg.fast_bits & fastset::kAttnGlobal) != 0u), (int)((hcfg.fast_bits & fastset::kLoopCtrl) != 0u),
+                             (int)((hcfg.fast_bits & fastset::kFlush) != 0u), fastset::fast_bits_exact(hcfg.fast_bits) ? "the same output bits" : "lossy, not bit-exact");
+            else if (hcfg.gfx11_fast)
                 std::fprintf(stderr, "[ink-halo] STRATA_INK_GFX11_FAST=1 on %s (%s): fused SWA prefill attention (fp16 WMMA flash kernel, not bit-exact), fused loop controllers, prefill chunk=%d\n",
                              mem_info_.device_name, mem_info_.arch_name, hcfg.prefill_chunk);
             if (!hcfg.default_set) std::fprintf(stderr,
@@ -1168,7 +1174,7 @@ public:
         if (const char* e = std::getenv("STRATA_INK_GQA_SHARED"); e != nullptr && e[0] == '1' && e[1] == '\0') {
             const char* a = mem_info_.arch_name;
             const bool gfx11 = std::strncmp(a, "gfx110", 6) == 0 && a[6] >= '0' && a[6] <= '3';
-            gqa_shared_ = gfx11 && r9700_ == nullptr && halo_ == nullptr && c_.n_head == 3 * c_.n_kv && c_.head_dim == 128;
+            gqa_shared_ = gfx11 && r9700_ == nullptr && (halo_ == nullptr || halo_->cfg.gfx110x_parts()) && c_.n_head == 3 * c_.n_kv && c_.head_dim == 128;
             std::fprintf(stderr, gqa_shared_ ? "[ink-hip] STRATA_INK_GQA_SHARED=1: global-visit attention of a one-token step and of a tree-verify window reads each K/V token once "
                                                "for the 3 query heads of a group (and up to 4 rows); not bit-exact (reduction order)\n"
                                              : "[ink-hip] STRATA_INK_GQA_SHARED=1 is taken on the generic gfx1100..gfx1103 path with 24 q / 8 kv heads of 128 only: off\n");
@@ -2872,7 +2878,7 @@ public:
         if (halo_) {
             if (halo_->cfg.pld) halo_->pld.resize(max_slots_);
             halo_->slot_ewma_acc.assign(max_slots_, 2.0f);
-            if (halo_->cfg.swa_fused && c_.d_rel <= 16) {
+            if ((halo_->cfg.attn_fused(true) || halo_->cfg.attn_fused(false)) && c_.d_rel <= 16) {
                 halo_->rel_proj_f16.resize(c_.n_phys);
                 const size_t rpt_bytes = static_cast<size_t>(c_.rel_extent) * 16u * sizeof(half_t);
                 const int rpt_n = c_.rel_extent * 16;
@@ -7795,7 +7801,7 @@ private:
         const int b_qkvrg = (r97_slim && r9700_->q8_trunk_ready) ? std::min(B, 64) : B;
         const int b_ctrl  = (r97_slim && c_.gate_rank == 64 && (D & 63) == 0) ? std::min(B, 64) : B;
         const int b_rbias = ((r97_slim && (r9700_->cfg.gqa4_attn || (r9700_->cfg.fused_rel_attn && max_slots_ == 1))) ||
-                             (halo_ && halo_->cfg.swa_fused && max_slots_ == 1)) ? std::min(B, 64) : B;
+                             (halo_ && halo_->cfg.attn_fused(true) && halo_->cfg.attn_fused(false) && max_slots_ == 1)) ? std::min(B, 64) : B;
         const int b_bx16  = (r97_slim && !ep2_active_ && vram_experts_loaded_ == adj_dir_.size()) ? std::min(B, 64) : B;
         if (!re(sc_slot_ids_, B * 4) || !re(sc_pos_, B * 4) || !re(sc_tok_ids_, B * 4) || !re(sc_img_idx_, B * 4) ||
             !re(sc_want_idx_, B * 4) || !re(sc_grp_slot_, B * 4) || !re(sc_grp_off_, (B + 1) * 4) || !re(sc_grp_tok_, B * 4) ||
@@ -9082,7 +9088,7 @@ private:
                  ip < static_cast<int>(r9700_->q8_wo.size()) && r9700_->q8_wo[ip].ready);
             bool r9700_pf_quant_aout = false;
             const bool fuse_r9700_kv_sconv = (use_r9700_gqa4_dec && all_distinct_slots && rec_slot < 0);
-            const bool use_halo_fused_attn = (halo_ && halo_->cfg.swa_fused && is_contiguous_single_slot && B >= 64 &&
+            const bool use_halo_fused_attn = (halo_ && halo_->cfg.attn_fused(is_swa) && is_contiguous_single_slot && B >= 64 &&
                                               c_.head_dim == 128 && c_.d_rel <= 16 &&
                                               ip < static_cast<int>(halo_->rel_proj_f16.size()) &&
                                               halo_->rel_proj_f16[ip].dev_ptr != nullptr &&
@@ -11420,7 +11426,7 @@ private:
 
             // Periodic TDR/MES flush on heavy prefill batches (skipped during HIP Graph capture!)
             if (!use_graph && B >= 32 && guard_.visit_flush_stride > 0 && (visit % guard_.visit_flush_stride == 0)) {
-                if (halo_) {
+                if (halo_ && halo_->cfg.flush_nonblocking()) {
                     halo_->tdr_slicer.kick_nonblocking(stream_);
                 } else if (!hip_ok(hipStreamSynchronize(stream_), "tdr visit flush", err)) {
                     return false;
