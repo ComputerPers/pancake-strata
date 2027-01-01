@@ -101,4 +101,4 @@ Rule taken from this: an arm counts only with a log line or a counter that prove
 - `STRATA_INK_DEC_FUSE=63` is read as off; 31 is the largest useful value.
 - A check that skips names "already in the documents" skips the good ones too. The third check had to judge 421 of them again.
 - `STRATA_INK_LOOKUP` on Inkling: 6 to 8 % slower in decode, also when editing (T-2529).
-- `STRATA_CACHE_MESSAGE_BOUNDARY` on Qwen4: reads far less, but from the fourth turn on a wait for an SSD write costs more than it saves (T-2530). Not closed: the wait is being repaired.
+- `STRATA_CACHE_MESSAGE_BOUNDARY` on Qwen4: reads far less, but from the fourth turn on a wait for an SSD write costs more than it saves (T-2530). Solved the same day with STRATA_BOUNDARY_SUPERSEDE (T-2532): now a gain of 40 to 70 %.

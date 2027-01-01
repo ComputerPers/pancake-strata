@@ -6,7 +6,7 @@ the output can change. The full descriptions are in [SETTINGS.md](../../docs/SET
 
 | switches | what it does | older figures |
 |---|---|---|
-| `STRATA_ARENA_LOCK_FIRST` | Linux: the expert arena is locked in RAM before it is registered with the GPU, if 8 GiB stay free. Same bits | not measured. |
+| `STRATA_ARENA_LOCK_FIRST` | Linux: the expert arena is locked in RAM before it is registered with the GPU, if 8 GiB stay free. Same bits | Takes away the driver pauses beside the message boundary checkpoint (T-2533); no cost otherwise. |
 | `STRATA_ARENA_PIN_SLICE_MIB` | Linux: the arena is registered in slices of about N MiB, cut between experts. Same bits | not measured. |
 | `STRATA_CAPTURE_BEAT` | Exact: every captured window graph counts as progress for the request watchdog, so a first request with many captures is not taken for a stall | T-654: host test only; no stall of this kind was ever seen here. |
 | `STRATA_CLASS_POLICY` | Exact: 1 = conversations of a prompt family that never came back are not parked; 2 = a full cache also gives up the lowest class first (adds nothing with the GDSF eviction on) | T-1701; T-1729 inert; T-1916 never run; T-1633 estimate 0.3 %. |
