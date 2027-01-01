@@ -3179,6 +3179,26 @@
    "gain": null,
    "gain_note": "Older figures: with the above.",
    "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "dense-mmq",
+   "what": "LOSSY: the dense prompt projections on llama.cpp's int8 MMQ kernels (HIP, build option STRATA_MMQ=ON)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen36"
+   ],
+   "source": "llama.cpp ggml-cuda (MIT), see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_DENSE_MMQ": null
+   },
+   "where": {
+    "engine/src/prefill/gemm.cu": "STRATA_DENSE_MMQ"
+   },
+   "gain": null,
+   "gain_note": "Older figures, Qwen3.6 UD-Q4_K_XL prompt: on top of flash attention 1040.7 to 1369.2 tok/s at 32K and 642.8 to 756.5 at 64K, KL 0.0029, top-1 0.969 (T-2312); task gate passed (T-2321). Flash-Next IQ2_XS: no gain (T-2322). Qwen4: slower, -4.55 % at 3K and -9.27 % at 64K (T-2331).",
+   "unprotected": "off by default and in no guarded config"
   }
  ]
 }

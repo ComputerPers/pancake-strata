@@ -142,6 +142,9 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   - `STRATA_TUNE`, `STRATA_CONV_ROUTE` and `STRATA_THINKING_POLICY`: rwkeyes, upstream PRs #5516 and #5512.
   - `STRATA_CONTEXT_DEDUP`: ContextPilot (University of Edinburgh), commit b4c80327, Apache-2.0; licence text:
     `notices/CONTEXTPILOT-APACHE-2.0.txt`.
+  - `STRATA_DENSE_MMQ` (only with `-DSTRATA_MMQ=ON`): the MMQ kernels of [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp), commit
+    3cf03257f2, Copyright (c) 2023-2026 The ggml authors, unchanged in `engine/third_party/strata-ggml/ggml/src/ggml-cuda`; licence text:
+    `engine/third_party/strata-ggml/LICENSE`. The code that calls them (`moe_mmq.cu`, `ggml_cuda_host.cu`) is from Strata v0.2.15.
 - Fixes carried over from pancake's older branches, each from a fork of Strata:
   - The token of a logits row that is all NaN, and the lower bound of `--hybrid-rows`, in `strata-q36`:
     [DamirLukina88/Strata](https://github.com/DamirLukina88/Strata), commit d5ba8b3333.
@@ -164,6 +167,6 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 ## License
 
 Strata is open source under the [MIT License](../LICENSE). A few parts carry their own licenses: `engine/third_party/ggml`
-(MIT, llama.cpp / ggml), the web app's font (SIL Open Font License 1.1) and the experimental speed projection's
+and `engine/third_party/strata-ggml` (MIT, llama.cpp / ggml), the web app's font (SIL Open Font License 1.1) and the experimental speed projection's
 vector in `terminal/data/experimental-speed-projection` (Qwen Community License 1.0, from the model's activations). The
 models are not part of this repository; each model's own license applies to its files.
