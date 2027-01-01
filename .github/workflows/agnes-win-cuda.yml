@@ -1,0 +1,61 @@
+name: Build Agnes31 Windows CUDA
+
+on:
+  push:
+    branches: [agnes-win-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install CUDA 13.0.2
+        id: cuda
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '13.0.2'
+
+      - name: Show tools
+        shell: cmd
+        run: |
+          nvcc -V
+          where cmake
+          where ninja
+          where cl
+          where py
+          python --version
+          echo CUDA_PATH=%CUDA_PATH%
+
+      - name: Build agnes31 Windows CUDA sm75
+        shell: cmd
+        env:
+          SHAPE: agnes31
+          ARCHS: "75"
+          BUILD_JOBS: "3"
+          STRATA_KEEP_SYMBOLS: "0"
+          COMMIT: "30729db9a04cf8b18d428e7558582576480954ac"
+          CUDA_PATH: ${{ steps.cuda.outputs.CUDA_PATH }}
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          where cl
+          python tools\packaging\build_cuda_windows.py cuda13
+
+      - name: Upload engine package
+        uses: actions/upload-artifact@v4
+        with:
+          name: strata-agnes31-win-cuda13-sm75
+          path: out-engine-win-cuda13/**
+          retention-days: 14
+          if-no-files-found: error
