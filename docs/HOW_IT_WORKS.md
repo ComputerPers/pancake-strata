@@ -138,6 +138,17 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   - `STRATA_TUNE`, `STRATA_CONV_ROUTE` and `STRATA_THINKING_POLICY`: rwkeyes, upstream PRs #5516 and #5512.
   - `STRATA_CONTEXT_DEDUP`: ContextPilot (University of Edinburgh), commit b4c80327, Apache-2.0; licence text:
     `notices/CONTEXTPILOT-APACHE-2.0.txt`.
+- Fixes carried over from pancake's older branches, each from a fork of Strata:
+  - The token of a logits row that is all NaN, and the lower bound of `--hybrid-rows`, in `strata-q36`:
+    [DamirLukina88/Strata](https://github.com/DamirLukina88/Strata), commit d5ba8b3333.
+  - Freeing the verify graphs of more than 8 rows when VRAM runs out (8-row builds):
+    [ElXreno/Strata](https://github.com/ElXreno/Strata), commit 20e3ea4b79.
+  - The sum of squares of the prompt's hyper-connection write where the row is not aligned, and the explicit `fmaf` in the MoE combine:
+    [bsorensen110/Strata](https://github.com/bsorensen110/Strata), commits c0d54e3aa3 and ce16a1c5f2.
+  - The idle unload's thread ends at shutdown: [chynggi/Strata](https://github.com/chynggi/Strata), commit b72271d574.
+  - The stage counters of pipelined windows on a layer split: [svgop/Strata](https://github.com/svgop/Strata), commit c45eeb2a17.
+  - The pipelined prompt read on a layer split, which allocated and unpinned memory under windows in flight:
+    [rpcribari/Strata](https://github.com/rpcribari/Strata), commit 7293b8590d.
 - Ideas only in the same set, no code taken: `STRATA_TIER_MISS_BUDGET` from HOBBIT ([arXiv 2411.01433](https://arxiv.org/abs/2411.01433)),
   `STRATA_XATTN` from [arXiv 2503.16428](https://arxiv.org/abs/2503.16428), `STRATA_IQ_LUT_DUP` from FLUTE
   ([arXiv 2407.10960](https://arxiv.org/abs/2407.10960)), `STRATA_PARK_TTL_S` from Continuum

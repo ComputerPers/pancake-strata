@@ -21794,7 +21794,9 @@ int main(int argc, char** argv) {
                     const strata::core::OnDevice on(v.device());
                     if (!v.capture_all(e)) return false;
                 }
-            if (!mtp.prepare_prefill(e)) return false;
+            // the read hands the drafter windows of up to o.spec rows: its records (or, in the per-group loop, HIP's default, that loop's graphs)
+            // are made for them now, not at the first larger window with others in flight
+            if (!mtp.reserve_prefill(o.spec, e)) return false;
             if (o.pipeline_windows >= 2 && pl_snap_ok && !mtp.prepare_chain(e)) return false;
             const strata::core::OnDevice on(mtp.device());
             for (cudaEvent_t& ev : pl_mtp_ev)
@@ -27379,7 +27381,8 @@ int main(int argc, char** argv) {
         int64_t pipe_rows = 0;   // the pipelined groups' rows, never reset (bt_rows restarts when the slots go idle)
         // per stage (0 = CUDA0's verifier): the GPU-reach wait and pool time when the timed windows began; and the routed
         // (token, expert) entries the CPU and the PCIe share had served by then (bt_hits0 holds the VRAM entries)
-        std::vector<double> bt_stage_wait0, bt_stage_pool0;
+        // (sized here: the line printed when the slots go idle reads them per stage, whichever path began the timed windows)
+        std::vector<double> bt_stage_wait0(stages.size() + 1, 0.0), bt_stage_pool0(stages.size() + 1, 0.0);
         int64_t bt_cpu_ent0 = 0, bt_off_ent0 = 0;
         // the adaptive VRAM tier in batch windows: windows seen since the engine started (--adapt-every counts them), and,
         // since the last timing line, its rounds, the experts it swapped in and the ms a window waited for it
@@ -30877,6 +30880,13 @@ int main(int argc, char** argv) {
                 p4.span_start(bt_start);
                 bt_wait0 = ver.ms_wait; bt_pool0 = ver.ms_pool;
                 bt_miss0 = drive.d.multi_misses; bt_hits0 = drive.d.cache_hits; bt_pcie0 = drive.d.pcie_experts;
+                bt_stage_wait0.assign(stages.size() + 1, 0.0);
+                bt_stage_pool0.assign(stages.size() + 1, 0.0);
+                for (size_t k = 0; k <= stages.size(); ++k) {
+                    bt_stage_wait0[k] = stage_verifier((int) k).ms_wait;
+                    bt_stage_pool0[k] = stage_verifier((int) k).ms_pool;
+                }
+                bt_cpu_ent0 = drive.d.multi_entries; bt_off_ent0 = drive.d.offload_entries;
                 if (pc.on()) pc.begin(pc_ex(), (int) g.n_layers);
             }
             int done_g = -1;
@@ -38903,6 +38913,13 @@ int main(int argc, char** argv) {
                 };
                 auto pl_apply = [&]() {
                     if (exch_wait) {
+#if defined(STRATA_USE_HIP)
+                        // hipHostUnregister (unpin_blobs) waits for the windows in flight, and those wait for this thread to serve their
+                        // flags: with locked pages to give back, the release waits for a round with no window in flight
+                        if (!pin_live.empty())
+                            for (int st = 0; st < n_stages; ++st)
+                                if (stage_ver_p(st, 0).in_flight() || stage_ver_p(st, 1).in_flight()) return;
+#endif
                         if (stage_passed(exch_ev)) pl_release();
                         return;
                     }

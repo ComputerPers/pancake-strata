@@ -1746,8 +1746,8 @@ def gpu_reader(index=0, amd=False, intel=False):
     (#9823 - the rule sycl/serve/server_intel.py's install_xe_reader already followed, now on the shared route).
     An Intel reader with nothing to read (a container with no /sys/class/drm, an old driver) keeps the reader of the
     other backends, as sycl/serve/server_intel.py's install_xe_reader does.
-    On Linux without NVML, an Intel Arc card's sysfs readings (#5353); on Windows without NVML, an Intel Arc card's
-    DXGI VRAM readings (_IntelWin)."""
+    On Linux without NVML, an Intel Arc card's sysfs readings (#5353), else an AMD card's (a run config of the HIP build
+    need not name its backend); on Windows without NVML, an Intel Arc card's DXGI VRAM readings (_IntelWin)."""
     if amd:
         return _Amd(index)
     if sys.platform == "darwin":
@@ -1761,6 +1761,9 @@ def gpu_reader(index=0, amd=False, intel=False):
         arc = _Intel(index)
         if arc.ok():
             return arc
+        radeon = _Amd(index)
+        if radeon.ok():
+            return radeon
     if not nv.ok() and os.name == "nt" and sys.platform == "win32":
         arc = _IntelWin(index)
         if arc.ok():

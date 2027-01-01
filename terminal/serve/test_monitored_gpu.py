@@ -135,5 +135,23 @@ class TelemetryFollowsTheBackend(unittest.TestCase):
             telemetry.gpu_reader = orig
 
 
+class ReaderWithoutABackendName(unittest.TestCase):
+    """gpu_reader() for a config that names no backend: the amdgpu files when neither NVML nor an Intel card answers."""
+
+    def pick(self, nvml=False, intel=False, amd=False, platform="linux"):
+        readers = {n: mock.Mock(**{"ok.return_value": v}) for n, v in (("_Nvml", nvml), ("_Intel", intel), ("_Amd", amd))}
+        with mock.patch.multiple(telemetry, **{n: mock.Mock(return_value=r) for n, r in readers.items()}), \
+                mock.patch.object(telemetry.sys, "platform", platform):
+            got = telemetry.gpu_reader(0)
+        return next(n for n, r in readers.items() if r is got)
+
+    def test_the_order(self):
+        self.assertEqual(self.pick(amd=True), "_Amd")
+        self.assertEqual(self.pick(amd=True, intel=True), "_Intel")
+        self.assertEqual(self.pick(amd=True, nvml=True), "_Nvml")
+        self.assertEqual(self.pick(), "_Nvml")                      # no card found: the reader that reads nothing, as before
+        self.assertEqual(self.pick(amd=True, platform="freebsd"), "_Nvml")
+
+
 if __name__ == "__main__":
     unittest.main()

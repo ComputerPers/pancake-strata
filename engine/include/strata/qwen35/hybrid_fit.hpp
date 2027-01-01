@@ -77,4 +77,10 @@ inline HybridPlan hybrid_plan(const HybridIn& in) {
     return p;
 }
 
+/// --hybrid-rows as used: at least gemm_t, the rows from which the streamed prompt path takes a batch, and at most the chunk tmax.  Below gemm_t a batch
+/// of hybrid_t < rows < gemm_t had neither path: too many rows for the hybrid one, too few for the streamed one.
+inline int clamp_hybrid_t(int requested, int tmax, int gemm_t) {
+    return std::max(gemm_t, std::min(requested, std::max(1, tmax)));
+}
+
 }  // namespace strata::qwen35

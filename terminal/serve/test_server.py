@@ -5470,6 +5470,15 @@ class SharingTheGpu(unittest.TestCase):
         self.assertFalse(self.engine.alive())
         self.assertEqual(self.chat()[0], 200)
 
+    def test_idle_unload_thread_ends_on_stop(self):
+        self.svc.idle_unload_s = 4
+        self.svc.start_idle_unload()
+        thread = self.svc.idle_thread
+        self.assertTrue(thread.is_alive())
+        self.svc.idle_stop.set()                                    # as the server's shutdown does
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+
     def test_min_free_vram_refuses_to_load(self):
         self.svc.min_free_vram_mib = 8000
         self.svc.free_vram_mib = lambda: 2000
