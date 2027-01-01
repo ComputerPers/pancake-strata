@@ -10,11 +10,11 @@
 #if defined(STRATA_HALO_Q4_BUILD)
 #include "strata/core/halo_q4.hpp"
 #endif
-#if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
+#if defined(STRATA_DENSE_MMQ_BUILD) && defined(__HIPCC__)   // dense MMQ (HIP, -DSTRATA_MMQ=ON): an opt-in HIP build option
 #include "strata/prefill/mmq_ids_margin.hpp"
 #include "strata/prefill/moe_mmq.hpp"
 #endif
-#if !defined(__HIPCC__) || defined(STRATA_PREFILL_MMQ)
+#if !defined(__HIPCC__) || defined(STRATA_DENSE_MMQ_BUILD)
 #include "strata/kernels/native_mmvq.hpp"   // native_q8_0_is_inplace
 #endif
 
@@ -1147,7 +1147,7 @@ Gemm::~Gemm() {
     for (void* e : side_free_)
         if (e) (void) cudaEventDestroy((cudaEvent_t) e);
     if (side_stream_) (void) cudaStreamDestroy((cudaStream_t) side_stream_);
-#if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
+#if defined(STRATA_DENSE_MMQ_BUILD) && defined(__HIPCC__)   // dense MMQ (HIP, -DSTRATA_MMQ=ON): an opt-in HIP build option
     delete static_cast<strata::prefill::mmq::Context*>(mmq_ctx_);
     if (mmq_buf_) cudaFree(mmq_buf_);
 #endif
@@ -2315,7 +2315,7 @@ void Gemm::f16_impl(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, i
     STRATA_ABSORB_HIPBLAS_STICKY("cublasGemmEx f16");
 }
 
-#if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
+#if defined(STRATA_DENSE_MMQ_BUILD) && defined(__HIPCC__)   // dense MMQ (HIP, -DSTRATA_MMQ=ON): an opt-in HIP build option
 bool Gemm::native_mmq(const uint16_t* X, int type, const void* W, float* Y, int64_t T, int64_t N, int64_t K,
                       int64_t ldy) {
     namespace mmq = strata::prefill::mmq;
@@ -2324,7 +2324,7 @@ bool Gemm::native_mmq(const uint16_t* X, int type, const void* W, float* Y, int6
         const char* e = std::getenv("STRATA_DENSE_MMQ");
         return e && e[0] == '1';
     }();
-    if (!enabled || mmq_failed_ || !mmq::built() || !mmq::fits(type, N)) return false;
+    if (!enabled || mmq_failed_ || !mmq::dense_built() || !mmq::dense_fits(type, N)) return false;
     // STRATA_Q8_INPLACE=1: the matrix holds packed planes, not the GGUF blocks MMQ reads (dequant_f16 reads the planes)
     if (type == 8 && strata::kernels::native_q8_0_is_inplace(W)) return false;
     // K must be a multiple of 256: llama.cpp's MMQ loads the weights in 256-value K chunks, and the
@@ -2356,6 +2356,8 @@ bool Gemm::native_mmq(const uint16_t* X, int type, const void* W, float* Y, int6
         mmq_ctx_ = new mmq::Context();
         mmq::iota((int32_t*) ((uint8_t*) mmq_buf_ + ident_off), (int64_t) ids_rows, stream_);
         std::fprintf(stderr, "prefill gemm: dense MMQ on (STRATA_DENSE_MMQ=1)\n");
+        // LOSSY: the activations are rounded to int8 (q8_1) before the product, so the text differs from the default
+        std::fprintf(stderr, "prefill gemm: STRATA_DENSE_MMQ is LOSSY: the dense prompt projections take int8 (q8_1) activations; the generated text can differ from the default\n");
     }
     void* xq = mmq_buf_;
     const int32_t* ident = (const int32_t*) ((uint8_t*) mmq_buf_ + ident_off);
@@ -2459,6 +2461,16 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
         const int64_t ldw = K + 64;
         if (strata::kernels::dequant_f16_ld(ggml_type, W_blocks, 0, N, K, ldw, scratch_, stream_) &&
             strata_pf_gemm_f16_ld(X, ldx > 0 ? ldx : K, scratch_, ldw, Y, T, N, K, ldy, beta, stream_)) {
+#if defined(STRATA_DENSE_MMQ_BUILD) && defined(__HIPCC__)
+            static const bool mmq_passed = [] {   // the padded product comes first: without this line the switch would be silent here (T-2323)
+                const char* e = std::getenv("STRATA_DENSE_MMQ");
+                if (e != nullptr && e[0] == '1')
+                    std::fprintf(stderr, "prefill gemm: STRATA_DENSE_MMQ=1: the padded FP16 product (STRATA_PF_PAD=1) takes this model's dense projections first; "
+                                         "STRATA_PF_PAD=0 gives them to the int8 kernels\n");
+                return true;
+            }();
+            (void) mmq_passed;
+#endif
             return;
         }
     }
@@ -2490,7 +2502,7 @@ void Gemm::native(const uint16_t* X, int ggml_type, const void* W_blocks, float*
                              "copied unpadded (no device memory)\n", (long long) ldx, (long long) K);
         std::exit(1);
     }
-#if defined(STRATA_PREFILL_MMQ) && defined(__HIPCC__)
+#if defined(STRATA_DENSE_MMQ_BUILD) && defined(__HIPCC__)   // dense MMQ (HIP, -DSTRATA_MMQ=ON): an opt-in HIP build option
     if (beta == 0.0f && (ldx == 0 || ldx == K) && native_mmq(X, ggml_type, W_blocks, Y, T, N, K, ldy)) return;
 #endif
 #if !defined(__HIPCC__)

@@ -89,8 +89,8 @@ class FetchCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.out = Path(self.tmp.name)
-        # No real Watchdog: fetch() starts one as a daemon thread that nothing stops, and 5 minutes later (on a slow runner, while later test files still run) it
-        # ends the whole pytest process with exit 6 (SLOW), which tools/check reported as "pytest wrote no result file (exit 6)".
+        # No real Watchdog: it ends the whole pytest process with exit 6 (SLOW) when a fetch hangs, which tools/check reported as
+        # "pytest wrote no result file (exit 6)".  That fetch() stops its own: test_the_watchdog_ends_with_the_fetch.
         self.patches = [mock.patch.object(M, "SHA256", HASHES), mock.patch.object(M.time, "sleep", lambda s: None),
                         mock.patch.object(M, "REPO", M.PINNED), mock.patch.object(M, "Watchdog")]
         for p in self.patches:
@@ -218,6 +218,17 @@ class Ranges(FetchCase):
         manifest = json.loads((self.out / "mtp-manifest.json").read_text())
         self.assertEqual({r["name"]: r["sha256"] for r in manifest}, HASHES)
         self.assertEqual(M.verify(str(self.out)), [])
+
+    def test_the_watchdog_ends_with_the_fetch(self):
+        stop = M.Watchdog.return_value.stop.set
+        self.fetch(Mirror())
+        stop.assert_called_once_with()
+        stop.reset_mock()
+        for path in (self.out / "tensors").glob("*.bin"):
+            path.unlink()
+        with self.assertRaises(SystemExit):                 # a fetch that gives up stops it too
+            self.fetch(Mirror(wrong={"mtp.b"}))
+        stop.assert_called_once_with()
 
     def test_ranges_are_read_in_parallel_and_come_back_in_order(self):
         data = bytes(range(256)) * 40

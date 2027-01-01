@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 using strata::core::pick_window_victim;
+using strata::core::window_graph_top;
 
 namespace {
 int checks = 0;
@@ -28,6 +29,12 @@ int main() {
     have[1] = true;
     check(pick_window_victim(have, 8, 7, 0) == 1, "size 1 can be freed");
     check(pick_window_victim(have, 8, 1, 0) == 0, "size 1 kept");
+    // an 8-row build (kWindowMaxT 8) with graph tables of 16: a captured 12-row lookup window is found and goes first
+    check(window_graph_top(12, 16) == 12, "every size the verifier can capture");
+    check(window_graph_top(8, 16) == 8 && window_graph_top(64, 16) == 16, "within max_t and the tables");
+    bool wide[17] = {};
+    wide[3] = wide[12] = true;
+    check(pick_window_victim(wide, window_graph_top(12, 16), 5, 0) == 12, "a graph past 8 rows is freed first");
     std::printf("window_evict_test: %d checks passed\n", checks);
     return 0;
 }

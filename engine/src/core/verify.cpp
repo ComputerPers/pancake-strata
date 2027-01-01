@@ -10712,9 +10712,9 @@ bool Verifier::evict_window_graph(int keep_t, bool& evicted, std::string& err) {
     evicted = false;
     if (no_window_eviction_ || keep_t < 1) return true;
 #if defined(STRATA_Q4_LITE)
-    const int top = std::min<int>(max_t_, strata::kernels::kWindowMaxT);
+    const int top = strata::core::window_graph_top(max_t_, strata::kernels::kVerifyLongT);
     auto pick = [&](int bank, int keep) {
-        bool have[strata::kernels::kWindowMaxT + 1] = {};
+        bool have[strata::kernels::kVerifyLongT + 1] = {};
         for (int t = 1; t <= top; ++t) have[t] = (ar_off_ ? exec_nr_[bank][t] : exec_[bank][t]) != nullptr;
         return strata::core::pick_window_victim(have, top, keep, prelaunched_);
     };
@@ -10733,8 +10733,8 @@ bool Verifier::evict_window_graph(int keep_t, bool& evicted, std::string& err) {
     (ar_off_ ? launched_nr_ : launched_)[bank][victim] = false;   // the next graph of that size is a cold first launch again
     bp_state_.clear_solo_entry(ar_off_, bank, victim);
 #else
-    bool have[strata::kernels::kWindowMaxT + 1] = {};
-    const int top = std::min<int>(max_t_, strata::kernels::kWindowMaxT);
+    bool have[strata::kernels::kVerifyLongT + 1] = {};
+    const int top = strata::core::window_graph_top(max_t_, strata::kernels::kVerifyLongT);
     for (int t = 1; t <= top; ++t) have[t] = (ar_off_ ? exec_nr_[sel_long_][t] : exec_[sel_long_][t]) != nullptr;
     const int victim = strata::core::pick_window_victim(have, top, keep_t, prelaunched_);
     if (victim == 0) return true;

@@ -8325,6 +8325,66 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_CPU_IQ_EXACT1_DOWN",
+   "backends": [
+    "cpu"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cpu/native_expert.cpp",
+     "line": 726,
+     "backend": "cpu",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:141"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Exact: one token of an IQ2_XXS, IQ2_XS, IQ3_XXS, IQ3_S or IQ2_S down matrix in RAM runs on the exact one-token AVX2 rows; each type is checked once and dropped if a bit differs. Older figures: ours, host only, Ryzen 9 5950X, one thread, 2048 x 512: IQ3_S -11 %, IQ2_S -14 %, IQ3_XXS 0 %, IQ2_XXS +5 %, IQ2_XS +44 % time, same bits (use _TYPES=21,22); author, Ryzen 7 5700X3D: IQ2_S 4 % slower. Default: off. From upstream PR #10568, Skyrion9, 9c1088a9fb, MIT.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_CPU_IQ_EXACT1_TYPES",
+   "backends": [
+    "cpu"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cpu/native_expert.cpp",
+     "line": 685,
+     "backend": "cpu",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "string",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:141"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Exact: only these types take the exact one-token rows, for gate/up (STRATA_CPU_IQ_ALL_EXACT1=1) and down. Older figures: author, Ryzen 7 5700X3D, one thread, gate/up: IQ3_XXS -23 %, IQ3_S -14 %, IQ2_XXS -15 %, IQ2_XS +4 %, IQ2_S +17 % time. Ours: ALL_EXACT1 unconfirmed (spec 143, T-915: order effect). Default: empty = all. From upstream PR #10568, Skyrion9, 7e7554095b, MIT.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_CPU_YMM",
    "backends": [
     "cpu"
@@ -9939,13 +9999,19 @@
    "reads": [
     {
      "file": "engine/src/prefill/gemm.cu",
-     "line": 2291,
+     "line": 2324,
      "backend": "hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/prefill/prefill.cpp",
-     "line": 2793,
+     "line": 2898,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/qwen35/q36_engine.cu",
+     "line": 6114,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -9965,8 +10031,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:299",
-    "docs/DETAILS.md:1421",
+    "docs/AMD_HIP.md:320",
+    "docs/DETAILS.md:1456",
     "docs/bench-results/2026-10-05-community-gfx1151/prefill-ab.md:24",
     "docs/bench-results/2026-10-05-community-gfx1151/prefill-ab.md:26"
    ],
@@ -9977,7 +10043,7 @@
    "last_date": "2026-12-21",
    "status": "opt-in",
    "owner": "prefill",
-   "note": "[auto] documented for users (docs/AMD_HIP.md:272), 1 more",
+   "note": "LOSSY: HIP build option -DSTRATA_MMQ=ON: the dense prompt projections (Qwen3.6) on llama.cpp's int8 MMQ kernels. A build without it prints that the switch has no effect.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -29822,6 +29888,34 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_HIP_RAW_BUFFER_WEIGHTS",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/kernels/cuda/rdna_mmvq.cu",
+     "line": 540,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "0",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Same output bits: the RDNA dense decode GEMVs (Q6_K, Q4_K, Q5_K, IQ4_XS, IQ3_S; up to 8 columns a launch) read their weights with buffer loads; 2 adds the slc cache policy. STRATA_RDNA_UNR has no effect on these launches. Older figures: T-2253 microbench up to +9.4 %, parity 340 / 340; T-2308 n=3: short +6.4 +-7.4, edit -1.7 +-3.0, 32K +1.6 +-5.6 %; T-2464 +0.7 / +0.1 %. Flat end to end; kept by owner decision (T-2348). Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_HIP_RDNA2_GEMM",
    "backends": [
     "hip"
@@ -41306,6 +41400,62 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_INK_DEC_SPLITS",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/inkling2/hip/ink_hip_backend.hip.cpp",
+     "line": 1182,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Lossy (reduction order): more K/V splits for the global decode attention from STRATA_INK_DEC_SPLITS_MIN_CTX on; GQA_SHARED keeps the one-token steps, the splits take steps of 2 to 4 slots and single-row verify windows. Older figures: T-2118: 0 / +16 / +22.5 / +33 % plain decode at 4K / 32K / 64K / 118K; part of the T-2343 stack. Default: 4.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_INK_DEC_SPLITS_MIN_CTX",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/inkling2/hip/ink_hip_backend.hip.cpp",
+     "line": 1183,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "From which position the splits of STRATA_INK_DEC_SPLITS apply. Default: 8192.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_INK_DF2_NO_Q4_SCREEN",
    "backends": [
     "sycl"
@@ -42904,6 +43054,118 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_INK_FAST_ATTN_GLOBAL",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/inkling2/hip/ink_hip_strixhalo_cfg.hpp",
+     "line": 188,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Lossy, _FLUSH excepted: one part each of STRATA_INK_GFX11_FAST=1 (prefill chunk, fp16 prefill attention of the window and of the global visits, fused loop controllers, non-blocking flush). STRATA_INK_GQA_SHARED=1 now also runs beside the fast set (parts or bundle) and beside STRATA_INK_Q8_TRUNK=1. Older figures: T-2343: the five + GQA_SHARED + DEC_SPLITS=16 + DEC_FUSE=31 + STRATA_HIP_MOE_I8=1: prefill +74.5 / +86.6 %, decode +6.9 / +23.2 % at 4K / 32K; KL 0.00237 (T-2344). Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_INK_FAST_ATTN_SWA",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/inkling2/hip/ink_hip_strixhalo_cfg.hpp",
+     "line": 188,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Lossy, _FLUSH excepted: one part each of STRATA_INK_GFX11_FAST=1 (prefill chunk, fp16 prefill attention of the window and of the global visits, fused loop controllers, non-blocking flush). STRATA_INK_GQA_SHARED=1 now also runs beside the fast set (parts or bundle) and beside STRATA_INK_Q8_TRUNK=1. Older figures: T-2343: the five + GQA_SHARED + DEC_SPLITS=16 + DEC_FUSE=31 + STRATA_HIP_MOE_I8=1: prefill +74.5 / +86.6 %, decode +6.9 / +23.2 % at 4K / 32K; KL 0.00237 (T-2344). Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_INK_FAST_CHUNK",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/inkling2/hip/ink_hip_strixhalo_cfg.hpp",
+     "line": 188,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Lossy, _FLUSH excepted: one part each of STRATA_INK_GFX11_FAST=1 (prefill chunk, fp16 prefill attention of the window and of the global visits, fused loop controllers, non-blocking flush). STRATA_INK_GQA_SHARED=1 now also runs beside the fast set (parts or bundle) and beside STRATA_INK_Q8_TRUNK=1. Older figures: T-2343: the five + GQA_SHARED + DEC_SPLITS=16 + DEC_FUSE=31 + STRATA_HIP_MOE_I8=1: prefill +74.5 / +86.6 %, decode +6.9 / +23.2 % at 4K / 32K; KL 0.00237 (T-2344). Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_INK_FAST_FLUSH",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/inkling2/hip/ink_hip_strixhalo_cfg.hpp",
+     "line": 189,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Lossy, _FLUSH excepted: one part each of STRATA_INK_GFX11_FAST=1 (prefill chunk, fp16 prefill attention of the window and of the global visits, fused loop controllers, non-blocking flush). STRATA_INK_GQA_SHARED=1 now also runs beside the fast set (parts or bundle) and beside STRATA_INK_Q8_TRUNK=1. Older figures: T-2343: the five + GQA_SHARED + DEC_SPLITS=16 + DEC_FUSE=31 + STRATA_HIP_MOE_I8=1: prefill +74.5 / +86.6 %, decode +6.9 / +23.2 % at 4K / 32K; KL 0.00237 (T-2344). Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_INK_FAST_KERNELS",
    "backends": [
     "cuda-hip",
@@ -42963,6 +43225,34 @@
    "status": "opt-in",
    "owner": "owner-hip",
    "note": "Opt-in fast kernel set of the card (--fast-kernels; Terminal: strata launch --fast-kernels). On a verified Radeon AI PRO R9700 it turns on the whole R9700 fast set (Q8 trunk, GQA4 attention, K-coalesced MoE, Q4 unembed screen, DFlash 2 fast path, CODA_SF4, chunk 16384); answers differ slightly. Never the default. Any other GPU: one line, nothing changes.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_INK_FAST_LOOPCTRL",
+   "backends": [
+    "hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/inkling2/hip/ink_hip_strixhalo_cfg.hpp",
+     "line": 189,
+     "backend": "hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Lossy, _FLUSH excepted: one part each of STRATA_INK_GFX11_FAST=1 (prefill chunk, fp16 prefill attention of the window and of the global visits, fused loop controllers, non-blocking flush). STRATA_INK_GQA_SHARED=1 now also runs beside the fast set (parts or bundle) and beside STRATA_INK_Q8_TRUNK=1. Older figures: T-2343: the five + GQA_SHARED + DEC_SPLITS=16 + DEC_FUSE=31 + STRATA_HIP_MOE_I8=1: prefill +74.5 / +86.6 %, decode +6.9 / +23.2 % at 4K / 32K; KL 0.00237 (T-2344). Default: off.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -102230,6 +102520,96 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_REFILL_HEAD",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 24609,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:138"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "With STRATA_REFILL_OVERLAP: this many of the most used experts still come back before the first token. Older figures: with the above. Default: 0. From as above.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_REFILL_HEAD_MIN",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 24609,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:138"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "STRATA_REFILL_HEAD only after prompts that read at least this many tokens. Default: 0. From as above.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_REFILL_OVERLAP",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 24608,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:138"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Lossy (an expert runs on the CPU until its slot is back, which rounds differently): the cache slots a prompt borrowed come back beside the first decode windows, in parts, one every N windows. Older figures: his 2x RX 7900 XTX: 32K first token 6.16-6.21 to 5.59-5.62 s (866c154465); never on one card. Default: 0. From Strata-rdna3, Junjie Li, 866c154465, 29ab49484c, 5077ba8861, MIT.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_REFILL_PARTS",
    "backends": [
     "cuda-hip"
@@ -102262,6 +102642,66 @@
    "status": "research",
    "owner": "program",
    "note": "[reviewed] Neutral prefill, decode slower on R9700; experiment without shipped verdict. [phaseA-tests/r9700/notes-r9700.md:621]",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_REFILL_SDMA",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 24638,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "flag",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:140"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "With STRATA_REFILL_OVERLAP: those copies go to the card's SDMA engine through the HSA runtime, so they take no compute units from the windows beside them (same bytes). Older figures: his 2x RX 7900 XTX, 128K prompt: first token 19.72 to 19.5 s, first 256 tokens done after 22.36 to 21.85 s (6d1baae137). Default: off. From Strata-rdna3, Junjie Li, 6d1baae137, MIT; changed: the HSA runtime is found with dlopen.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_REFILL_SDMA_ENGINE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 24644,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": "-1",
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:140"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "Which SDMA engine STRATA_REFILL_SDMA uses; -1 lets the runtime pick. Default: -1. From as above.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -102302,6 +102742,36 @@
    "status": "research",
    "owner": "program",
    "note": "[auto] off unless set, not documented for users",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_REFILL_TRANCHES",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 24608,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/HOW_IT_WORKS.md:138"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake), code of others",
+   "note": "The number of parts of STRATA_REFILL_OVERLAP. Older figures: with the above. Default: 4. From as above.",
    "retire_after": "",
    "retired_in": ""
   },

@@ -135,9 +135,27 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   - `STRATA_Q5K_HEAD` and `STRATA_MTP_PROXY`: [basalt](https://github.com/jesdga95/basalt), commit a9468e5c, Copyright (c) 2026 Jesus Gulfo;
     licence text: `notices/BASALT-MIT.txt`.
   - The table of `STRATA_MMVQ_WAVE_ROWS`: [phoenixclyde/Strata](https://github.com/phoenixclyde/Strata), commit 5a76830ebd.
+  - `STRATA_REFILL_OVERLAP`, `STRATA_REFILL_TRANCHES`, `STRATA_REFILL_HEAD` and `STRATA_REFILL_HEAD_MIN`:
+    [nicejunjie/Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3) (Junjie Li), commits 866c154465, 29ab49484c and 5077ba8861.
+  - `STRATA_REFILL_SDMA` and `STRATA_REFILL_SDMA_ENGINE` (`sdma_copy.hpp`): the same fork, commit 6d1baae137.
+  - `STRATA_CPU_IQ_EXACT1_DOWN` and `STRATA_CPU_IQ_EXACT1_TYPES`: Skyrion9, upstream PR #10568, commits 7e7554095b and 9c1088a9fb.
   - `STRATA_TUNE`, `STRATA_CONV_ROUTE` and `STRATA_THINKING_POLICY`: rwkeyes, upstream PRs #5516 and #5512.
   - `STRATA_CONTEXT_DEDUP`: ContextPilot (University of Edinburgh), commit b4c80327, Apache-2.0; licence text:
     `notices/CONTEXTPILOT-APACHE-2.0.txt`.
+  - `STRATA_DENSE_MMQ` (only with `-DSTRATA_MMQ=ON`): the MMQ kernels of [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp), commit
+    3cf03257f2, Copyright (c) 2023-2026 The ggml authors, unchanged in `engine/third_party/strata-ggml/ggml/src/ggml-cuda`; licence text:
+    `engine/third_party/strata-ggml/LICENSE`. The code that calls them (`moe_mmq.cu`, `ggml_cuda_host.cu`) is from Strata v0.2.15.
+- Fixes carried over from pancake's older branches, each from a fork of Strata:
+  - The token of a logits row that is all NaN, and the lower bound of `--hybrid-rows`, in `strata-q36`:
+    [DamirLukina88/Strata](https://github.com/DamirLukina88/Strata), commit d5ba8b3333.
+  - Freeing the verify graphs of more than 8 rows when VRAM runs out (8-row builds):
+    [ElXreno/Strata](https://github.com/ElXreno/Strata), commit 20e3ea4b79.
+  - The sum of squares of the prompt's hyper-connection write where the row is not aligned, and the explicit `fmaf` in the MoE combine:
+    [bsorensen110/Strata](https://github.com/bsorensen110/Strata), commits c0d54e3aa3 and ce16a1c5f2.
+  - The idle unload's thread ends at shutdown: [chynggi/Strata](https://github.com/chynggi/Strata), commit b72271d574.
+  - The stage counters of pipelined windows on a layer split: [svgop/Strata](https://github.com/svgop/Strata), commit c45eeb2a17.
+  - The pipelined prompt read on a layer split, which allocated and unpinned memory under windows in flight:
+    [rpcribari/Strata](https://github.com/rpcribari/Strata), commit 7293b8590d.
 - Ideas only in the same set, no code taken: `STRATA_TIER_MISS_BUDGET` from HOBBIT ([arXiv 2411.01433](https://arxiv.org/abs/2411.01433)),
   `STRATA_XATTN` from [arXiv 2503.16428](https://arxiv.org/abs/2503.16428), `STRATA_IQ_LUT_DUP` from FLUTE
   ([arXiv 2407.10960](https://arxiv.org/abs/2407.10960)), `STRATA_PARK_TTL_S` from Continuum
@@ -149,6 +167,6 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 ## License
 
 Strata is open source under the [MIT License](../LICENSE). A few parts carry their own licenses: `engine/third_party/ggml`
-(MIT, llama.cpp / ggml), the web app's font (SIL Open Font License 1.1) and the experimental speed projection's
+and `engine/third_party/strata-ggml` (MIT, llama.cpp / ggml), the web app's font (SIL Open Font License 1.1) and the experimental speed projection's
 vector in `terminal/data/experimental-speed-projection` (Qwen Community License 1.0, from the model's activations). The
 models are not part of this repository; each model's own license applies to its files.

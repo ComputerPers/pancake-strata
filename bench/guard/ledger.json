@@ -3051,6 +3051,220 @@
    "gain": null,
    "gain_note": "Older figures: T-631: never acted (64K is below its threshold), +-0 %; no speed or quality figure above 65,536 positions exists.",
    "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "cpu-iq-exact1-down",
+   "what": "Exact: one token of an IQ2_XXS, IQ2_XS, IQ3_XXS, IQ3_S or IQ2_S down matrix in RAM runs on the exact one-token AVX2 rows; each type is checked once and dropped if a bit differs",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_CPU_IQ_EXACT1_DOWN": null
+   },
+   "where": {
+    "engine/src/kernels/cpu/native_expert.cpp": "STRATA_CPU_IQ_EXACT1_DOWN"
+   },
+   "gain": null,
+   "gain_note": "Older figures: ours, host only, Ryzen 9 5950X, one thread, 2048 x 512: IQ3_S -11 %, IQ2_S -14 %, IQ3_XXS 0 %, IQ2_XXS +5 %, IQ2_XS +44 % time, same bits (use _TYPES=21,22); author, Ryzen 7 5700X3D: IQ2_S 4 % slower.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "cpu-iq-exact1-types",
+   "what": "Exact: only these types take the exact one-token rows, for gate/up (STRATA_CPU_IQ_ALL_EXACT1=1) and down",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_CPU_IQ_EXACT1_TYPES": null
+   },
+   "where": {
+    "engine/src/kernels/cpu/native_expert.cpp": "STRATA_CPU_IQ_EXACT1_TYPES"
+   },
+   "gain": null,
+   "gain_note": "Older figures: author, Ryzen 7 5700X3D, one thread, gate/up: IQ3_XXS -23 %, IQ3_S -14 %, IQ2_XXS -15 %, IQ2_XS +4 %, IQ2_S +17 % time. Ours: ALL_EXACT1 unconfirmed (spec 143, T-915: order effect).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "refill-head",
+   "what": "With STRATA_REFILL_OVERLAP: this many of the most used experts still come back before the first token",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_REFILL_HEAD": null,
+    "STRATA_REFILL_HEAD_MIN": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_REFILL_HEAD"
+   },
+   "gain": null,
+   "gain_note": "Older figures: with the above.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "refill-overlap",
+   "what": "Lossy (an expert runs on the CPU until its slot is back, which rounds differently): the cache slots a prompt borrowed come back beside the first decode windows, in parts, one every N windows",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_REFILL_OVERLAP": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_REFILL_OVERLAP"
+   },
+   "gain": null,
+   "gain_note": "Older figures: his 2x RX 7900 XTX: 32K first token 6.16-6.21 to 5.59-5.62 s (866c154465); never on one card.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "refill-sdma",
+   "what": "With STRATA_REFILL_OVERLAP: those copies go to the card's SDMA engine through the HSA runtime, so they take no compute units from the windows beside them (same bytes)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_REFILL_SDMA": null,
+    "STRATA_REFILL_SDMA_ENGINE": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_REFILL_SDMA"
+   },
+   "gain": null,
+   "gain_note": "Older figures: his 2x RX 7900 XTX, 128K prompt: first token 19.72 to 19.5 s, first 256 tokens done after 22.36 to 21.85 s (6d1baae137).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "refill-tranches",
+   "what": "The number of parts of STRATA_REFILL_OVERLAP",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_REFILL_TRANCHES": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_REFILL_TRANCHES"
+   },
+   "gain": null,
+   "gain_note": "Older figures: with the above.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "dense-mmq",
+   "what": "LOSSY: the dense prompt projections on llama.cpp's int8 MMQ kernels (HIP, build option STRATA_MMQ=ON)",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen36"
+   ],
+   "source": "llama.cpp ggml-cuda (MIT), see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_DENSE_MMQ": null
+   },
+   "where": {
+    "engine/src/prefill/gemm.cu": "STRATA_DENSE_MMQ"
+   },
+   "gain": null,
+   "gain_note": "Older figures, Qwen3.6 UD-Q4_K_XL prompt: alone 1040.7 to 1369.2 tok/s at 32K and 642.8 to 756.5 at 64K, on top of flash attention 1304.3 to 1853.8 and 1033.8 to 1356.4, KL 0.0029, top-1 0.969 (T-2312); task gate passed (T-2321). Flash-Next IQ2_XS: no gain (T-2322). Qwen4: slower, -4.55 % at 3K and -9.27 % at 64K (T-2331).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "hip-raw-buffer-weights",
+   "what": "Same output bits: the RDNA dense decode GEMVs (Q6_K, Q4_K, Q5_K, IQ4_XS, IQ3_S; up to 8 columns a launch) read their weights with buffer loads; 2 adds the slc cache policy. STRATA_RDNA_UNR has no effect on these launches",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_HIP_RAW_BUFFER_WEIGHTS": null
+   },
+   "where": {
+    "engine/src/kernels/cuda/rdna_mmvq.cu": "STRATA_HIP_RAW_BUFFER_WEIGHTS"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-2253 microbench up to +9.4 %, parity 340 / 340; T-2308 n=3: short +6.4 +-7.4, edit -1.7 +-3.0, 32K +1.6 +-5.6 %; T-2464 +0.7 / +0.1 %. Flat end to end; kept by owner decision (T-2348).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "ink-dec-splits",
+   "what": "Lossy (reduction order): more K/V splits for the global decode attention from STRATA_INK_DEC_SPLITS_MIN_CTX on; GQA_SHARED keeps the one-token steps, the splits take steps of 2 to 4 slots and single-row verify windows",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "inkling"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_INK_DEC_SPLITS": null,
+    "STRATA_INK_DEC_SPLITS_MIN_CTX": null
+   },
+   "where": {
+    "engine/src/inkling2/hip/ink_hip_backend.hip.cpp": "STRATA_INK_DEC_SPLITS"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-2118: 0 / +16 / +22.5 / +33 % plain decode at 4K / 32K / 64K / 118K; part of the T-2343 stack.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "ink-fast-chunk",
+   "what": "Lossy, _FLUSH excepted: one part each of STRATA_INK_GFX11_FAST=1 (prefill chunk, fp16 prefill attention of the window and of the global visits, fused loop controllers, non-blocking flush). STRATA_INK_GQA_SHARED=1 now also runs beside the fast set (parts or bundle) and beside STRATA_INK_Q8_TRUNK=1",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "inkling"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_INK_FAST_ATTN_GLOBAL": null,
+    "STRATA_INK_FAST_ATTN_SWA": null,
+    "STRATA_INK_FAST_CHUNK": null,
+    "STRATA_INK_FAST_FLUSH": null,
+    "STRATA_INK_FAST_LOOPCTRL": null
+   },
+   "where": {
+    "engine/src/inkling2/hip/ink_hip_strixhalo_cfg.hpp": "STRATA_INK_FAST_ATTN_GLOBAL"
+   },
+   "gain": null,
+   "gain_note": "Older figures: T-2343: the five + GQA_SHARED + DEC_SPLITS=16 + DEC_FUSE=31 + STRATA_HIP_MOE_I8=1: prefill +74.5 / +86.6 %, decode +6.9 / +23.2 % at 4K / 32K; KL 0.00237 (T-2344).",
+   "unprotected": "off by default and in no guarded config"
   }
  ]
 }

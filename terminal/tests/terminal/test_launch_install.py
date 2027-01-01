@@ -67,6 +67,10 @@ class Feed(unittest.TestCase):
         for name in ("strata.py", "strata_cli", "strata_control", "serve"):
             src = ROOT / name
             (shutil.copytree(src, top / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc")) if src.is_dir() else shutil.copy2(src, top / name))
+        import package_terminal                                    # the tools/ modules the real archive carries (`strata update` imports one)
+        (top / "tools").mkdir()
+        for item in package_terminal.TOOLS_SUBSET:
+            shutil.copy2(ROOT / "tools" / item, top / "tools" / item)
         (top / "bin").mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "bin" / "strata", top / "bin" / "strata")
         (top / "bin" / "strata").chmod(0o755)

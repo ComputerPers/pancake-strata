@@ -110,6 +110,13 @@ endif()
 option(STRATA_ENABLE_HIP "Build the HIP targets for wave32 AMD GPUs (gfx1100, gfx1201; gfx1012/gfx1030 unvalidated)" OFF)
 # llama.cpp's MMQ prompt kernels are no longer in the tree (0.2.16): every CUDA and HIP build compiles Strata's own prompt kernels (strata_pf_own)
 # and the FP16 path.  MMQ comparison builds come from the v0.2.15 tag.
+# EXCEPT the DENSE half (pancake, opt-in HIP build option): -DSTRATA_MMQ=ON (HIP, default OFF) compiles llama.cpp's MMQ int8 kernels for the dense
+# prompt projections alone (Gemm::native_mmq, STRATA_DENSE_MMQ=1 at run time, LOSSY).  The expert MMQ path stays out: mmq::built() is false in every
+# build.  A default build (OFF) compiles no MMQ source and links no ggml (tools/check_no_mmq.py, ctest no_mmq_symbols / no_ggml_symbols).
+option(STRATA_MMQ "HIP only, default OFF: build llama.cpp's MMQ int8 kernels for the DENSE prompt projections (STRATA_DENSE_MMQ=1 at run time; lossy; links ggml-base)" OFF)
+if(STRATA_MMQ AND NOT (STRATA_ENABLE_HIP AND NOT STRATA_HIP_GFX906))
+  message(FATAL_ERROR "STRATA_MMQ (dense MMQ) is HIP only: it needs -DSTRATA_ENABLE_HIP=ON (not the gfx906 compat build, not CUDA)")
+endif()
 # The community-made AMD changes (include/strata/core/amd_community.hpp): on by default.  This option is the build half of the one
 # switch STRATA_AMD_COMMUNITY_TUNING: OFF compiles the portable signed-byte dot for gfx1010 again (the SDWA sequence of #4855).
 # The rocBLAS tables are switched at run time (STRATA_AMD_COMMUNITY_TUNING=0).
@@ -456,6 +463,14 @@ if(STRATA_BUILD_TESTS)
   add_executable(ink_hip_decfuse_test tests/core/ink_hip_decfuse_test.cpp)
   target_include_directories(ink_hip_decfuse_test PRIVATE src/inkling2/hip)
   add_test(NAME ink_hip_decfuse_test COMMAND ink_hip_decfuse_test)
+  # STRATA_INK_FAST_<NAME>: which parts of STRATA_INK_GFX11_FAST the switches select
+  add_executable(ink_hip_fast_rules_test tests/core/ink_hip_fast_rules_test.cpp)
+  target_include_directories(ink_hip_fast_rules_test PRIVATE src/inkling2/hip)
+  add_test(NAME ink_hip_fast_rules_test COMMAND ink_hip_fast_rules_test)
+  # STRATA_INK_DEC_SPLITS: the K/V splits of a row's decode attention
+  add_executable(ink_hip_splits_rules_test tests/core/ink_hip_splits_rules_test.cpp)
+  target_include_directories(ink_hip_splits_rules_test PRIVATE src/inkling2/hip)
+  add_test(NAME ink_hip_splits_rules_test COMMAND ink_hip_splits_rules_test)
   # STRATA_INK_LOOKUP: the n-gram index and the cool-off of the Inkling prompt lookup
   add_executable(ink_lookup_test tests/core/ink_lookup_test.cpp)
   target_include_directories(ink_lookup_test PRIVATE src/inkling2)
@@ -1048,6 +1063,10 @@ if(STRATA_BUILD_TESTS)
   add_executable(prompt_tail_test tests/program/prompt_tail_test.cpp)
   target_include_directories(prompt_tail_test PRIVATE include)
   add_test(NAME prompt_tail_test COMMAND prompt_tail_test)
+  # STRATA_REFILL_OVERLAP: the order and the parts of the late refill (header-only, no GPU)
+  add_executable(late_refill_test tests/program/late_refill_test.cpp)
+  target_include_directories(late_refill_test PRIVATE include)
+  add_test(NAME late_refill_test COMMAND late_refill_test)
   # STRATA_TUNE: the fixed list of settings and their ranges (header-only, no GPU)
   add_executable(tune_line_test tests/program/tune_line_test.cpp)
   target_include_directories(tune_line_test PRIVATE include)
@@ -1176,7 +1195,7 @@ if(STRATA_NATIVE_EXPERTS)
   # (the Hy4 GGUF engine needs no ggml: its CPU experts run on its own row kernels, src/hy4flash_gguf/cpu/own_rows*)
   # ggml-base / ggml-cpu only where something links them: the tests (ggml as the oracle) and the ggml-cpu pool (STRATA_OWN_CPU_QUANT=OFF).
   # A release engine (tests off, Strata's own pool) configures, builds and links no ggml; the ggml tools below exist only with it.
-  if(STRATA_BUILD_TESTS OR NOT STRATA_OWN_CPU_QUANT)
+  if(STRATA_BUILD_TESTS OR NOT STRATA_OWN_CPU_QUANT OR STRATA_MMQ)   # (STRATA_MMQ: strata_mmq links ggml-base for the type table)
     strata_ggml_configure_root()
   else()
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)   # (what strata_ggml_configure_root sets for the whole project)

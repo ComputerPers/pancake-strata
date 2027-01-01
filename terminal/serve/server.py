@@ -434,10 +434,12 @@ from serve import async_compact  # noqa: E402  (STRATA_ASYNC_COMPACT)
 from serve import context_dedup  # noqa: E402  (STRATA_CONTEXT_DEDUP; ContextPilot port, Apache-2.0)
 from serve import prompt_kind  # noqa: E402  (STRATA_THINKING_POLICY)
 from serve import tool_snip  # noqa: E402  (STRATA_TOOL_SNIP)
+from serve import agent_loop  # noqa: E402  (STRATA_TEST_BEFORE_DONE, STRATA_EXTERNALIZE_TOKENS, STRATA_EDIT_OLDSTRING_CHECK)
 from serve import structured  # noqa: E402  (STRATA_RF_TOPLEVEL_SCHEMA)
 from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
 from serve import class_profile  # noqa: E402  (STRATA_CLASS_POLICY)
 from serve import trailing_reminder  # noqa: E402  (STRATA_TRAILING_REMINDER)
+from serve import side_query  # noqa: E402  (STRATA_SIDE_QUERY_ONESHOT)
 from serve import startup_warm  # noqa: E402
 from serve.domain_classify import DOMAIN_NAME, classify_domain, domain_profiles_on  # noqa: E402  (STRATA_DOMAIN_PROFILES)
 from serve.structured import StructuredOutputError, prepare_format, format_schema, validated_json, extract_json  # noqa: E402
@@ -2470,7 +2472,7 @@ class StrataEngine:
         if isinstance(ik, list) and ik and all(isinstance(k, str) and k and all(c in "0123456789abcdef" for c in k)
                                                for k in ik):
             keys += " img_keys=" + ",".join(ik)
-        dom = sampling.get("strata_domain")   # STRATA_DOMAIN_PROFILES (domain_classify.py); absent = as before
+        dom = None if split else sampling.get("strata_domain")   # STRATA_DOMAIN_PROFILES (domain_classify.py); absent = as before; the split engine does not know the key
         if isinstance(dom, str) and DOMAIN_NAME.match(dom):
             keys += f" domain={dom}"
         # "strata_prefix" (resolved by Service.resolve_prefix to {"tokens": N}): the first N prompt tokens are a shared
@@ -6960,6 +6962,8 @@ class Service(LoopGuardService):
         # only start it again when this much VRAM is free, and run this command first (e.g. to unload another
         # server's model); the next request after an unload starts the engine again
         self.idle_unload_s = 0
+        self.idle_thread = None                          # start_idle_unload()'s, once one runs
+        self.idle_stop = threading.Event()               # ends it at the server's shutdown
         self.min_free_vram_mib = 0
         self.before_load = None
         self.before_load_timeout_s = 120.0               # #1997: how long the before_load command may run
@@ -8482,12 +8486,14 @@ class Service(LoopGuardService):
 
         def loop():
             while True:
-                time.sleep(max(1.0, min(30.0, self.idle_unload_s / 4)))
+                if self.idle_stop.wait(max(1.0, min(30.0, self.idle_unload_s / 4))):
+                    return                              # the server shuts down: no unload of an engine that is being closed
                 try:
                     self.unload(idle_for=self.idle_unload_s)
                 except EngineStuck as e:                # tried again at the next turn; the thread keeps running
                     print(f"[strata] idle unload: {e}", flush=True)
-        threading.Thread(target=loop, daemon=True).start()
+        self.idle_thread = threading.Thread(target=loop, daemon=True)
+        self.idle_thread.start()
 
     # ---- Z1: idle 2s speculative warmup of last client's system prompt + formatted history (fresh engine start ONLY, F2) ----
     def record_warmup_prompt(self, prompt_ids: list[int] | tuple[int, ...] | None) -> None:
@@ -9295,8 +9301,13 @@ class Service(LoopGuardService):
         if cancel is not None:
             cancel._strata_thread = thread
             cancel._strata_draft_file = self._draft_file(messages)
+        agent = None
+        if self.agent_loop.active:                       # serve/agent_loop.py (off by default)
+            messages, agent = self._agent_loop_before(messages)
         if self._loop_guard_on(req):
             messages = self._guard_prompt(messages, tools, kwargs, force, req)
+        if self.agent_loop.active:
+            messages = self._agent_loop_after(messages, agent, tools, kwargs, force, req)
         ids, closed = self._encode_prompt(messages, tools, kwargs)
         encoded_ids = ids
         thinking = thinking_enabled(kwargs)
@@ -13530,6 +13541,7 @@ def make_handler(svc: Service):
                               or req.get("reasoning_budget_tokens") is not None)
             req = svc.with_shared(req, "anthropic")
             req = {k: v for k, v in req.items() if k != "prompt_cache_key"}      # accepted and ignored on this route
+            side_query.mark(req)                           # STRATA_SIDE_QUERY_ONESHOT (off: nothing is added)
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
             self._no_local_images(messages)
             callable_tools, deferred = anthropic_tools(req)     # #4663: the deferred tools are callable, unlisted
@@ -15427,6 +15439,10 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         switches, say=lambda m: print(m, flush=True),
         applies=bool(svc.effort_end and not (svc.hy4 or svc.inkling or getattr(svc, "ling32", False) or getattr(svc, "nemochonk", False)
                                              or getattr(svc, "family", None) in ("qwen4", "hy4-flash"))))
+    side_query.configure(                               # STRATA_SIDE_QUERY_ONESHOT (off by default)
+        switches, say=lambda m: print(m, flush=True),
+        applies=a.engine == "strata" and not (svc.hy4 or svc.inkling or getattr(svc, "ling32", False) or getattr(svc, "nemochonk", False)
+                                              or getattr(svc, "muse", False) or getattr(svc, "family", None) == "hy4-flash"))
     tune_api.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TUNE (off by default)
     conv_router.configure(switches, tune_api.TUNE_ON, say=lambda m: print(m, flush=True))   # STRATA_CONV_ROUTE (off by default)
     gen_line.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_GEN_LINE_CACHE (off by default)
@@ -15435,6 +15451,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         print("[strata] STRATA_TCP_NODELAY=1: on: TCP_NODELAY is set on every HTTP connection", flush=True)
     structured.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_RF_TOPLEVEL_SCHEMA (off by default)
     tool_snip.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TOOL_SNIP (off by default, lossy)
+    try:
+        svc.agent_loop = agent_loop.settings(switches)   # STRATA_TEST_BEFORE_DONE and the like (off by default)
+    except ValueError as e:
+        raise SystemExit(f"[strata] {e}") from None
+    if svc.agent_loop.active:
+        print(agent_loop.start_line(svc.agent_loop, bool(svc.loop_guard)), flush=True)
     prompt_kind.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_THINKING_POLICY (off by default)
     context_dedup.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_CONTEXT_DEDUP (off by default, lossy)
     async_compact.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_ASYNC_COMPACT (off by default, lossy)
@@ -15517,6 +15539,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             # #6055: without --shutdown-timeout there is no wait, but a request that arrives while the engine closes is
             # still refused (503 server_draining, retry elsewhere) instead of being accepted and cut off with 0 tokens
             svc.begin_drain()
+        svc.idle_stop.set()                             # the idle unload must not touch an engine that is closing
         closers =[httpd.shutdown, getattr(engine, "close", None), vision.shutdown if vision else None,
                    hub.close if hub is not None else None]
         try:

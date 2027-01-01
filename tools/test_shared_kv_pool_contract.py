@@ -104,7 +104,7 @@ def audit_shared_kv_pool_sources(generate_src: str, *, require_all_sites: bool =
     site_checks: list[tuple[str, str, int, int, bool]] = [
         (
             "pmtp_nonfinite",
-            r'BDONE %d %lld nonfinite %.1f\\n", b,[^\n]*\n\s*sl\.active = false;\s*\n\s*sl\.fly = 0;',
+            r'BDONE %d %lld nonfinite %.1f\\n", b,[^\n]*\n\s*(?:nan_restart\(\);\s*\n\s*)?sl\.active = false;\s*\n\s*sl\.fly = 0;',
             0,
             10,
             True,
@@ -118,7 +118,7 @@ def audit_shared_kv_pool_sources(generate_src: str, *, require_all_sites: bool =
         ),
         (
             "pump_nonfinite",
-            r'BDONE %d %lld nonfinite %.1f\\n", b,[^\n]*\n\s*sl\.active = false;\s*\n\s*sl\.cached = false;\s*\n\s*sl\.checks\.clear\(\);',
+            r'BDONE %d %lld nonfinite %.1f\\n", b,[^\n]*\n\s*(?:nan_restart\(\);\s*\n\s*)?sl\.active = false;\s*\n\s*sl\.cached = false;\s*\n\s*sl\.checks\.clear\(\);',
             0,
             10,
             False,
