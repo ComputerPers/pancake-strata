@@ -1398,7 +1398,8 @@ __global__ void k_argmax(const float* x, int n, int32_t* out, float* pv, int32_t
         __syncthreads();
     }
     if (threadIdx.x == 0) {
-        if (stage2) *out = bi[0];
+        // a row with no logit above -inf (all NaN or -inf) leaves the 0x7fffffff sentinel: token 0, never an id past the vocabulary
+        if (stage2) *out = bi[0] == 0x7fffffff ? 0 : bi[0];
         else { pv[blockIdx.x] = bv[0]; pi[blockIdx.x] = bi[0]; }
     }
 }
