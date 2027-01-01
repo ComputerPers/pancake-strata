@@ -22,7 +22,8 @@ REFUSED = {"logprobs", "allowed", "logit_bias"}
 # and hold (the thinking budget's GEN hold=N:ID): the server sends it only to an engine whose READY line says "hold" (a --batch engine: "holdb" too), which is the
 # single-card engine (src/program/generate.cpp prints "READY <ctx> stop hold holdb"); the split engine says "READY <ctx> stop" (sfnx.cpp), so it is never sent it, and
 # the server also refuses it for a split engine by name (Service._run).  Sent to a split engine anyway, parse_gen would end the request with "GEN: unknown key hold".
-OTHER_ENGINES = {"prefill", "hold", "image", "predict", "prediction", "loop_passes", "loop_cd_omega", "loop_cd_thinking"}   # loop_*: the Loop (2 steps) adapter of Qwen4-35B-A3B (Q4-LOOP), sent only to the qwen4exp engine when Loop is on; image: Hy4-Flash only (serve/hy4_kind.py): `image=<path>`, sent only when strata_hy4_images is set, i.e. to the strata-hy4 engine
+# tool_guard (STRATA_TOOL_GUARD=1, serve/tool_guard.py): sent only to an engine whose own INFO line says tool_guard=1, and never to a split engine (engine_key).
+OTHER_ENGINES = {"prefill", "hold", "tool_guard", "image", "predict", "prediction", "loop_passes", "loop_cd_omega", "loop_cd_thinking"}   # loop_*: the Loop (2 steps) adapter of Qwen4-35B-A3B (Q4-LOOP), sent only to the qwen4exp engine when Loop is on; image: Hy4-Flash only (serve/hy4_kind.py): `image=<path>`, sent only when strata_hy4_images is set, i.e. to the strata-hy4 engine
 
 
 def server_keys() -> set[str]:
@@ -38,6 +39,7 @@ def server_keys() -> set[str]:
     keys |= set(re.findall(r'" (\w+)=" \+', (ROOT / "serve" / "logit_bias.py").read_text(encoding="utf-8")))
     keys |= set(re.findall(r'keys \+= f" (\w+)=', text))
     keys |= set(re.findall(r'keys0 \+ f" (\w+)=', text))   # generate_batched adds the thinking budget's hold per leg (P2b)
+    keys |= set(re.findall(r'f" (\w+)=', (ROOT / "serve" / "tool_guard.py").read_text(encoding="utf-8")))
     return keys
 
 
@@ -52,7 +54,7 @@ class SplitGenKeys(unittest.TestCase):
         sent = server_keys()
         known = ACCEPTED | DROPPED | REFUSED | OTHER_ENGINES
         self.assertEqual(sorted(sent - known), [], "a GEN key the server sends that nobody classified for the split engine")
-        for must in ("pen_from", "logprobs", "allowed", "temperature", "penalty_last_n", "seed"):
+        for must in ("pen_from", "logprobs", "allowed", "temperature", "penalty_last_n", "seed", "tool_guard"):
             self.assertIn(must, sent, f"{must}: the parse of serve/server.py no longer finds it (update this test)")
 
     def test_the_loop_keys_are_not_sent_to_a_split_engine_and_are_to_the_others(self):
@@ -76,6 +78,17 @@ class SplitGenKeys(unittest.TestCase):
         gen = (ROOT.parent / "engine" / "src" / "program" / "generate.cpp").read_text(encoding="utf-8")
         self.assertIn('"READY %lld stop hold holdb%s\\n"', gen)    # the engine that does take it says both (%s: " grammar" under --grammar on)
         self.assertIn('"hold" in f[2:]', (ROOT / "serve" / "server.py").read_text(encoding="utf-8"))   # and the server reads the word, not the engine's name
+
+    def test_tool_guard_is_not_sent_to_a_split_engine(self):
+        from serve import server, tool_guard
+
+        self.assertNotIn("tool_guard", parser_keys())
+        sampling = {tool_guard.KEY: tool_guard.Spec("7:-1!f")}
+        self.assertNotIn("tool_guard", server.StrataEngine.sampling_keys(sampling, split=True))
+        for split, want in ((True, ""), (False, " tool_guard=7:-1!f")):
+            e = object.__new__(server.StrataEngine)
+            e.split_engine, e.info = split, {"tool_guard": "1"}
+            self.assertEqual(tool_guard.engine_key(sampling, e), want)
 
     def test_the_keys_sent_to_a_split_engine_are_accepted_by_its_parser(self):
         parser = parser_keys()

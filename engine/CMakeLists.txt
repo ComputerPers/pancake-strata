@@ -1072,6 +1072,11 @@ if(STRATA_BUILD_TESTS)
   target_include_directories(tune_line_test PRIVATE include)
   add_test(NAME tune_line_test COMMAND tune_line_test)
 
+  # STRATA_TOOL_GUARD=1: what a tool call may hold, and the mask a refused token is drawn again under (header-only, no GPU)
+  add_executable(tool_guard_test tests/program/tool_guard_test.cpp)
+  target_include_directories(tool_guard_test PRIVATE include)
+  add_test(NAME tool_guard_test COMMAND tool_guard_test)
+
   # P0.1 (lite): STRATA_MANIFEST, the machine-readable record of the selected paths, tensor formats, engine and budgets (header-only, no GPU)
   add_executable(run_manifest_test tests/core/run_manifest_test.cpp)
   target_include_directories(run_manifest_test PRIVATE include)

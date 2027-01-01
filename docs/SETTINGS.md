@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (1188)
+## Switches you can turn on (1191)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -77,6 +77,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_BATCH_SIDE_MIXER` | on / off | NVIDIA and AMD | - |
 | `STRATA_BATCH_WIDE_DF2` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_BATCH_YIELD_CHUNKS` | number | NVIDIA and AMD | [BATCHING.md](BATCHING.md), [QWEN4_35B.md](QWEN4_35B.md) |
+| `STRATA_BOUNDARY_SUPERSEDE` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_BW_DF2_CHAIN` | on / off | NVIDIA and AMD | - |
 | `STRATA_BW_Q4` | on / off | NVIDIA and AMD | - |
 | `STRATA_BW_Q4_EXACT` | text | NVIDIA and AMD | - |
@@ -222,6 +223,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_GDN_CHUNK` | number | NVIDIA and AMD | [GDN_CONTRACT.md](GDN_CONTRACT.md), [NVIDIA_V100.md](NVIDIA_V100.md), [README.md](bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md) |
 | `STRATA_GDN_DEFERRED` | on / off | NVIDIA and AMD | - |
 | `STRATA_GDN_DOUBLE_CONV_PREP` | number | NVIDIA and AMD | - |
+| `STRATA_GDN_FUSE_GFX11` | number | AMD | [AMD_HIP.md](AMD_HIP.md), [DETAILS.md](DETAILS.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_GDN_FUSE_QK` | text | NVIDIA and AMD | - |
 | `STRATA_GDN_GSB512_PIPE` | on / off | NVIDIA and AMD | - |
 | `STRATA_GDN_NORM_WARP` | on / off | NVIDIA and AMD | - |
@@ -1115,6 +1117,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_SPEC_PROB_GATE` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_SPEC_SNAP_WIDE` | on / off | NVIDIA and AMD | - |
 | `STRATA_SPEC_WATCH` | number | NVIDIA and AMD | [release-notes-0.2.2.md](release-notes-0.2.2.md) |
+| `STRATA_SPILL_NOWAIT_MIB` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_SPIN_MAX` | number | Intel Arc | - |
 | `STRATA_SPLIT_BY_HELD` | on / off | NVIDIA and AMD | - |
 | `STRATA_SPLIT_COMMIT_ASYNC` | on / off | NVIDIA and AMD | - |
@@ -1565,7 +1568,7 @@ except the thinking default (off) and the memory tier (chosen for your computer 
 | `--mtp FILE --spec mtp (Mac)` | the Metal engine takes the MTP sidecar like the CUDA and HIP ones since its command line was aligned (L32-METAL f9fbc1d186): --mtp FILE --spec mtp --spec-adaptive, only when its --info FILE --kv says mtp=1; a Mac keeps the whole model in memory: no tiers, no pictures | engine-flag | default |
 
 
-## Qwen4-35B-A3B options (28)
+## Qwen4-35B-A3B options (29)
 
 These are command-line options and variables of `strata launch` and setup, not engine variables. Nothing here is on unless you ask,
 except the build and the PLE table (chosen for your computer), pictures and the MTP sidecar (on by default; `--mtp off` and `--vision off` leave them out).
@@ -1601,4 +1604,5 @@ The engine flags named here are provisional until the engine's own list is final
 | `--dry-run / --plan-json / --no-interactive` | print the install-tier plan (text or JSON for the Windows setup / app) and change nothing; --no-interactive never asks the tier questions | setup-flag | opt-in |
 | `STRATA_INSTALL_TIER` | exact / balanced / max: overrides the tier at a setup run (above the remembered one) and, at a server start, the env members of the run config's tier; a variable you set yourself always wins over a tier member | env | opt-in |
 | `STRATA_TIER_BUILD_OPTS` | the build options the binary has (for example STRATA_MMQ), when BUILD.json does not say: a tier member that needs a build option is skipped unless it is listed | env | opt-in |
+| `STRATA_TOOL_GUARD` | 1 holds a tool call to the request's tools (tool and parameter names, required parameters, integer / number / boolean / enum values, JSON arrays and objects): the engine draws a token that leaves them again from those that stay. Serial path of a CUDA or HIP engine, not with --batch or --grammar on; docs/DETAILS.md | env | opt-in |
 

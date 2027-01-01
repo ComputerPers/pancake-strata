@@ -185,7 +185,8 @@ void gdn_recurrence_variant(int variant, float* state, const float* h, const flo
                             void* stream, int64_t ld16 = 0);
 /// HIP gfx12 only, STRATA_GDN_CHUNKED=1 (STRATA_GDN_FUSE=0 off): gdn_conv + gdn_recurrence on the chunked matrix-core path with
 /// the conv output kept as FP16 in `hbuf` (the FP32 h buffer of gdn_conv, reused).  Returns false, having launched nothing, when
-/// it does not apply (not gfx12, short prompt, unaligned stride, off): the caller then calls the two.
+/// it does not apply (not gfx12, short prompt, unaligned stride, off): the caller then calls the two.  gfx11 takes it only with
+/// STRATA_GDN_FUSE_GFX11=1 and STRATA_GDN_CHUNKED=1, FP32 rows at their own stride.
 bool gdn_conv_recurrence_fused(float* history, const float* qkv, const float* conv_w, float* hbuf, float* state, const float* gate,
                                const float* beta, const float* z, const float* gamma, float eps, float l2eps, float* y,
                                uint16_t* y16, int64_t T, void* stream, int64_t ld16 = 0, bool* out_bf16 = nullptr,

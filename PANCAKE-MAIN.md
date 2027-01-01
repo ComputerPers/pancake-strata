@@ -17,6 +17,12 @@ same day, so take the difference as a guide.
 | after an 8K prompt | 152 | 178 |
 | after a 28K prompt | 135 | 149 |
 
+First word of a reply in long chats (Qwen4, T-2532 to T-2534):
+
+- A chat whose last message you edit: 0.75 to 0.86 s instead of 1.3 to 2.6 s, from the second turn on, with
+  `STRATA_CACHE_MESSAGE_BOUNDARY=1 STRATA_BOUNDARY_SUPERSEDE=1 STRATA_ARENA_LOCK_FIRST=1`.
+- Six agents that take turns: 0.4 s instead of 2.1 s with `--conversation-cache-slots 12`.
+
 Quality on 48 prompts (11,920 positions): PASS twice, no non-finite value. The settings change output bits.
 
 To use them: `winners` in [bench/pancake/profile-qwen4-gfx1100.json](bench/pancake/profile-qwen4-gfx1100.json), on top of its base settings.

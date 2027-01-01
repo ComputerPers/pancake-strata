@@ -9817,6 +9817,7 @@ int main(int argc, char **argv) try {
                 if ((int64_t) c.ids.size() == L) {
                     c.used = ++check_clock;
                     if (!as_tail && L == tail_ckpt_len) tail_ckpt_len = -1;   // a periodic one lands here: a normal item now
+                    if (!as_tail) c.boundary = false;
                     return true;
                 }
             ConvCheckpoint c;
@@ -9841,6 +9842,7 @@ int main(int argc, char **argv) try {
                 }
             }
             c.used = ++check_clock;
+            c.boundary = as_tail;
             if (as_tail) {   // only one tail checkpoint stays alive: the previous request's goes
                 const int64_t old_tail = tail_ckpt_len;
                 checks.erase(std::remove_if(checks.begin(), checks.end(), [&](const ConvCheckpoint& k) {

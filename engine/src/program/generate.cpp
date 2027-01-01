@@ -638,6 +638,7 @@ void dense_take_back();
 #include <cstring>
 #include <filesystem>
 #include "strata/core/token_mask.hpp"
+#include "strata/program/tool_guard.hpp"
 #include <fstream>
 #include <sstream>
 #include <exception>
@@ -3485,7 +3486,7 @@ public:
     }
 private:
     static void clear_marks(ConvCheckpoint& c) {
-        c.ids.clear(); c.imgs.clear(); c.used = 0; c.pinned = false; c.dev_tag = 0;
+        c.ids.clear(); c.imgs.clear(); c.used = 0; c.pinned = false; c.boundary = false; c.dev_tag = 0;
         for (ConvCheckpoint& part : c.stage_parts) clear_marks(part);
     }
     bool on_;
@@ -22219,6 +22220,7 @@ int main(int argc, char** argv) {
         // can never mask a real GPU/decode hang.
         std::atomic<bool> spill_wait_active{false};
         std::atomic<uint64_t> spill_flush_bytes{0};
+        std::function<bool()> spill_cancelled;   // STRATA_SPILL_NOWAIT_MIB: the image being written is wanted back (set before the first write)
         struct SpillWaitScope {
             std::atomic<bool>& active;
             std::atomic<uint64_t>& flush_bytes;
@@ -22255,6 +22257,7 @@ int main(int argc, char** argv) {
                 wopts.min_free_bytes = (uint64_t) std::max<int64_t>(o.session_min_free_mib, 0) << 20;   // every write, not only the start's cap
 #endif
                 const char* prev_where = foreground ? strata::core::progress().where.load(std::memory_order_relaxed) : nullptr;
+                if (!foreground) wopts.cancel = spill_cancelled;
                 wopts.progress = [&](uint64_t done, uint64_t) {
                     spill_flush_bytes.store(0, std::memory_order_release);
                     if (foreground || spill_wait_active.load(std::memory_order_acquire)) {
@@ -22289,6 +22292,9 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "strata serve: conversation cache: spilled %zu tokens to the SSD tier (%s) in %.1f ms; "
                                          "on SSD %zu, %llu MiB\n", img.live.ids.size(), why, ms, spill.size(),
                                  (unsigned long long) (spill.bytes() >> 20));
+                } else if (wopts.cancel && wopts.cancel()) {
+                    std::fprintf(stderr, "strata serve: conversation cache: stopped writing %zu tokens to the SSD tier after %.1f ms: a request "
+                                         "wants them back\n", img.live.ids.size(), ms);
                 } else {
                     std::fprintf(stderr, "strata serve: conversation cache: could not spill %zu tokens to the SSD tier (%s): %s\n",
                                  img.live.ids.size(), why, e.c_str());
@@ -22391,9 +22397,42 @@ int main(int argc, char** argv) {
         auto start_drop = [&](strata::core::SavedConversation&&) {};
 #endif
         std::optional<strata::core::BackgroundWriter<strata::core::SavedConversation>> spill_writer;
+        // STRATA_SPILL_NOWAIT_MIB=N (off by default): a request does not wait for the write of another conversation.  An evicted one
+        // queues behind the ones not written yet while all of them together hold at most N MiB and the RAM reading keeps the
+        // cache's floor and room for one more such image; else the request waits as before, one write at a time.  And a
+        // conversation that is wanted back leaves the writer at once: its own write stops, others are not waited for.
+        const uint64_t spill_nowait = [] {
+            const char* e = ::strata::program::RuntimeConfig::value("STRATA_SPILL_NOWAIT_MIB");
+            return e != nullptr ? (uint64_t) std::max(0LL, std::atoll(e)) << 20 : uint64_t{0};
+        }();
+        auto spill_push = [&](strata::core::SavedConversation&& v) {
+            if (spill_writer->can_push()) { spill_writer->push(std::move(v)); return; }
+            // one is being written and one is queued: the request waits here, and the watchdog has to see the blocks move (#6726)
+            const SpillWaitScope wait_scope(spill_wait_active, spill_flush_bytes);
+            if (spill_nowait == 0) { spill_writer->push(std::move(v)); return; }
+            const uint64_t need = (uint64_t) v.bytes(), floor = (uint64_t) std::max<int64_t>(o.conversation_cache_min_free_mib, 0) << 20;
+            auto fits = [&] {
+                uint64_t held = need;
+                spill_writer->for_each_held([&](const strata::core::SavedConversation& s) { held += s.bytes(); });
+                if (held > spill_nowait) return false;
+                const auto mem = strata::core::sample_host_memory();
+                return mem && mem->available >= floor && mem->available - floor >= need;
+            };
+            while (!fits() && !spill_writer->can_push() && spill_writer->wait_done()) {
+                for (auto& d : spill_writer->take_done()) start_drop(std::move(d.item));   // (written: their RAM goes back)
+                strata::core::release_free_heap();
+            }
+            spill_writer->push_now(std::move(v));
+        };
         if (spill.enabled()) {
             spill_writer.emplace([&](const strata::core::SavedConversation& s) { return spill_write(s, "evicted from RAM, written in the background"); },
                                  [] { strata::core::spill_detail::lower_thread_priority(); });   // (it gives way to the serve loop)
+            if (spill_nowait > 0) {
+                spill_cancelled = [w = &*spill_writer] { return w->cancelling(); };
+                std::fprintf(stderr, "strata serve: conversation cache: STRATA_SPILL_NOWAIT_MIB=%llu: a request does not wait for another "
+                                     "conversation's SSD write while the unwritten ones hold no more than that\n",
+                             (unsigned long long) (spill_nowait >> 20));
+            }
             conversations.set_evict_sink([&](strata::core::SavedConversation&& v) {
                 if (spill_held(v)) { start_drop(std::move(v)); return; }   // the idle writer put this very conversation on the SSD tier already
                 if (spill_ready(v, "evicted from RAM")) {
@@ -22401,7 +22440,7 @@ int main(int argc, char** argv) {
                         std::fprintf(stderr, "strata serve: conversation cache: dropping evicted snapshot after failed async copy\n");
                         return;
                     }
-                    spill_writer->push(std::move(v));
+                    spill_push(std::move(v));
                     return;
                 }
                 start_drop(std::move(v));
@@ -23486,6 +23525,7 @@ int main(int argc, char** argv) {
                 if ((int64_t) c.ids.size() == L) {
                     c.used = ++check_clock;
                     if (!as_tail && L == tail_ckpt_len) tail_ckpt_len = -1;   // a periodic one lands here: a normal item now
+                    if (!as_tail) c.boundary = false;
                     return true;
                 }
             ConvCheckpoint c = parts == nullptr ? ckpt_pool.take() : ConvCheckpoint{};   // (STRATA_CKPT_POOL)
@@ -23597,6 +23637,7 @@ int main(int argc, char** argv) {
             }
             c.used = ++check_clock;
             if (seg_plan.chunk > 0 && L > seg_plan.from && L < seg_plan.to) c.plan = seg_plan;   // inside a planned segment
+            c.boundary = as_tail;
             if (as_tail) {   // only one tail checkpoint stays alive: the previous request's goes
                 const int64_t old_tail = tail_ckpt_len;
                 auto old = [&](const ConvCheckpoint& k) { return old_tail >= 0 && (int64_t) k.ids.size() == old_tail; };
@@ -26343,7 +26384,7 @@ int main(int argc, char** argv) {
                         "mtp_max=%d lookup=%d vram_free_mib=%lld cvec=%s arena_mib=%lld pool_workers=%d pcie_frac=%.2f "
                         "spec_min_p=%.2f conversation_cache_mib=%lld conversation_cache_slots=%d "
                         "conversation_cache_min_free_mib=%lld conversation_cache_min_tokens=%lld "
-                        "tail_role_token=%lld vram_elastic=%d token_mask=2%s "
+                        "tail_role_token=%lld vram_elastic=%d token_mask=2 tool_guard=%d%s "
 #ifdef STRATA_WITH_LOOP
                         "prefill_cap=%lld prefill_stages=%d stream_all_min=%lld prefill_pipe=%g%s%s engine=" STRATA_VERSION "\n",
 #else
@@ -26360,7 +26401,13 @@ int main(int argc, char** argv) {
                         pool.workers(), o.pcie_frac,
                         o.spec_min_p, (long long) o.conversation_cache_mib, o.conversation_cache_slots,
                         (long long) o.conversation_cache_min_free_mib, (long long) o.conversation_cache_min_tokens,
-                        (long long) o.tail_role_token, xcache.segmented() ? 1 : 0, draft_file_on ? " draft_file=1" : "",
+                        (long long) o.tail_role_token, xcache.segmented() ? 1 : 0,
+#if defined(STRATA_GPU_METAL)
+                        0,   // (Verifier::redraw_row is the CUDA / HIP path)
+#else
+                        o.batch > 0 || linear_on ? 0 : 1,   // the serial loop checks its windows; a batch slot's are not
+#endif
+                        draft_file_on ? " draft_file=1" : "",
                         // the prompt path: its chunk cap (the VRAM command's relend can lower it later), the stages a
                         // prompt flows through, the chunk size from which a chunk streams every expert, --prefill-pipe
                         (long long) o.prefill_chunk, sp.stage_count(),
@@ -28567,6 +28614,7 @@ int main(int argc, char** argv) {
             c.ids = sl.ids;
             c.imgs.clear();
             c.pinned = false;
+            c.boundary = false;
             c.plan = {};
             c.stage_parts.resize(stages.size());
             for (ConvCheckpoint& part : c.stage_parts) part.ids = c.ids;
@@ -32603,6 +32651,7 @@ int main(int argc, char** argv) {
             // a parked conversation holding it stays parked) and a later request that resumes from it does not park the
             // branch it leaves: N queries cost one prefix, not N.  Absent = as before.
             int64_t req_pin = 0;
+            std::string req_guard;   // tool_guard=<spec>: the request's tool calls are held to it (tool_guard.hpp)
             bool req_mask = false;   // mask=1: serve/constrain.py answers MQ before every window (token_mask.hpp)
             // hold=N:ID (the server's thinking budget, GEN only): end the request after N emitted tokens unless token ID
             // (</think>) came first, with the session at exactly what was emitted (serve_hold_remaining); DONE says "hold".
@@ -32686,6 +32735,7 @@ int main(int argc, char** argv) {
                     else if (key == "pcie_frac") { req_pcie_frac = std::clamp((double) fv, 0.0, 1.0); req_pcie_set = true; }
                     else if (key == "spec_min_p") { req_spec_min_p = std::clamp((double) fv, 0.0, 1.0); req_min_p_set = true; }
                     else if (key == "draft") req_draft = tok.substr(eq + 1);
+                    else if (key == "tool_guard") req_guard = tok.substr(eq + 1);
                     else if (key == "mask") req_mask = std::atoi(tok.c_str() + eq + 1) != 0;
                     else if (key == "pipe") req_pipe = std::max(0.0, (double) fv);
                     else if (key == "aux_cpus") req_aux_cpus = std::atoi(tok.c_str() + eq + 1) != 0 ? 1 : 0;
@@ -32808,6 +32858,36 @@ int main(int argc, char** argv) {
             }
             std::vector<float> grammar_bias;
             int64_t grammar_resamples = 0;
+            // tool_guard= (serve/tool_guard.py): a guard that cannot be built leaves the request as it is without one
+            std::unique_ptr<strata::program::ToolGuard> tguard;
+            std::vector<uint32_t> tguard_words;
+            if (!req_guard.empty() && (gguard != nullptr || o.batch != 0 || linear_on)) {
+                // the server asks for none of these (INFO tool_guard=0, or a request that has a grammar): a client of its own might
+                static bool said = false;
+                if (!said)
+                    std::fprintf(stderr, "strata tool guard: ignored %s (said once)\n", gguard != nullptr ? "for a request with a grammar (--grammar on)"
+                                 : o.batch != 0 ? "with --batch: a slot's windows are not checked" : "with linear windows, which are not checked");
+                said = true;
+            } else if (!req_guard.empty()) {
+                static std::vector<std::string> pieces;   // every token's bytes, read at the first guarded request
+                std::string why;
+                if (pieces.empty()) {
+                    strata::spec::PackBpeCodec codec;
+                    if (codec.load(o.pack, why)) pieces.resize(std::min(codec.vocab_size(), (size_t) n_vocab));
+                    for (int32_t id = 0; id < (int32_t) pieces.size(); ++id) codec.decode(&id, 1, pieces[(size_t) id]);
+                }
+                if (!pieces.empty()) {
+                    tguard = std::make_unique<strata::program::ToolGuard>();
+                    bool ok = tguard->begin(req_guard, o.eos_ids, pieces, why);
+                    if (ok && tguard->open > 0) {   // a call that is open in the prompt (a forced tool_choice) is read first
+                        const std::vector<int32_t> tail(ids.end() - std::min(tguard->open, n), ids.end());
+                        ok = tguard->scan(tail.data(), (int) tail.size()) < 0;
+                        if (!ok) why = "the call in the prompt is none of the tools'";
+                    }
+                    if (!ok) tguard.reset();
+                }
+                if (tguard == nullptr) std::fprintf(stderr, "strata tool guard: off for this request: %s\n", why.c_str());
+            }
             // --draft auto: this request's drafter.  Without the DFlash2 drafter loaded every request uses the MTP, as before.
             uint64_t bandit_key = 0;
             if (use_df2 && o.draft_auto) {
@@ -33672,11 +33752,19 @@ int main(int argc, char** argv) {
                 });
                 if (held > floor_tokens) {
                     const auto t0 = Clock::now();
-                    {
+                    auto done = [&] {
                         const SpillWaitScope wait_scope(spill_wait_active, spill_flush_bytes);
+                        if (spill_nowait > 0)
+                            return spill_writer->take_best([&](const strata::core::SavedConversation& s) {
+#ifdef STRATA_WITH_LOOP
+                                return strata::core::conversation_image_prefix(s, ids, req_imgs, want_cvec, want_loop_key).first;
+#else
+                                return strata::core::conversation_image_prefix(s, ids, req_imgs, want_cvec).first;
+#endif
+                            });
                         spill_writer->wait_idle();
-                    }
-                    auto done = spill_writer->take_done();
+                        return spill_writer->take_done();
+                    }();
                     size_t at = SIZE_MAX;
                     std::pair<int64_t, bool> m{0, false};
                     for (size_t i = 0; i < done.size(); ++i) {
@@ -38876,6 +38964,7 @@ int main(int argc, char** argv) {
             const char* pl_serial = !pl_want ? nullptr
                                   : hist_n > 0 ? "repetition penalties (penalty_last_n)"
                                   : mtp.coupled() ? "coupled draft sampling"
+                                  : tguard != nullptr ? "a tool guard"
                                   : req_mask ? "a JSON response format (token mask)"
                                   : gguard != nullptr ? "a grammar (pancake --grammar on)" : nullptr;
             if (pl_serial != nullptr) {   // said once per reason
@@ -39839,11 +39928,11 @@ int main(int argc, char** argv) {
 #endif
             strata::spec::TreePlan16 srv_tree16{};
             bool srv_have_tree = false;
-            const bool srv_mtp_tree = gguard == nullptr && serve_ubtree_ready && !req_df2 && use_mtp && req_sp.greedy && req_sp.temperature <= 0.0f &&
+            const bool srv_mtp_tree = gguard == nullptr && tguard == nullptr && serve_ubtree_ready && !req_df2 && use_mtp && req_sp.greedy && req_sp.temperature <= 0.0f &&
                                       hist_n == 0 && !req_sp.logit_bias && req_logprobs < 0 && fol == nullptr &&
                                       strata::core::r9700_q4_draft_part("STRATA_R9700_Q4_MTP_TREE", false);
 #if defined(STRATA_Q4_LITE) && defined(STRATA_RTX30_CUDA)
-            const bool srv_df2_cal_tree = gguard == nullptr && df2_tree16_cal && req_df2 && df2.tree16_calibrated() && !batch_direct_slot &&
+            const bool srv_df2_cal_tree = gguard == nullptr && tguard == nullptr && df2_tree16_cal && req_df2 && df2.tree16_calibrated() && !batch_direct_slot &&
                                           serve_ubtree_ready && !req_sp.logit_bias && req_logprobs < 0 && fol == nullptr;
             if (srv_df2_cal_tree && !req_sp.greedy && req_sp.temperature > 0.0f) {
                 req_sp.gumbel = true;
@@ -39854,7 +39943,7 @@ int main(int argc, char** argv) {
             const bool srv_df2_cal_tree = false;
 #endif  // STRATA_Q4_LITE && STRATA_RTX30_CUDA
             const bool srv_ubtree_req = srv_df2_cal_tree ||
-                                        (gguard == nullptr && !batch_direct_slot && serve_ubtree_ready && (req_df2 || srv_mtp_tree) && req_sp.greedy && req_sp.temperature <= 0.0f &&
+                                        (gguard == nullptr && tguard == nullptr && !batch_direct_slot && serve_ubtree_ready && (req_df2 || srv_mtp_tree) && req_sp.greedy && req_sp.temperature <= 0.0f &&
                                          hist_n == 0 && !req_sp.logit_bias && req_logprobs < 0 && fol == nullptr);
             const bool srv_hybrid_mtp = srv_ubtree_req && req_df2 && use_mtp && df2.tree16_mode() &&
                                         strata::core::r9700_q4_draft_part("STRATA_R9700_Q4_HYBRID_MTP", false);
@@ -41693,8 +41782,8 @@ int main(int argc, char** argv) {
                 else if (strata::spec::mtp_q_applies(use_mtp, req_df2, use_mtp && active_mtp().prob(), from_sfx, first_window, T_mtp)) ver.set_spec_q(active_mtp().spec_q(), T_mtp - 1);   // only candidates the MTP drew
                 const auto decode_pool_fn = use_mtp && active_mtp().prob() ? invariant_win_pool_fn : win_pool_fn;
                 // STRATA_VERIFY_ECAP (opt-in, changes the output): rows 1..T-1 are drafts unless this is a merged first window (its
-                // rows are prompt tokens).  A tool call or JSON reply the grammar guard enforces is never capped.
-                const bool ecap_grammar_hold = gguard != nullptr && gguard->enforcing();
+                // rows are prompt tokens).  A tool call or JSON reply that the grammar guard or the tool guard holds is never capped.
+                const bool ecap_grammar_hold = (gguard != nullptr && gguard->enforcing()) || (tguard != nullptr && tguard->inside());
                 if (ver.ecap() >= 0) ver.set_ecap_window(!merged && !srv_round_tree && T >= 2 && !ecap_grammar_hold);
                 exit_if_gpu_fatal("");   // (the test hook counts windows here)
                 if (any_shared_kv() && shared_kv_min_free_pages() < (int64_t) T)
@@ -41861,6 +41950,20 @@ int main(int argc, char** argv) {
                         if (!gguard->take(gtok))
                             std::fprintf(stderr, "strata grammar: the masked draw at row %d of %d was token %d\n", row, T, (int) gtok);
                         ++grammar_resamples;
+                    }
+                }
+                if (tguard != nullptr) {   // the first kept token the tools' schemas refuse is drawn again and ends the window
+                    const int g0 = merged ? T - 1 : 0;   // (a merged window's rows before the last answer prompt tokens)
+                    const int miss = tguard->scan(outv.data() + g0, a + 1 - g0);
+                    std::string why = "no token to draw instead";
+                    // (never under the server's own mask, which frees the turn at <tool_call>)
+                    if (miss >= 0 && !gm_on && tguard->mask(tguard_words) &&
+                        ver.redraw_row(g0 + miss, p, tguard_words.data(), (int64_t) tguard_words.size(), outv[(size_t) (g0 + miss)], why) &&
+                        tguard->take(outv[(size_t) (g0 + miss)])) {
+                        a = g0 + miss;
+                    } else if (miss >= 0) {
+                        std::fprintf(stderr, "strata tool guard: off for the rest of this request: %s\n", why.c_str());
+                        tguard.reset();
                     }
                 }
                 if (fol != nullptr && fol_lp != nullptr) {   // rows 0..a have valid logits (their inputs are the accepted tokens)
@@ -42187,7 +42290,7 @@ int main(int argc, char** argv) {
                 // STRATA_COPY_FAST: only in the plain case of one chat on one card with the MTP drafter, away from every limit
                 const int64_t next_p = p + a + 1;
                 const bool plain_next = srv_copy_fast && use_mtp && draft_on && !solo_mtp_oom_skip && !req_df2 && !gated_proposal && !linear_on && !batch_direct_slot && !spans &&
-                    !srv_mtp_tree && !req_mask && !multi_gpu && n_stages == 1 && o.batch == 0 && o.lookup_chain <= 0 && !dc_learning && !dc_calib && fol == nullptr && hist_n == 0 && !merged && !eos &&
+                    !srv_mtp_tree && !req_mask && tguard == nullptr && !multi_gpu && n_stages == 1 && o.batch == 0 && o.lookup_chain <= 0 && !dc_learning && !dc_calib && fol == nullptr && hist_n == 0 && !merged && !eos &&
                     produced_n < cap_now() && S_mtp >= 2 && !active_mtp().prob() && !active_mtp().coupled() && active_mtp().device() == ver.device() && !any_shared_kv() && next_p + S + 64 <= o.max_context &&
                     !(kvg.on && next_p + S + 64 > kvg.cells) && !(strata::core::qsa_kv_host_lazy() && next_p + S + 64 > strata::core::qsa_kv_host_pinned_cells());
                 auto sfx_offer_len = [&](int k) {   // as the round's own offer below caps it
@@ -42602,6 +42705,9 @@ int main(int argc, char** argv) {
                 }
             }
             if (drive.d.fs) std::fprintf(stderr, "strata serve: %s\n", drive.d.fs->report().c_str());
+            if (tguard != nullptr && tguard->calls > 0)
+                std::fprintf(stderr, "strata tool guard: %lld calls checked, %lld tokens drawn again\n",
+                             (long long) tguard->calls, (long long) tguard->redraws);
             if (mask_stats && mk_exch > 0) {   // 3-4: one line per request, STRATA_MASK_STATS=1
                 const double w = (double) mk_exch;
                 std::fprintf(stderr, "strata mask stats: %lld MQ exchanges, avg rows asked %.2f, avg rows back %.2f, "

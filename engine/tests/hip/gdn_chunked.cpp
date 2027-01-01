@@ -1,5 +1,6 @@
 // Exercise the public opt-in dispatch, including tails, padded rows and a nonzero carried state.  The FP32
 // recurrence is the all-head reference; short cases also use an independent double-precision CPU recurrence.
+#include "strata/core/geometry.hpp"
 #include "strata/prefill/kernels.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include <cuda_runtime.h>
@@ -14,7 +15,8 @@
 #include <vector>
 
 namespace {
-constexpr int S = 128, HK = 16, HV = 48, C = 10240, ROW = HV * S;
+constexpr auto kG = strata::core::kCompiledGeometry;   // the shape the kernels of this build have
+constexpr int S = kG.ssm_state_size, HK = kG.ssm_k_heads, HV = kG.ssm_v_heads, C = kG.ssm_conv_channels, ROW = HV * S;
 constexpr uint16_t SENTINEL = 0x7bff;
 void ck(cudaError_t e, const char* where) {
     if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", where, cudaGetErrorString(e)); std::exit(2); }
@@ -105,6 +107,7 @@ bool compare(const Input& in, int ld, const Output& ref, const Output& got, bool
         for (int d = 0; d < ROW; ++d) {
             y.add(half(ref.y[t * ld + d]), half(got.y[t * ld + d]));
             bits &= ref.y[t * ld + d] == got.y[t * ld + d];
+            guards &= ref.y[t * ld + d] != SENTINEL && got.y[t * ld + d] != SENTINEL;   // every output column was written
         }
         for (int d = ROW; d < ld; ++d) guards &= got.y[t * ld + d] == SENTINEL;
     }
@@ -120,7 +123,7 @@ bool compare(const Input& in, int ld, const Output& ref, const Output& got, bool
 }
 bool cpu_check(const Input& in, int ld, const Output& got) {
     Error y, state;
-    for (int vh : {0, 23, 47}) {
+    for (int vh : {0, HV / 2 - 1, HV - 1}) {
         const int qh = vh % HK;
         std::vector<double> s(S * S), output(S), delta(S);
         for (int r = 0; r < S; ++r)
@@ -155,6 +158,44 @@ bool cpu_check(const Input& in, int ld, const Output& got) {
     const bool ok = y.ok() && state.ok();
     std::printf("%s CPU T=%lld y_rms=%.3e state_rms=%.3e\n", ok ? "PASS" : "FAIL", (long long) in.n, y.rms(), state.rms());
     return ok;
+}
+// STRATA_GDN_FUSE_GFX11=1: gdn_conv_recurrence_fused (conv, norm and chunked recurrence on FP16 rows) against gdn_conv + the FP32
+// recurrence from the same history and state; the history after the chunk must be the same bits.  Two calls when split is set.
+bool fused_check(const Input& in, int ld, int64_t split) {
+    std::mt19937 rng(23);
+    std::normal_distribution<float> normal(0, 1);
+    std::vector<float> weights(C * 4), history(C * 3);
+    for (auto& x : weights) x = 0.5f * normal(rng);
+    for (auto& x : history) x = normal(rng);
+    auto qkv = upload(in.h), w = upload(weights), g = upload(in.gate), b = upload(in.beta), z = upload(in.z), gm = upload(in.gamma);
+    auto h = upload(std::vector<float>(in.n * C)), scratch = upload(std::vector<float>(in.n * ROW));
+    Output out[2];
+    std::vector<float> hist[2];
+    bool ran = true;
+    for (int fused = 0; fused < 2; ++fused) {
+        auto hs = upload(history), state = upload(in.state);
+        auto y = upload(std::vector<uint16_t>(in.n * ld + 8, SENTINEL));
+        auto call = [&](int64_t start, int64_t n) {
+            const float* const gate = g + start * HV, * const beta = b + start * HV, * const zs = z + start * ROW;
+            if (fused) {
+                ran &= strata::prefill::gdn_conv_recurrence_fused(hs, qkv + start * C, w, h, state, gate, beta, zs, gm, 1e-6f, 1e-6f, scratch,
+                                                                  y + start * ld, n, nullptr, ld);
+            } else {
+                strata::prefill::gdn_conv(hs, qkv + start * C, w, h, n, 1e-6f, nullptr);
+                strata::prefill::gdn_recurrence_variant(5, state, h, gate, beta, zs, gm, 1e-6f, scratch, y + start * ld, n, nullptr, ld);
+            }
+            ck(cudaDeviceSynchronize(), "fused");
+        };
+        if (split) { call(0, split); call(split, in.n - split); }
+        else call(0, in.n);
+        out[fused] = {download(y, in.n * ld + 8), download(state, in.state.size())};
+        hist[fused] = download(hs, history.size());
+        ck(cudaFree(hs), "free"); ck(cudaFree(state), "free"); ck(cudaFree(y), "free");
+    }
+    for (float* p : {qkv, w, g, b, z, gm, h, scratch}) ck(cudaFree(p), "free");
+    const bool same_history = std::memcmp(hist[0].data(), hist[1].data(), history.size() * sizeof(float)) == 0;
+    if (!ran || !same_history) std::printf("FAIL fused T=%lld launched=%d history=%d\n", (long long) in.n, ran, same_history);
+    return compare(in, ld, out[0], out[1], false, split ? "fused, two calls" : "fused") && ran && same_history;
 }
 // One path's time for one layer's recurrence + norm (GPU-event median of 7 runs after 2 warmups, the same start state each
 // run).  STRATA_GDN_CHUNKED is read once per process, so --bench (this path) and --bench-default (gfx1151's default: the
@@ -191,6 +232,7 @@ int main(int argc, char** argv) {
     const bool off = argc > 1 && (std::strcmp(argv[1], "--off") == 0 || std::strcmp(argv[1], "--default") == 0 || bench_default);
     setting("STRATA_GDN_CHUNKED", off ? "0" : "1");
     setting("STRATA_GDN_HEAD", "1"); setting("STRATA_GDN_PP", "2");
+    if (argc > 1 && std::strcmp(argv[1], "--fuse") == 0) setting("STRATA_GDN_FUSE_GFX11", "1");
     if (argc > 1 && std::strncmp(argv[1], "--bench", 7) == 0) setting("STRATA_GDN_NOY", "1");   // gfx1151's default
 #ifdef _WIN32
     _putenv_s("STRATA_GDN_REC_HEADS", "");
@@ -207,6 +249,16 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) { bench("chunked"); return 0; }
     if (bench_default) { bench("default"); return 0; }
     int failures = 0;
+    if (argc > 1 && std::strcmp(argv[1], "--fuse") == 0) {   // gfx11 only (gfx12 has STRATA_GDN_FUSE)
+        if (!strata::kernels::gfx_arch_is_gfx11_wmma(props.gcnArchName)) { std::printf("SKIP: not a gfx11 card\n"); return 0; }
+        for (int64_t t : {64, 65, 79, 257, 2051, 16385}) {
+            const Input in(t, 2, 1, false);
+            failures += !fused_check(in, ROW + 8, 0);
+            if (t == 257) failures += !fused_check(in, ROW, 129);
+        }
+        std::printf("FAILURES: %d\n", failures);
+        return failures ? 1 : 0;
+    }
     for (int64_t t : {0, 1, 15, 16, 17, 63, 64, 65, 79, 80, 81, 257, 2051, 16385}) {
         if (off && t > 2051) continue;
         const Input in(t, 2, 1, false);
