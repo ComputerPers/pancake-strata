@@ -424,6 +424,7 @@ class GpuReaderFallback(unittest.TestCase):
 
     def test_no_nvml_and_no_arc_keeps_the_not_ok_nvml_reader(self):
         with mock.patch.object(telemetry._Nvml, "ok", return_value=False), \
+                mock.patch.object(telemetry, "_Amd", return_value=mock.Mock(ok=mock.Mock(return_value=False))), \
                 mock.patch.object(telemetry, "_Intel", return_value=mock.Mock(ok=mock.Mock(return_value=False))):
             self.assertIsInstance(telemetry.gpu_reader(0), telemetry._Nvml)
 
