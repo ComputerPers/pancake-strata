@@ -141,6 +141,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
 - Fixes carried over from pancake's older branches (all MIT):
   - The token of a logits row that is all NaN, and the lower bound of `--hybrid-rows`, in `strata-q36`:
     [DamirLukina88/Strata](https://github.com/DamirLukina88/Strata), commit d5ba8b3333.
+  - Freeing the verify graphs of more than 8 rows when VRAM runs out (8-row builds):
+    [ElXreno/Strata](https://github.com/ElXreno/Strata), commit 20e3ea4b79.
 - Ideas only in the same set, no code taken: `STRATA_TIER_MISS_BUDGET` from HOBBIT ([arXiv 2411.01433](https://arxiv.org/abs/2411.01433)),
   `STRATA_XATTN` from [arXiv 2503.16428](https://arxiv.org/abs/2503.16428), `STRATA_IQ_LUT_DUP` from FLUTE
   ([arXiv 2407.10960](https://arxiv.org/abs/2407.10960)), `STRATA_PARK_TTL_S` from Continuum

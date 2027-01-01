@@ -16,4 +16,8 @@ inline int pick_window_victim(const bool* have, int max_t, int keep, int pinned)
     return 0;
 }
 
+/// The largest size the eviction looks at: every size this verifier can capture (max_t), within the graph tables (long_t = kVerifyLongT, which an 8-row
+/// build has past its kWindowMaxT).  With kWindowMaxT here the graphs of the 9..16-row lookup windows were never freed.
+inline int window_graph_top(int max_t, int long_t) { return max_t < long_t ? max_t : long_t; }
+
 }  // namespace strata::core
