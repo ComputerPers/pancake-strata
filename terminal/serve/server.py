@@ -434,6 +434,7 @@ from serve import async_compact  # noqa: E402  (STRATA_ASYNC_COMPACT)
 from serve import context_dedup  # noqa: E402  (STRATA_CONTEXT_DEDUP; ContextPilot port, Apache-2.0)
 from serve import prompt_kind  # noqa: E402  (STRATA_THINKING_POLICY)
 from serve import tool_snip  # noqa: E402  (STRATA_TOOL_SNIP)
+from serve import agent_loop  # noqa: E402  (STRATA_TEST_BEFORE_DONE, STRATA_EXTERNALIZE_TOKENS, STRATA_EDIT_OLDSTRING_CHECK)
 from serve import structured  # noqa: E402  (STRATA_RF_TOPLEVEL_SCHEMA)
 from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
 from serve import class_profile  # noqa: E402  (STRATA_CLASS_POLICY)
@@ -9295,8 +9296,13 @@ class Service(LoopGuardService):
         if cancel is not None:
             cancel._strata_thread = thread
             cancel._strata_draft_file = self._draft_file(messages)
+        agent = None
+        if self.agent_loop.active:                       # serve/agent_loop.py (off by default)
+            messages, agent = self._agent_loop_before(messages)
         if self._loop_guard_on(req):
             messages = self._guard_prompt(messages, tools, kwargs, force, req)
+        if self.agent_loop.active:
+            messages = self._agent_loop_after(messages, agent, tools, kwargs, force, req)
         ids, closed = self._encode_prompt(messages, tools, kwargs)
         encoded_ids = ids
         thinking = thinking_enabled(kwargs)
@@ -15435,6 +15441,12 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         print("[strata] STRATA_TCP_NODELAY=1: on: TCP_NODELAY is set on every HTTP connection", flush=True)
     structured.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_RF_TOPLEVEL_SCHEMA (off by default)
     tool_snip.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TOOL_SNIP (off by default, lossy)
+    try:
+        svc.agent_loop = agent_loop.settings(switches)   # STRATA_TEST_BEFORE_DONE and the like (off by default)
+    except ValueError as e:
+        raise SystemExit(f"[strata] {e}") from None
+    if svc.agent_loop.active:
+        print(agent_loop.start_line(svc.agent_loop, bool(svc.loop_guard)), flush=True)
     prompt_kind.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_THINKING_POLICY (off by default)
     context_dedup.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_CONTEXT_DEDUP (off by default, lossy)
     async_compact.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_ASYNC_COMPACT (off by default, lossy)
