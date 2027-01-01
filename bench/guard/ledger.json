@@ -833,6 +833,24 @@
    "unprotected": "the cases send no schema; the replies must stay the same with it on, which every case checks. ctest -R grammar checks the feature"
   },
   {
+   "id": "tool-guard",
+   "what": "tool calls are held to the request's tools, a token that leaves the schema is drawn again (STRATA_TOOL_GUARD=1)",
+   "status": "carried",
+   "kind": "fix",
+   "origin": "fork",
+   "source": "pancake",
+   "files": {
+    "engine/include/strata/program/tool_guard.hpp": null
+   },
+   "where": {
+    "terminal/serve/tool_guard.py": "STRATA_TOOL_GUARD",
+    "engine/src/program/generate.cpp": "strata tool guard: off for this request"
+   },
+   "gain": null,
+   "gain_note": "correctness, no speed. T-2511: no gain shown, 0 invalid calls in both arms, no measurable speed cost. T-2487 (0.2.47, temperature 1.6 and 2.0): 0 calls that break the schema against 2",
+   "unprotected": "off by default and in no guarded config; ctest -R tool_guard_test and serve/test_tool_guard.py check the feature"
+  },
+  {
    "id": "gdn-gate-all-tokens",
    "what": "gdn_gate computes every token of a window (it was the first only)",
    "status": "carried",
@@ -2259,6 +2277,27 @@
    },
    "gain": null,
    "gain_note": "Older figures: T-814: +2.5 +-2.2 % short, but inert (no slots were on), so noise; the slots alone flat (T-1703).",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "gdn-fuse-gfx11",
+   "what": "LOSSY, OTHER LAST BITS. HIP gfx11, beside STRATA_GDN_CHUNKED: the prompt's GDN conv writes FP16 rows and the chunked recurrence reads them",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "code of others, see docs/HOW_IT_WORKS.md",
+   "env": {
+    "STRATA_GDN_FUSE_GFX11": null
+   },
+   "where": {
+    "engine/src/prefill/kernels.cu": "STRATA_GDN_FUSE_GFX11"
+   },
+   "gain": null,
+   "gain_note": "Never measured. The fusefull arm of T-2468 was STRATA_XTX_FUSE=41336831, not this switch.",
    "unprotected": "off by default and in no guarded config"
   },
   {

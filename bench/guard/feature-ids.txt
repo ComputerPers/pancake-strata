@@ -131,3 +131,5 @@ dense-mmq
 hip-raw-buffer-weights
 ink-dec-splits
 ink-fast-chunk
+gdn-fuse-gfx11
+tool-guard

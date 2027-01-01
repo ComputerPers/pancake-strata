@@ -222,7 +222,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_GDN_CHUNK` | number | NVIDIA and AMD | [GDN_CONTRACT.md](GDN_CONTRACT.md), [NVIDIA_V100.md](NVIDIA_V100.md), [README.md](bench-results/2026-12-05-community-rx-9070-xt-linux-hip/README.md) |
 | `STRATA_GDN_DEFERRED` | on / off | NVIDIA and AMD | - |
 | `STRATA_GDN_DOUBLE_CONV_PREP` | number | NVIDIA and AMD | - |
-| `STRATA_GDN_FUSE_GFX11` | number | AMD | [AMD_HIP.md](AMD_HIP.md) |
+| `STRATA_GDN_FUSE_GFX11` | number | AMD | [AMD_HIP.md](AMD_HIP.md), [DETAILS.md](DETAILS.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_GDN_FUSE_QK` | text | NVIDIA and AMD | - |
 | `STRATA_GDN_GSB512_PIPE` | on / off | NVIDIA and AMD | - |
 | `STRATA_GDN_NORM_WARP` | on / off | NVIDIA and AMD | - |
@@ -1602,5 +1602,5 @@ The engine flags named here are provisional until the engine's own list is final
 | `--dry-run / --plan-json / --no-interactive` | print the install-tier plan (text or JSON for the Windows setup / app) and change nothing; --no-interactive never asks the tier questions | setup-flag | opt-in |
 | `STRATA_INSTALL_TIER` | exact / balanced / max: overrides the tier at a setup run (above the remembered one) and, at a server start, the env members of the run config's tier; a variable you set yourself always wins over a tier member | env | opt-in |
 | `STRATA_TIER_BUILD_OPTS` | the build options the binary has (for example STRATA_MMQ), when BUILD.json does not say: a tier member that needs a build option is skipped unless it is listed | env | opt-in |
-| `STRATA_TOOL_GUARD` | 1 holds a tool call to the request's tools (tool and parameter names, required parameters, integer / number / boolean / enum values, JSON arrays and objects): the engine draws a token that leaves them again from those that stay. Serial path of a CUDA or HIP engine; docs/DETAILS.md | env | opt-in |
+| `STRATA_TOOL_GUARD` | 1 holds a tool call to the request's tools (tool and parameter names, required parameters, integer / number / boolean / enum values, JSON arrays and objects): the engine draws a token that leaves them again from those that stay. Serial path of a CUDA or HIP engine, not with --batch or --grammar on; docs/DETAILS.md | env | opt-in |
 

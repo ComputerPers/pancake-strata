@@ -85,6 +85,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [6Xkljk8Vj7Tk1k4](https://github.com/6Xkljk8Vj7Tk1k4/Strata), commit 0ee261839 (MIT).
 - `STRATA_GR_DOWN_HIP` and `STRATA_GR_UP_HIP` (AMD gfx11, off by default): the Q8_0 hyper-connection kernels are by
   [AlligatorDan](https://github.com/AlligatorDan/Strata-7900XTX) (Patrick), commit b0c441354 (MIT).
+- `STRATA_GDN_FUSE_GFX11` (AMD gfx11, off by default, changes the output): the chunked recurrence on FP16 convolution rows is by
+  [AlligatorDan](https://github.com/AlligatorDan/Strata-7900XTX) (Patrick).
 - `STRATA_DF2_GEMM_WMMA` (AMD gfx11, off by default, changes the output): the DFlash2 drafter's matrix-core GEMM is by
   [AlligatorDan](https://github.com/AlligatorDan/Strata-7900XTX) (Patrick), commits ec5ae7951 and dd0b97614 (MIT).
 - Coupled sampling of the DFlash2 drafts (`STRATA_DF2_COUPLED`, `STRATA_DF2_COUPLED_MIN_P`; off by default) is adapted from
