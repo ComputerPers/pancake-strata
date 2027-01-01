@@ -588,6 +588,7 @@ inline ConversationCheckpoint copy_checkpoint_beating(const ConversationCheckpoi
     o.dev_tag = c.dev_tag;   // the same bytes
     o.used = c.used;
     o.pinned = c.pinned;
+    o.boundary = c.boundary;
     o.plan = c.plan;
     o.stage_parts.reserve(c.stage_parts.size());
     for (const auto& part : c.stage_parts) o.stage_parts.push_back(copy_checkpoint_beating(part));
@@ -630,6 +631,7 @@ inline void copy_checkpoint_into(ConversationCheckpoint& o, const ConversationCh
     o.dev_tag = c.dev_tag;
     o.used = c.used;
     o.pinned = c.pinned;
+    o.boundary = c.boundary;
     o.plan = c.plan;
     o.stage_parts.clear();
     for (const auto& part : c.stage_parts) o.stage_parts.push_back(copy_checkpoint_beating(part));

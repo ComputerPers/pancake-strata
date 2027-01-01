@@ -61,6 +61,15 @@ inline int conversation_class_policy(const char* v) noexcept {
     return v != nullptr && (v[0] == '1' || v[0] == '2') && v[1] == '\0' ? v[0] - '0' : 0;
 }
 
+/// STRATA_BOUNDARY_SUPERSEDE=1 (off by default): see conversation_boundary_superseded.  A reference, so that the tests can set it.
+inline bool& boundary_supersede() {
+    static bool on = [] {
+        const char* v = std::getenv("STRATA_BOUNDARY_SUPERSEDE");
+        return v != nullptr && v[0] == '1' && v[1] == '\0';
+    }();
+    return on;
+}
+
 struct ConversationImageKey {
     int64_t start = 0;
     uint64_t hash = 0;
@@ -79,6 +88,10 @@ struct ConversationCheckpoint {
     // from, so retention never evicts it (conv_cache.hpp) and a parked conversation holding it stays parked.  A run-time
     // mark only: it is not in the session file, a request that pins the same prefix again sets it.
     bool pinned = false;
+    // The one checkpoint near the prompt's end that the next request's replaces (STRATA_CACHE_MESSAGE_BOUNDARY,
+    // --prompt-cache-tail): it serves only a branch of the last request.  Run-time only, like `pinned`; a checkpoint read
+    // back from a file has it unset, which keeps its conversation (conversation_boundary_superseded).
+    bool boundary = false;
     // --prefill-pipe on a layer split: the plan a prompt segment [from, to) is read in - its chunk (0: none), the loan
     // its buffers were laid out for (which experts the prompt reads in place and which it streams: that sets bits
     // too), the pipe value it was planned with, whether it is one chunk and whether the plan changed the buffers'
@@ -178,7 +191,7 @@ inline ConversationCheckpointSplit conversation_checkpoints_split(std::vector<Co
         if (c.stage_parts.size() != stages) continue;
         for (size_t k = 0; k < stages; ++k) {
             ConversationCheckpoint part;
-            part.ids = c.ids; part.imgs = c.imgs; part.used = c.used; part.pinned = c.pinned;
+            part.ids = c.ids; part.imgs = c.imgs; part.used = c.used; part.pinned = c.pinned; part.boundary = c.boundary;
             out.parts[k].push_back(std::move(part));
         }
     }
@@ -404,6 +417,47 @@ int64_t common_tokens(const std::vector<A>& a, const std::vector<B>& b) {
     return (int64_t) i;
 }
 
+/// STRATA_BOUNDARY_SUPERSEDE=1: conversation_rewritten_tail_held for a client that changes its last message every turn while the
+/// engine checkpoints in front of it.  A chain keeps one such boundary checkpoint and the next request's replaces it, so the chain
+/// of turn N+1 lacks the one turn N's copy has: that copy stayed parked, every turn filled one more place, and then every turn
+/// evicted a conversation and wrote it to the SSD tier.  `e` goes when
+///  - it is this conversation by the rules above (same pictures, the replaced tail a quarter of it at most, no pin, not another
+///    conversation on the same system prompt), and
+///  - each of its checkpoints that `ids` still follows is in the chain or is a boundary checkpoint, and
+///  - the chain has a deeper one: a request that follows `ids`, or changes its last message again, resumes there.
+/// What is given up: a request that changes an EARLIER message, between the two boundaries, resumes from a shallower checkpoint
+/// than the old copy had.  A root, periodic, fork or end-of-turn checkpoint that only `e` has keeps `e`.
+template<class E>
+bool conversation_boundary_superseded(const E& e, const std::vector<int32_t>& ids,
+                                      const std::vector<ConversationImageKey>& images,
+                                      const std::vector<ConversationCheckpoint>& checks) {
+    if (!boundary_supersede()) return false;
+    const size_t n = e.live.ids.size(), l = (size_t) common_tokens(e.live.ids, ids);
+    if (n == 0 || n - l > n / 4) return false;
+#ifdef STRATA_Q4_LITE
+    if (l < std::min(n, ids.size()) && conversation_differs_in_first_turn(ids, l)) return false;
+#endif
+    auto below = [&](const std::vector<ConversationImageKey>& v) {
+        std::vector<ConversationImageKey> out;
+        for (const auto& k : v) if (k.start < (int64_t) l) out.push_back(k);
+        return out;
+    };
+    if (below(e.live.imgs) != below(images)) return false;
+    int64_t chain = 0, deepest = 0;
+    for (const auto& k : checks) chain = std::max(chain, conversation_prefix(k, ids, images));
+    for (const auto& c : e.checkpoints) {
+        if (c.pinned) return false;
+        const int64_t at = conversation_prefix(c, ids, images);
+        if (at == 0) continue;   // inside the replaced tail
+        deepest = std::max(deepest, at);
+        if (c.boundary) continue;
+        bool held = false;
+        for (const auto& k : checks) if (k.ids == c.ids && k.imgs == c.imgs) { held = true; break; }
+        if (!held) return false;
+    }
+    return deepest > 0 && chain > deepest;
+}
+
 class ConversationCache {
 public:
     struct Match {
@@ -420,6 +474,9 @@ public:
             std::fprintf(stderr, "strata serve: conversation cache: STRATA_CLASS_POLICY=%d: conversations of a family that never came "
                                  "back are not parked%s\n", class_policy_,
                          class_policy_ >= 2 ? ", and a full cache gives up the lowest class first" : "");
+        if (enabled() && boundary_supersede())
+            std::fprintf(stderr, "strata serve: conversation cache: STRATA_BOUNDARY_SUPERSEDE=1: a conversation's older copy goes when all it adds "
+                                 "is the checkpoint in front of an earlier last message (a later change of that message reads more)\n");
         if (enabled() && gdsf_) {
             static std::atomic<bool> logged{false};
             if (!logged.exchange(true, std::memory_order_relaxed)) {
@@ -804,9 +861,10 @@ public:
             const auto& e = entries_[i];
             size_t l = 0;
             while (l < e.live.ids.size() && l < ids.size() && e.live.ids[l] == ids[l]) ++l;
-            std::snprintf(b, sizeof b, "  entry %zu: live %zu, common prefix %zu, cvec %d, prefix-ext %d, tail-held %d, checkpoints [", i,
+            std::snprintf(b, sizeof b, "  entry %zu: live %zu, common prefix %zu, cvec %d, prefix-ext %d, tail-held %d, boundary %d, checkpoints [", i,
                           e.live.ids.size(), l, (int) (e.cvec == cvec), (int) live_extended_by(e, ids, images),
-                          (int) conversation_rewritten_tail_held(e, ids, images, checkpoints));
+                          (int) conversation_rewritten_tail_held(e, ids, images, checkpoints),
+                          (int) conversation_boundary_superseded(e, ids, images, checkpoints));
             out += b;
             for (const auto& c : e.checkpoints) { std::snprintf(b, sizeof b, "%zu ", c.ids.size()); out += b; }
             out += "]; chain [";
@@ -871,6 +929,7 @@ public:
     // deepest checkpoint) and the root with it: every sibling then reads the shared prefix again (#4420, 0.2.6 -> 0.2.7: 323 ms -> 4130 ms
     // for a 5 K-token prefix).  True when drop_superseded(ids, images, checkpoints, cvec) would drop an entry that has a checkpoint the
     // given chain does not hold.  Nothing is changed.
+    // Not counted: what STRATA_BOUNDARY_SUPERSEDE gives up (a boundary checkpoint, and the chain has a deeper one).
     bool supersedes_richer(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
 #ifdef STRATA_WITH_LOOP
                            const std::vector<ConversationCheckpoint>& checkpoints, bool cvec,
@@ -1229,7 +1288,8 @@ private:
             if (e.cvec == cvec && !(guarded_ != 0 && serials_[i] == guarded_) &&
 #endif
                 ((deepest && !deepest->ids.empty() && held(*deepest)) || live_extended_by(e, ids, images) ||
-                 conversation_rewritten_tail_held(e, ids, images, checkpoints))) {
+                 conversation_rewritten_tail_held(e, ids, images, checkpoints) ||
+                 conversation_boundary_superseded(e, ids, images, checkpoints))) {
                 if (dropped_tokens) dropped_tokens->push_back(e.live.ids.size());
                 if (had_dropped) *had_dropped = true;
                 if (max_hits && e.gdsf_hits > *max_hits) *max_hits = e.gdsf_hits;

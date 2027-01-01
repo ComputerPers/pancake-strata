@@ -608,6 +608,7 @@ public:
         if (ok && used_ && progress) (*progress)(total_, expected);   // the last, partial block
         ok = ok && (padded == used_ || f_.truncate(total_));
         if (ok && durable && phase) phase("flush", total_);
+        if (ok && cancel && cancel()) { fail_with(ECANCELED); ok = false; }
         if (ok && durable && flush_fault) { fail_with(flush_fault); ok = false; }
         ok = ok && (!durable || f_.sync());
         ok = f_.close() && ok;
@@ -615,12 +616,14 @@ public:
     }
     std::optional<Ticker> progress;
     SessionPhase phase;
+    std::function<bool()> cancel;
     uint64_t expected = 0;
     int write_fault = 0, flush_fault = 0;   // tests: errno values injected at the first block write / the file flush
 private:
     void fail_with(int e) { fault_ = true; fault_kind_ = errno_kind(e); fault_msg_ = std::strerror(e); }
     bool drain() {
         if (write_fault) { fail_with(write_fault); return false; }
+        if (cancel && cancel()) { fail_with(ECANCELED); return false; }
         if (!f_.write_all(buf_.get(), used_)) return false;
         used_ = 0;
         if (progress) (*progress)(total_, expected);
@@ -1427,6 +1430,7 @@ bool write_impl(const std::string& path, const SavedConversation& image,
     if (!f.ok()) { st.error = SessionError::memory; error = "session file: " + f.error(); return false; }
     if (opt.progress) f.progress.emplace(opt.progress);
     f.phase = opt.phase;
+    f.cancel = opt.cancel;
     f.expected = total;
     if (f.progress) (*f.progress)(0, total);   // the temporary file exists: the transfer starts
     const std::function<int(const char*)>* fault = opt.fault ? &opt.fault : nullptr;
@@ -1647,6 +1651,7 @@ ConversationCheckpoint SessionCheckpointLoan::lend(ConversationCheckpoint& c) {
     o.imgs = c.imgs;
     o.used = c.used;
     o.pinned = c.pinned;
+    o.boundary = c.boundary;
     o.plan = c.plan;
     o.dev_tag = c.dev_tag;
     if (c.shared_payload) { o.shared_payload = c.shared_payload; return o; }
