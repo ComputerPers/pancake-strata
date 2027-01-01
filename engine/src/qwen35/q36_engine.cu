@@ -36,6 +36,7 @@
 #include "strata/core/volta_forever.hpp"
 #include "strata/prefill/moe_fused_q36.hpp"
 #include "strata/prefill/mmq_ids_margin.hpp"
+#include "strata/prefill/dense_mmq_notice.hpp"
 #include "strata/prefill/moe_mmq.hpp"
 #include "strata/qwen35/context_fit.hpp"
 #include "strata/qwen35/engine.hpp"
@@ -6108,6 +6109,12 @@ int strata::qwen35::run(int argc, char** argv) {
 #endif
         }
     }
+#if !defined(STRATA_DENSE_MMQ_BUILD)   // only a HIP build with -DSTRATA_MMQ=ON has the dense int8 kernels (gemm.cu prints its own lines there)
+    {
+        const std::string t = strata::prefill::dense_mmq_notice(std::getenv("STRATA_DENSE_MMQ"));
+        if (!t.empty()) std::fprintf(stderr, "%s\n", t.c_str());
+    }
+#endif
     if (mtp_d < 0 || mtp_d > 7) { std::fprintf(stderr, "strata-q36: --mtp takes 0 .. 7 drafts\n"); return 2; }
     if (chunk < 0 || chunk > 4096 || ctx < 256) { std::fprintf(stderr, "strata-q36: bad --chunk / --max-context\n"); return 2; }
     Model m;
