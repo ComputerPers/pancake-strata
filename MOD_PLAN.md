@@ -38,6 +38,7 @@ Checks on 2027-01-01, no speed figures: Flash-Next build 62 of 64 tests. The two
 6. FINAL: tune exact / balanced / performance for the RX 7900 XT with all of it. To try: Qwen4 `--lookup-max-t 16 --lookup-sizes 10,12,16`; Inkling INK_GFX11_FAST, INK_GQA_SHARED, INK_DEC_FUSE, INK_Q8_TRUNK; Ornith REQUANT_DOWN with flash attention; Qwen3.6 FUSED_W11 and EXPERTS_USED; REQUEST_POLICY; STARTUP_WARM and SERVER_CPUS on a real server.
 7. The same levels on the other models, Agnes included. Then Agnes DFlash2 (taps moved by 8), vision, catalog entry. Mistral 5 Nano last of all.
 8. Clean-up, once main holds everything: ask the owner once about turning the old own branches into archive tags. Archive tags and the KEEP branches stay.
+9. **Last, the owner's order of 2027-01-01: pull requests to Strata** for everything that performs and that Strata does not have. First look at which version upstream is on (0.2.48, 0ad1f3d24, on 2027-01-01) and bring the branches onto it; then only what has our own figures on that base; small, 2 to 3 at a time, by upstream's rules. Code of other authors stays theirs to send; a declined proposal goes back to its old discussion, not into a new pull request.
 
 **Upstream.** 17 pull requests are open, all without conflicts; #12764 is Draft until a CUDA build is checked. Nothing is waiting for an answer from us.
 
