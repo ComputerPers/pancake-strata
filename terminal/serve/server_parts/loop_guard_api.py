@@ -24,7 +24,7 @@ import os
 import sys
 import time
 
-from serve import constrain, grammar as grammar_api, loop_behaviour, loop_guard
+from serve import agent_loop, constrain, grammar as grammar_api, loop_behaviour, loop_guard
 from serve.frontend import CALL_END
 from serve.server_parts.base import CTX_SLACK, HOLD_KEY, KEEPALIVE_S
 from serve.server_parts.core import Detokenizer
@@ -64,6 +64,9 @@ class LoopGuardService:
     def init_loop_guard(self) -> None:
         self.loop_guard = False
         # what it did since the start (/metrics)
+        self.agent_loop = agent_loop.Settings()         # serve/agent_loop.py: all off
+        self.agent_loop_counts = {"finish_nudges": 0, "oldstring_flagged": 0, "oldstring_notes": 0, "externalized": 0,
+                                  "externalized_files": 0, "externalized_chars": 0}
         self.loop_guard_counts = {"detected": 0, "penalised": 0, "thinking_closed": 0, "stopped": 0, "tool_repeats": 0,
                                   "tool_blocked": 0, "collapsed": 0, "kept_going": 0}
         self.loop_behaviour = loop_behaviour.BehaviourSettings()     # STRATA_LOOP_BEHAVIOUR (serve/loop_behaviour.py): off
@@ -102,13 +105,15 @@ class LoopGuardService:
         self._think_end_id = v
 
     def loop_guard_view(self) -> dict:
-        """/metrics' "loop_guard" (the caller holds no lock): nothing while the guard is off and did nothing."""
+        """/metrics' "loop_guard" (the caller holds no lock): nothing while the guard is off and did nothing.  With one of
+        the options of serve/agent_loop.py on, also its counts ("agent_loop")."""
         with self.status_lock:
             c, b = dict(self.loop_guard_counts), dict(self.loop_behaviour_counts)
+            extra = {"agent_loop": dict(self.agent_loop_counts)} if self.agent_loop.active else {}
         if not (self.loop_guard or any(c.values()) or any(b.values())):
-            return {}
+            return extra
         s = self.loop_behaviour
-        return {"loop_guard": dict(c, on=bool(self.loop_guard), **(
+        return {**extra, "loop_guard": dict(c, on=bool(self.loop_guard), **(
             {} if s.mode == "off" else {"behaviour": {"mode": s.mode, "edits": s.edits, "reads": s.reads, **b}}))}
 
     def loop_guard_rows(self) -> list[tuple]:
@@ -306,6 +311,54 @@ class LoopGuardService:
                   "the prompt is left as it was", flush=True)
             return messages, {}, False, messages
 
+    def _agent_loop_before(self, messages):
+        """serve/agent_loop.py, before the guard: the request's counters from the client's own messages, then the long tool results
+        that go to files.  -> (messages, counters or None).  An error here never fails the request."""
+        cfg, agent = self.agent_loop, None
+        try:
+            if cfg.needs_counters:
+                agent = agent_loop.counters(messages, self.loop_behaviour.tools)
+                if agent is not None and cfg.counters:
+                    print("[strata] agent counters: " + json.dumps({k: v for k, v in agent.items() if v}), flush=True)
+                if agent is not None and cfg.oldstring != "off" and agent["last_round_old_miss"]:
+                    print("[strata] agent loop: the old text of the last edit is in nothing the model read of that file"
+                          + (", and the edit failed" if agent["last_round_failed"] else ""), flush=True)
+                    with self.status_lock:
+                        self.agent_loop_counts["oldstring_flagged"] += agent["last_round_old_miss"]
+            if cfg.externalize_tokens:
+                ext = agent_loop.externalize(messages, cfg)
+                if ext.count:
+                    messages = ext.messages
+                    with self.status_lock:
+                        c = self.agent_loop_counts
+                        c["externalized"] += ext.new_files
+                        c["externalized_files"] += ext.count
+                        c["externalized_chars"] += ext.chars_saved
+                    if ext.new_files:
+                        print(f"[strata] STRATA_EXTERNALIZE_TOKENS: {ext.new_files} long tool result(s) stored in "
+                              f"{cfg.externalize_dir}, {ext.chars_saved:,} characters left out of this prompt", flush=True)
+        except Exception as e:                      # noqa: BLE001  (a message shape it does not know: the prompt as sent)
+            print(f"[strata] agent-loop helpers skipped ({type(e).__name__}: {e})", flush=True)
+        return messages, agent
+
+    def _agent_loop_after(self, messages, agent, tools, kwargs, force, req):
+        """serve/agent_loop.py, after the guard's own notes: the note on a failed edit, and in `req` the words that follow an answer
+        which would end with code edits nobody checked (GuardedRun.server_turn)."""
+        if isinstance(req, dict):
+            req.pop("_loop_finish", None)
+        if agent is None:
+            return messages
+        if agent_loop.wants_oldstring_note(agent, self.agent_loop.oldstring) and messages[-1].get("role") in ("tool", "user"):
+            with self.status_lock:
+                self.agent_loop_counts["oldstring_notes"] += 1
+            messages = messages + [{"role": "user", "content": agent_loop.oldstring_note(agent)}]
+        if (self.agent_loop.finish_nudge and agent["ends_unchecked"] and isinstance(req, dict) and tools and not force
+                and self._loop_guard_on(req)):
+            fin = self._keep_suffix(tools, kwargs, note=agent_loop.FINISH_NOTE)
+            if fin is not None:
+                req["_loop_finish"] = fin
+        return messages
+
     def _guard_prompt(self, messages, tools, kwargs, force, req):
         """_prepare()'s messages with the guard's steps across turns, and in `req` (also the sampling dict _run reads) what the
         reply needs of them: the prompts that answer a blocked call, and the one that keeps a looping conversation going."""
@@ -349,6 +402,7 @@ class GuardedRun:
         # model goes on - and, in a conversation that repeats itself, a reply that would end the turn with nothing new goes on
         self.blocked = {(b[0], b[1]): b for b in ((sampling or {}).get("_loop_blocked") or [])}
         self.keep = (sampling or {}).get("_loop_keep")
+        self.finish = (sampling or {}).get("_loop_finish")      # STRATA_TEST_BEFORE_DONE: once per answer
         self.seen_before = set(self.keep[2]) if self.keep else set()
         self.said, self.pending, self.tries = [], [], {}
         self.kept_n, self.called, self.server_words = 0, False, 0
@@ -484,7 +538,7 @@ class GuardedRun:
         a reply with nothing new in a looping conversation is told to keep going.  `room`: the context left after the reply.  `rest`:
         what the parser still held of a reply that goes on."""
         svc = self.svc
-        if self.stopped or not (self.blocked or self.keep):
+        if self.stopped or not (self.blocked or self.keep or self.finish):
             return None
         try:                                            # what the parser still holds (a call waits for its turn's end)
             peek = copy.deepcopy(parser).finish("stop")
@@ -501,7 +555,7 @@ class GuardedRun:
         if key is None:
             if not self.keep or made_call or self.kept_n >= loop_guard.KEEP_MAX or (
                     answered and not loop_guard.stops_short(text, self.seen_before)):
-                return None
+                return None if made_call or not self.finish else self._finish_turn(answered, sampling, room, peek)
             ids, thinks = list(self.keep[0]), bool(self.keep[1])
             if answered and thinks and svc.think_end_id is not None:
                 ids, thinks = ids + [svc.think_end_id], False
@@ -533,3 +587,22 @@ class GuardedRun:
         self.said.clear()
         self.checked = -1                               # (a new turn: the detector starts again)
         return ids, bool(thinks), loop_guard.block_sampling(sampling, tries), (peek if key is None else [])
+
+    def _finish_turn(self, answered: bool, sampling, room: int, peek: list):
+        """STRATA_TEST_BEFORE_DONE: the model would end its turn after code edits with no build, test or run since - once per
+        answer it is told to check (agent_loop.FINISH_NOTE) and goes on.  Returns what server_turn returns."""
+        svc, (ids, thinks) = self.svc, self.finish
+        if answered and thinks and svc.think_end_id is not None:
+            ids, thinks = list(ids) + [svc.think_end_id], False
+        ids = list(ids) + (svc.tok.encode(agent_loop.FINISH_STEER + " ") if thinks else [])
+        if room - len(ids) <= 1:
+            return None
+        self.finish = None
+        print("[strata] agent loop: the model would end its turn after code edits with no build, test or run since: told once to "
+              "check (STRATA_TEST_BEFORE_DONE)", flush=True)
+        with svc.status_lock:
+            svc.agent_loop_counts["finish_nudges"] += 1
+        self.server_words += len(ids)
+        self.said.clear()
+        self.checked = -1                               # (a new turn: the detector starts again)
+        return ids, bool(thinks), sampling, peek

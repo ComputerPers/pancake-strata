@@ -135,6 +135,10 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   - `STRATA_Q5K_HEAD` and `STRATA_MTP_PROXY`: [basalt](https://github.com/jesdga95/basalt), commit a9468e5c, Copyright (c) 2026 Jesus Gulfo;
     licence text: `notices/BASALT-MIT.txt`.
   - The table of `STRATA_MMVQ_WAVE_ROWS`: [phoenixclyde/Strata](https://github.com/phoenixclyde/Strata), commit 5a76830ebd.
+  - `STRATA_REFILL_OVERLAP`, `STRATA_REFILL_TRANCHES`, `STRATA_REFILL_HEAD` and `STRATA_REFILL_HEAD_MIN`:
+    [nicejunjie/Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3) (Junjie Li), commits 866c154465, 29ab49484c and 5077ba8861.
+  - `STRATA_REFILL_SDMA` and `STRATA_REFILL_SDMA_ENGINE` (`sdma_copy.hpp`): the same fork, commit 6d1baae137.
+  - `STRATA_CPU_IQ_EXACT1_DOWN` and `STRATA_CPU_IQ_EXACT1_TYPES`: Skyrion9, upstream PR #10568, commits 7e7554095b and 9c1088a9fb.
   - `STRATA_TUNE`, `STRATA_CONV_ROUTE` and `STRATA_THINKING_POLICY`: rwkeyes, upstream PRs #5516 and #5512.
   - `STRATA_CONTEXT_DEDUP`: ContextPilot (University of Edinburgh), commit b4c80327, Apache-2.0; licence text:
     `notices/CONTEXTPILOT-APACHE-2.0.txt`.

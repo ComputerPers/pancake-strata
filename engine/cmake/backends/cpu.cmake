@@ -789,6 +789,7 @@ macro(strata_cpu_native_experts)
     add_test(NAME iq_avx2_parity COMMAND iq_avx2_parity)
     add_test(NAME iq_avx2_gemm_parity COMMAND iq_avx2_gemm_parity)
     add_test(NAME iq_avx2_gemm_parity_on COMMAND ${CMAKE_COMMAND} -E env STRATA_IQ256_GEMM=1 $<TARGET_FILE:iq_avx2_gemm_parity>)
+    add_test(NAME iq_avx2_parity_exact1 COMMAND ${CMAKE_COMMAND} -E env STRATA_CPU_IQ_ALL_EXACT1=1 STRATA_CPU_IQ_EXACT1_DOWN=1 $<TARGET_FILE:iq_avx2_parity>)
     add_test(NAME iq_avx2_parity_iq3s_mt1 COMMAND ${CMAKE_COMMAND} -E env STRATA_IQ3S_MT1=1 $<TARGET_FILE:iq_avx2_parity>)
   endif()
   # the older CPUs' AVX1 expert rows (iq_avx1.cpp) against ggml-cpu's dots and against their own one-token
