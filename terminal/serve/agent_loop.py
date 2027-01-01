@@ -21,7 +21,6 @@ import hashlib
 import os
 import re
 import tempfile
-from pathlib import Path
 from typing import NamedTuple
 
 from serve import loop_behaviour as LB, loop_guard as LG
@@ -361,7 +360,8 @@ def externalize(messages: list[dict], cfg: Settings) -> External:
                 if not (os.path.isfile(path) and os.path.getsize(path) == len(content.encode("utf-8", "replace"))):
                     os.makedirs(cfg.externalize_dir, mode=0o700, exist_ok=True)
                     tmp = f"{path}.{os.getpid()}.tmp"
-                    Path(tmp).write_bytes(content.encode("utf-8", "replace"))
+                    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600), "wb") as f:   # for this user only
+                        f.write(content.encode("utf-8", "replace"))
                     os.replace(tmp, path)
                     new_files += 1
             except OSError:
