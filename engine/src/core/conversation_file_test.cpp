@@ -323,6 +323,7 @@ int main() {
         check(session_file_place_streamed(p.string(), id, s, counting, error, {}), "streamed: and as it was it is good again");
         fs::remove(moved);
 #endif
+        s = {};   // (closes the file: Windows does not replace one that is open)
         SessionReadLimits no;
         no.admit = [&](uint64_t, std::string& why) { why = "no room"; return asked.size() != 2; };
         check(session_file_write(p.string(), original, id, written, error) &&
@@ -337,6 +338,7 @@ int main() {
         for (auto* c : {&halves.live, &halves.checkpoints[0]}) c->gdn.assign(4000, 0);
         check(session_file_write(p.string(), halves, id, written, error, f16) && session_file_read_streamed(p.string(), id, back, s, read, error) &&
               back.live.gdn == halves.live.gdn && session_file_place_streamed(p.string(), id, s, any_sink, error), "streamed: with FP16 states");
+        s = {};
         for (const auto& f : {p, two}) fs::remove(f);
         written = (size_t) fs::file_size(good);
     }
