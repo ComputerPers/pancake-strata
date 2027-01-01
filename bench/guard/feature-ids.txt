@@ -128,3 +128,6 @@ refill-overlap
 refill-sdma
 refill-tranches
 dense-mmq
+hip-raw-buffer-weights
+ink-dec-splits
+ink-fast-chunk

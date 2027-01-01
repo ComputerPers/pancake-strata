@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (1180)
+## Switches you can turn on (1188)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -314,6 +314,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_HIP_KV_FP8_SMALL` | on / off | AMD | [INKLING_KV.md](INKLING_KV.md) |
 | `STRATA_HIP_LEVELS` | text | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_HIP_MMVQ_IL` | number | NVIDIA and AMD | - |
+| `STRATA_HIP_RAW_BUFFER_WEIGHTS` | number | NVIDIA and AMD | - |
 | `STRATA_HIP_RDNA2_MOE` | on / off | AMD | - |
 | `STRATA_HIP_ROUTER_OLD` | on / off | NVIDIA and AMD, Intel Arc | [AMD_HIP.md](AMD_HIP.md) |
 | `STRATA_HIP_TTM_CAP` | on / off | AMD | - |
@@ -483,6 +484,8 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_INK_B70_KERNELS` | text | Intel Arc | - |
 | `STRATA_INK_B70_TURBO` | text | NVIDIA and AMD, Intel Arc | - |
 | `STRATA_INK_DEC_FUSE` | number | AMD | [AMD_HIP.md](AMD_HIP.md) |
+| `STRATA_INK_DEC_SPLITS` | number | AMD | - |
+| `STRATA_INK_DEC_SPLITS_MIN_CTX` | number | AMD | - |
 | `STRATA_INK_DF2_RING_PLAN` | on / off | NVIDIA and AMD | - |
 | `STRATA_INK_DFLASH2_FORCE` | on / off | NVIDIA and AMD | [MODELS.md](MODELS.md) |
 | `STRATA_INK_DYNAMIC_PINNED_MIB` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
@@ -491,7 +494,12 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_INK_ELASTIC_DRAFT_HOST_PCT` | number | NVIDIA and AMD | - |
 | `STRATA_INK_ELASTIC_HEAT` | on / off | NVIDIA and AMD | - |
 | `STRATA_INK_ELASTIC_HOST_GIB` | number | AMD | - |
+| `STRATA_INK_FAST_ATTN_GLOBAL` | on / off | AMD | - |
+| `STRATA_INK_FAST_ATTN_SWA` | on / off | AMD | - |
+| `STRATA_INK_FAST_CHUNK` | on / off | AMD | - |
+| `STRATA_INK_FAST_FLUSH` | on / off | AMD | - |
 | `STRATA_INK_FAST_KERNELS` | on / off | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md) |
+| `STRATA_INK_FAST_LOOPCTRL` | on / off | AMD | - |
 | `STRATA_INK_GFX11_CHUNK` | number | AMD | - |
 | `STRATA_INK_GFX11_FAST` | on / off | AMD | - |
 | `STRATA_INK_GGUF_DP4A` | on / off | Intel Arc | - |
