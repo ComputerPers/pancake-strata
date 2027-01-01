@@ -143,6 +143,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
     [DamirLukina88/Strata](https://github.com/DamirLukina88/Strata), commit d5ba8b3333.
   - Freeing the verify graphs of more than 8 rows when VRAM runs out (8-row builds):
     [ElXreno/Strata](https://github.com/ElXreno/Strata), commit 20e3ea4b79.
+  - The sum of squares of the prompt's hyper-connection write where the row is not aligned, and the explicit `fmaf` in the MoE combine:
+    [bsorensen110/Strata](https://github.com/bsorensen110/Strata), commits c0d54e3aa3 and ce16a1c5f2.
 - Ideas only in the same set, no code taken: `STRATA_TIER_MISS_BUDGET` from HOBBIT ([arXiv 2411.01433](https://arxiv.org/abs/2411.01433)),
   `STRATA_XATTN` from [arXiv 2503.16428](https://arxiv.org/abs/2503.16428), `STRATA_IQ_LUT_DUP` from FLUTE
   ([arXiv 2407.10960](https://arxiv.org/abs/2407.10960)), `STRATA_PARK_TTL_S` from Continuum

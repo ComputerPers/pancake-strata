@@ -469,8 +469,13 @@ __global__ void __launch_bounds__(256) gr_write_norm_rs_kernel(float* __restrict
         const float x = fmaf(bo[t * N + d], sc, r[d]);
         r[d] = x;
         v[k] = x;
-        ss += x * x;
+        xs[d] = x;
     }
+    // the same sum loop over the written row as the vector path and gr_norm_rs_kernel: inside the write loop the compiler can keep or contract x * x
+    // another way, and rs then differs in the last bit between an aligned and an unaligned row
+    __syncthreads();
+#pragma unroll
+    for (int d = threadIdx.x; d < N; d += 256) ss += xs[d] * xs[d];
     const float rs = rsqrtf(block_sum(ss, sh) / (float) N + eps);
     if (threadIdx.x == 0) rs_out[row] = rs;
     k = 0;
