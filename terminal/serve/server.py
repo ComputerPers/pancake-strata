@@ -2472,7 +2472,7 @@ class StrataEngine:
         if isinstance(ik, list) and ik and all(isinstance(k, str) and k and all(c in "0123456789abcdef" for c in k)
                                                for k in ik):
             keys += " img_keys=" + ",".join(ik)
-        dom = sampling.get("strata_domain")   # STRATA_DOMAIN_PROFILES (domain_classify.py); absent = as before
+        dom = None if split else sampling.get("strata_domain")   # STRATA_DOMAIN_PROFILES (domain_classify.py); absent = as before; the split engine does not know the key
         if isinstance(dom, str) and DOMAIN_NAME.match(dom):
             keys += f" domain={dom}"
         # "strata_prefix" (resolved by Service.resolve_prefix to {"tokens": N}): the first N prompt tokens are a shared
