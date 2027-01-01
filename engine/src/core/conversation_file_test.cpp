@@ -332,10 +332,11 @@ int main() {
               error.find("two passes") != std::string::npos, "streamed: a layer split's file refused");
         SessionWriteOptions f16;
         f16.state_f16 = true;
+        const SessionStreamSink any_sink = [](size_t, size_t, uint64_t, const uint8_t*, size_t) { return true; };
         SavedConversation halves = original;
         for (auto* c : {&halves.live, &halves.checkpoints[0]}) c->gdn.assign(4000, 0);
         check(session_file_write(p.string(), halves, id, written, error, f16) && session_file_read_streamed(p.string(), id, back, s, read, error) &&
-              back.live.gdn == halves.live.gdn && session_file_place_streamed(p.string(), id, s, counting, error), "streamed: with FP16 states");
+              back.live.gdn == halves.live.gdn && session_file_place_streamed(p.string(), id, s, any_sink, error), "streamed: with FP16 states");
         for (const auto& f : {p, two}) fs::remove(f);
         written = (size_t) fs::file_size(good);
     }
