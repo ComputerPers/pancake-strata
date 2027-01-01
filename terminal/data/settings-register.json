@@ -9999,13 +9999,19 @@
    "reads": [
     {
      "file": "engine/src/prefill/gemm.cu",
-     "line": 2291,
+     "line": 2324,
      "backend": "hip",
      "fn": "getenv"
     },
     {
      "file": "engine/src/prefill/prefill.cpp",
-     "line": 2793,
+     "line": 2898,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    },
+    {
+     "file": "engine/src/qwen35/q36_engine.cu",
+     "line": 6114,
      "backend": "cuda-hip",
      "fn": "getenv"
     },
@@ -10025,8 +10031,8 @@
    "launch_sets": [],
    "launch_reads": [],
    "doc_mentions": [
-    "docs/AMD_HIP.md:299",
-    "docs/DETAILS.md:1421",
+    "docs/AMD_HIP.md:320",
+    "docs/DETAILS.md:1456",
     "docs/bench-results/2026-10-05-community-gfx1151/prefill-ab.md:24",
     "docs/bench-results/2026-10-05-community-gfx1151/prefill-ab.md:26"
    ],
@@ -10037,7 +10043,7 @@
    "last_date": "2026-12-21",
    "status": "opt-in",
    "owner": "prefill",
-   "note": "[auto] documented for users (docs/AMD_HIP.md:272), 1 more",
+   "note": "LOSSY: HIP build option -DSTRATA_MMQ=ON: the dense prompt projections (Qwen3.6) on llama.cpp's int8 MMQ kernels. A build without it prints that the switch has no effect.",
    "retire_after": "",
    "retired_in": ""
   },

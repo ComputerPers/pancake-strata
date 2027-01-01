@@ -127,3 +127,4 @@ refill-head
 refill-overlap
 refill-sdma
 refill-tranches
+dense-mmq
