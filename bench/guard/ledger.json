@@ -2297,7 +2297,7 @@
     "engine/src/prefill/kernels.cu": "STRATA_GDN_FUSE_GFX11"
    },
    "gain": null,
-   "gain_note": "Never measured. The fusefull arm of T-2468 was STRATA_XTX_FUSE=41336831, not this switch.",
+   "gain_note": "T-2531 (Qwen4, 32K prompt, two starts): first token 0.8 to 1.1 % sooner, decode equal, other tokens. No quality run. The \"fusefull\" arm of T-2468 was STRATA_XTX_FUSE=41336831, not this switch.",
    "unprotected": "off by default and in no guarded config"
   },
   {
@@ -3323,7 +3323,7 @@
     "engine/include/strata/core/conversation_cache.hpp": "STRATA_BOUNDARY_SUPERSEDE"
    },
    "gain": null,
-   "gain_note": "No measurement of the switch. The fault, 2026-12-31, Qwen4, six turns of one chat, spill folder on a hard disk: with STRATA_CACHE_MESSAGE_BOUNDARY=1 turns 3 to 5 took 31 to 52 % longer, about 2 s each waiting for a write.",
+   "gain_note": "T-2532 (Qwen4, six turns of one chat with an edited last message, two starts, spill folder on a hard disk), with STRATA_CACHE_MESSAGE_BOUNDARY=1: turns 1 to 5 start 40 to 70 % sooner than without both; the boundary checkpoint alone is 32 to 40 % slower from turn 3 on. Use it with STRATA_ARENA_LOCK_FIRST=1 (T-2533).",
    "unprotected": "off by default and in no guarded config"
   },
   {
@@ -3344,7 +3344,7 @@
     "engine/src/program/generate.cpp": "STRATA_SPILL_NOWAIT_MIB"
    },
    "gain": null,
-   "gain_note": "No measurement of the switch. The fault, 2026-12-31, Qwen4, six turns of one chat, spill folder on a hard disk: with STRATA_CACHE_MESSAGE_BOUNDARY=1 turns 3 to 5 took 31 to 52 % longer, about 2 s each waiting for a write.",
+   "gain_note": "T-2532: the same gain as STRATA_BOUNDARY_SUPERSEDE in an edited chat. T-2534: six agents in turn start about 5 times sooner, but --conversation-cache-slots 12 does the same alone; prefer that where the RAM allows it.",
    "unprotected": "off by default and in no guarded config"
   }
  ]

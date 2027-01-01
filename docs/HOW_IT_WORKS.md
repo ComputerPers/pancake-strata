@@ -87,6 +87,10 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [AlligatorDan](https://github.com/AlligatorDan/Strata-7900XTX) (Patrick), commit b0c441354 (MIT).
 - `STRATA_GDN_FUSE_GFX11` (AMD gfx11, off by default, changes the output): the chunked recurrence on FP16 convolution rows is by
   [AlligatorDan](https://github.com/AlligatorDan/Strata-7900XTX) (Patrick).
+- `STRATA_BOUNDARY_SUPERSEDE` (off by default) extends the cache rule of upstream pull request #7037 by
+  [mnott](https://github.com/mnott).
+- The bit-exact fixes of the fused expert kernel and the CPU quantizers are from upstream pull request #12694 by
+  [likemusic](https://github.com/likemusic) (Valery Ivashchanka).
 - `STRATA_DF2_GEMM_WMMA` (AMD gfx11, off by default, changes the output): the DFlash2 drafter's matrix-core GEMM is by
   [AlligatorDan](https://github.com/AlligatorDan/Strata-7900XTX) (Patrick), commits ec5ae7951 and dd0b97614 (MIT).
 - Coupled sampling of the DFlash2 drafts (`STRATA_DF2_COUPLED`, `STRATA_DF2_COUPLED_MIN_P`; off by default) is adapted from

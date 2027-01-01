@@ -6230,7 +6230,7 @@
    ],
    "status": "opt-in",
    "owner": "fork (pancake)",
-   "note": "Same answers, other cache contents: a conversation's older parked or spilled copy goes when all it adds is the boundary checkpoint in front of an earlier last message (STRATA_CACHE_MESSAGE_BOUNDARY, --prompt-cache-tail); a later change of that message reads more. Not measured. Default: off.",
+   "note": "Same answers, other cache contents: a conversation's older parked or spilled copy goes when all it adds is the boundary checkpoint in front of an earlier last message (STRATA_CACHE_MESSAGE_BOUNDARY, --prompt-cache-tail); a later change of that message reads more. Measured: T-2532. Default: off.",
    "retire_after": "",
    "retired_in": ""
   },
@@ -110809,7 +110809,7 @@
    ],
    "status": "opt-in",
    "owner": "fork (pancake)",
-   "note": "Exact: a request does not wait for another conversation's SSD write while the unwritten ones hold at most N MiB and the free RAM keeps its floor; a conversation wanted back leaves the writer at once. Not measured. Default: 0 (off).",
+   "note": "Exact: a request does not wait for another conversation's SSD write while the unwritten ones hold at most N MiB and the free RAM keeps its floor; a conversation wanted back leaves the writer at once. Measured: T-2532, T-2534. Default: 0 (off).",
    "retire_after": "",
    "retired_in": ""
   },
