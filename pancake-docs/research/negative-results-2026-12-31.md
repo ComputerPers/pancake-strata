@@ -93,3 +93,10 @@ Rule taken from this: an arm counts only with a log line or a counter that prove
 - PRs that were too large: #11390 (1,268 lines) and most of the 27 closed on 12-21/22 were closed for size or conflicts, not after a review of the idea. Rule: at most 600 lines and 15 files, one subject, a few at a time.
 - Coming too late: #11419 (install tiers) and #11390 (grammar) waited until upstream had shipped its own answer to most of the problem. Rule: check a waiting PR against each new release.
 - `STRATA_TOOL_GUARD` on 0.2.48 (T-2511): 412 requests per arm, no wrong call with or without it, so there was nothing to gain. It cost no measurable speed. Not sent upstream.
+
+## The port of 2027-01-01 (T-2520 to T-2527)
+
+- `STRATA_REFILL_OVERLAP`, alone and with `STRATA_REFILL_SDMA`: no gain on two 32K prompts (T-2526).
+- Void until repeated: `STRATA_GDN_REC_XOR` and `STRATA_WMMA_SMALL_T` never ran in T-2469. They need `STRATA_GDN_CHUNKED=0`, or `--short-read 8`.
+- `STRATA_INK_DEC_FUSE=63` is read as off; 31 is the largest useful value.
+- A check that skips names "already in the documents" skips the good ones too. The third check had to judge 421 of them again.
