@@ -153,6 +153,19 @@ option(STRATA_HIP_WAVE32_GFX103 "HIP: the wave32 IQ2/IQ3 decode variants in the 
 if(NOT STRATA_HIP_WAVE32_GFX103)
   target_compile_definitions(strata_hip_runtime INTERFACE STRATA_HIP_WAVE32_GFX103_OFF=1)
 endif()
+# (opt-in): __shfl_xor_sync on gfx11 by DPP row_xmask / v_permlanex16 (hip_compat/intrinsics.hpp; the same partner lane,
+# the same bits; hip_dpp_shfl_parity). OFF = the plain __shfl_xor, as before.
+option(STRATA_HIP_DPP_SHFL "gfx11: xor shuffles by DPP / permlanex16 instead of ds_bpermute (bitwise the same)" OFF)
+if(STRATA_HIP_DPP_SHFL)
+  target_compile_definitions(strata_hip_runtime INTERFACE STRATA_HIP_DPP_SHFL=1)
+endif()
+# (opt-in): the grouped expert kernels read the weights with global loads instead of flat loads, which on RDNA3 also hold up
+# the waits for local memory (STRATA_GBLOB in iq_kernels.cu; loads only, the same bits). OFF = the plain cast, as before.
+option(STRATA_HIP_GLOBAL_WEIGHTS "HIP: read the expert weights through global-address pointers (bitwise the same)" OFF)
+if(STRATA_HIP_GLOBAL_WEIGHTS)
+  target_compile_definitions(strata_hip_runtime INTERFACE STRATA_HIP_GLOBAL_WEIGHTS=1)
+  message(STATUS "Strata: global loads for the expert weights ON (STRATA_HIP_GLOBAL_WEIGHTS)")
+endif()
 # #313: the RDNA3 WMMA GEMM's intrinsics only compile for gfx11 targets and the host pass does not define
 # __gfx11xx__, so the build supplies the macro for gfx11 configs (the kernels also gate on the device at runtime)
 if(CMAKE_HIP_ARCHITECTURES MATCHES "gfx11")

@@ -561,6 +561,7 @@ private:
     uint8_t* dhead_ = nullptr;
     int32_t* dvocab_ = nullptr;
     int64_t n_dvocab_ = 0;
+    void *proxy_ = nullptr, *proxy_scratch_ = nullptr;   // STRATA_MTP_PROXY (NVIDIA builds): the 2-bit copy of dhead_'s rows and its scratch
     std::string rt_dir_;
     int64_t window_ = 0;        // attention over the last window_ cells (0 = every cell)
     int64_t cell_floor_ = 0;    // KVA: no draft cell below this one is read or built (set_cell_floor)

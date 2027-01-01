@@ -19,6 +19,27 @@ void iq256_gu_rows_exact_one(int ggml_type, const uint8_t* blob, size_t gu_row, 
 /// ff[t][r] = silu(gate_r . a[t]) * (up_r . a[t]), rows [r0, r1); gate rows at blob, up rows at blob + up_off.
 void iq256_gu_rows(int ggml_type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, const void* const* act,
                    int nt, float* const* ff, int r0, int r1);
+/// STRATA_CPU_IQ3S_MULTIROW (default off; iq_avx2_rows.inl, mr_*): the IQ3_S (21) and IQ3_XXS (18) gate/up rows of 1..8 tokens with every block
+/// decoded once into a scratch and applied to all the tokens (u8 weights x u8 activations from 3 tokens on).  Bit for bit the rows of iq256_gu_rows
+/// and, for ONE token with ggml_order, of iq256_gu_rows_exact_one.  The caller checks AVX2 support.
+/// 0 = off, 1 = the kernel for the groups the multi-token rows serve today, 2 = also for one token where ggml's AVX2 dot would run.  The first
+/// call prints the start line.
+int iq3s_mr_mode() noexcept;
+bool iq3s_mr_supported(int ggml_type) noexcept;
+/// u8_mode: -1 = the default rule (the u8 form from 3 tokens), 0 = the sign form, 1 = the u8 form (tests and benches).  nt in 1..8.
+void iq3s_mr_gu_rows_v(int variant, int u8_mode, bool ggml_order, int ggml_type, const uint8_t* blob, size_t gu_row, size_t up_off, int n,
+                       const void* const* act, int nt, float* const* ff, int r0, int r1);
+void iq3s_mr_gu_rows(bool ggml_order, int ggml_type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, const void* const* act,
+                     int nt, float* const* ff, int r0, int r1);
+/// What the kernel did since the process began: range calls by token count 1..8, blocks decoded, token-blocks applied (blocks x tokens),
+/// calls that took the u8 form, calls in ggml's order.  The serve loop prints the difference over a request.
+struct Iq3sMrCounters {
+    uint64_t calls[9] = {};
+    uint64_t blocks = 0, token_blocks = 0, u8_calls = 0, ggml_calls = 0;
+};
+Iq3sMrCounters iq3s_mr_counters() noexcept;
+/// "STRATA_CPU_IQ3S_MULTIROW=1: this request: ..." for the work since `from`; returns 0 when the kernel did nothing.
+int iq3s_mr_line(char* buf, size_t cap, const Iq3sMrCounters& from) noexcept;
 /// out[t][r] = w_r . a[t], rows [r0, r1).
 void iq256_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
                 float* const* out, int r0, int r1);
@@ -31,6 +52,17 @@ void iq256x_gu_rows(int ggml_type, const uint8_t* blob, size_t gu_row, size_t up
                     int nt, float* const* ff, int r0, int r1);
 void iq256x_rows(int ggml_type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
                  float* const* out, int r0, int r1);
+
+/// IQ4_XS (23) and IQ2_XS (17) rows as a packed GEMM (iq_avx2_gemm.inl): the rows are decoded once into a small panel in the
+/// thread's cache and applied to the tokens in tiles of 8, for any `nt` >= 1.  The same bits as the rows they stand in for:
+/// ggml_order false = iq256_gu_rows / iq256_rows, true = ggml-cpu's one-token dot.  The caller checks AVX2 support.
+bool iq256_gemm_supported(int ggml_type) noexcept;
+/// From how many tokens the engine takes them (STRATA_IQ256_GEMM): 0 = never, the default.
+int iq256_gemm_min() noexcept;
+void iq256_gemm_gu_rows(int ggml_type, bool ggml_order, const uint8_t* blob, size_t gu_row, size_t up_off, int n,
+                        const void* const* act, int nt, float* const* ff, int r0, int r1);
+void iq256_gemm_rows(int ggml_type, bool ggml_order, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
+                     float* const* out, int r0, int r1);
 
 /// The kernels' variants, a mask.  Every variant computes the same bits; they differ in speed from core to core.
 /// kIq256Gather: IQ3_XXS, IQ3_S and IQ2_S read their grid entries with one gather (STRATA_IQ256_GATHER).

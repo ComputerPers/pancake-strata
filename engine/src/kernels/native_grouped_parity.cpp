@@ -4,6 +4,7 @@
 //
 //     build/native_grouped_parity           the checks (a ctest; needs the GPU)
 //     build/native_grouped_parity --bench   the checks, then v1/new timings of 48 calls in a graph (a window's layers)
+//     build/native_grouped_parity --digest  no checks: a hash of every output, to compare two BUILDS byte for byte (digest below)
 //
 // Every gate/up format with every down format; calls of 0..cap groups of 1..T entries each (an empty call is what the
 // verify window's PCIe call usually is), entries from 0 and from past 0 (the PCIe call's follow the VRAM call's),
@@ -272,6 +273,47 @@ void check(int gu, int dt, int64_t H, int64_t FF, cudaStream_t s, std::mt19937& 
                 (long long) H, (long long) FF, calls, bad ? "FAIL" : "bitwise equal to v1", written);
     if (written == 0) { std::printf("  nothing was written: the check checked nothing  FAIL\n"); ++bad; }
     g_fail += bad;
+}
+
+// ------------------------------------------------------------------------------------------------ --digest
+// The seed is fixed, so two builds see the same weights, activations and groups: equal lines mean equal bytes.  For options that
+// change the device code, where no single binary has both forms (-DSTRATA_HIP_DPP_SHFL=ON against OFF).  One line per format pair,
+// expert layout (native_expert_set_mode: 0 the CUDA layout, 8 the LDS one) and EXPDEC off / on; a layout without a kernel for the
+// pair takes its fallback, so some lines repeat.  The environment's other expert switches hold: run it with the server's.
+void digest(int gu, int dt, int64_t H, int64_t FF, cudaStream_t s, std::mt19937& rng) {
+    if (!k::native_expert_supported(gu, dt, H, FF)) {
+        std::printf("digest %s/%s %lldx%lld: not in this build\n", name_of(gu), name_of(dt), (long long) H, (long long) FF);
+        return;
+    }
+    Setup S(gu, dt, H, FF, 6, 4, 9, rng, s);
+    const int modes[2] = {0, 8};
+    uint64_t hash[2][2];
+    size_t written[2][2] = {}, nonfinite[2][2] = {};
+    for (auto& m : hash) for (auto& h : m) h = 14695981039346656037ull;   // FNV-1a
+    for (const int groups : {1, 2, 5, 24}) {
+        S.plan(groups, 0, rng);
+        for (int m = 0; m < 2; ++m)
+            for (int ed = 0; ed < 2; ++ed) {
+                k::native_expert_set_mode(modes[m], 0);
+                k::native_expert_set_expdec(ed);
+                const auto got = S.result(false, 0, 0x00, s);
+                for (size_t i = 0; i < got.size(); ++i) {
+                    if (i < S.out_floats && got[i] != 0xFFFFFFFFu) {
+                        ++written[m][ed];
+                        nonfinite[m][ed] += (got[i] & 0x7F800000u) == 0x7F800000u;
+                    }
+                    for (int b = 0; b < 32; b += 8) hash[m][ed] = (hash[m][ed] ^ ((got[i] >> b) & 0xFFu)) * 1099511628211ull;
+                }
+            }
+    }
+    k::native_expert_set_mode(-1, 0);
+    k::native_expert_set_expdec(-1);
+    for (int m = 0; m < 2; ++m)
+        for (int ed = 0; ed < 2; ++ed) {
+            std::printf("digest %s/%s %lldx%lld mode %d expdec %d: %016llx (%zu floats, %zu not finite)\n", name_of(gu), name_of(dt),
+                        (long long) H, (long long) FF, modes[m], ed, (unsigned long long) hash[m][ed], written[m][ed], nonfinite[m][ed]);
+            if (written[m][ed] == 0) { std::printf("  nothing was written  FAIL\n"); ++g_fail; }
+        }
 }
 
 // ------------------------------------------------------------------------------------------------ --bench
@@ -1631,9 +1673,10 @@ int main(int argc, char** argv) {
         }
     }
 #endif
-    bool do_bench = false, sh9_only = false, nvfp4_wide_only = false, nvfp4_sh9_only = false;
+    bool do_bench = false, do_digest = false, sh9_only = false, nvfp4_wide_only = false, nvfp4_sh9_only = false;
     for (int ai = 1; ai < argc; ++ai) {
         if (std::string(argv[ai]) == "--bench") do_bench = true;
+        if (std::string(argv[ai]) == "--digest") do_digest = true;
         if (std::string(argv[ai]) == "--sh9-only") sh9_only = true;
         if (std::string(argv[ai]) == "--nvfp4-wide-tc-only") nvfp4_wide_only = true;
         if (std::string(argv[ai]) == "--nvfp4-sh9-only") nvfp4_sh9_only = true;
@@ -1642,6 +1685,20 @@ int main(int argc, char** argv) {
     cudaStream_t s;
     ck(cudaStreamCreate(&s), "stream");
     std::mt19937 rng(316);
+    if (do_digest) {
+#if defined(STRATA_HIP_DPP_SHFL)
+        std::fprintf(stderr, "native_grouped_parity --digest: a build with STRATA_HIP_DPP_SHFL\n");
+#else
+        std::fprintf(stderr, "native_grouped_parity --digest: a build without STRATA_HIP_DPP_SHFL\n");
+#endif
+        // Qwen4-35B-A3B's shape, then Qwen3.8-Flash-Next's
+        const std::pair<int, int> q4[] = {{12, 12}, {12, 13}, {13, 13}, {8, 8}, {21, 21}, {18, 21}, {22, 22}, {17, 22}, {16, 18}, {23, 23}, {42, 42}};
+        const std::pair<int, int> fn[] = {{21, 20}, {21, 42}, {18, 20}, {22, 42}, {17, 42}, {16, 42}, {42, 42}, {29, 42}, {12, 7}, {12, 8}, {13, 8}};
+        for (const auto& [gu, dt] : q4) digest(gu, dt, 2048, 512, s, rng);
+        for (const auto& [gu, dt] : fn) digest(gu, dt, 2560, 640, s, rng);
+        cudaStreamDestroy(s);
+        return g_fail ? 1 : 0;
+    }
     if (!any_only) {
     for (int gu : {16, 17, 18, 21, 22, 23, 29, 42, 12, 13,
 #ifdef STRATA_Q6K_EXPERTS

@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <string>
 #include <new>
 #include <utility>
@@ -192,6 +193,8 @@ SavedConversation two_stage() {
 } // namespace
 
 int main() {
+    set_env("STRATA_SNAP_STATE_F16_DISK", nullptr);   // (its block sets the option of a write)
+    for (const char* v : {"STRATA_SESSION_STREAMED", "STRATA_SESSION_TWO_PASS"}) set_env(v, nullptr);
     const fs::path dir = fs::temp_directory_path() / ("strata-session-test-" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(dir);
@@ -230,6 +233,267 @@ int main() {
         check(session_file_read(good.string(), id, back, read, error), "read succeeds");
         check(read == written, "read reports the file size");
         check(same(original, back), "round trip is identical");
+    }
+    // STRATA_SESSION_STREAMED (off by default): the first pass gives everything but the K/V's bytes, the second one hands those over in
+    // order, and a file that is not the one that was checked is refused - before a part of another size reaches the sink
+    {
+        check(!session_streamed_env(), "streamed: off by default");
+        const auto parts = [](const ConversationKv& k) { return std::array<const ConversationBuffer*, 5>{&k.k, &k.v, &k.k_scale, &k.v_scale, &k.pooled}; };
+        SessionReadLimits l;
+        std::vector<uint64_t> asked;
+        uint64_t last = 0, total = 0;
+        l.admit = [&](uint64_t need, std::string&) { asked.push_back(need); return true; };
+        l.progress = [&](uint64_t done, uint64_t of) {
+            check(done >= last && done <= of && (total == 0 || of == total), "streamed: the progress of both passes is one count");
+            last = done; total = of;
+        };
+        l.max_tokens = 1000;
+        for (auto& b : l.max_state_bytes) b = 5000;
+        const fs::path p = dir / "streamed.bin";
+        check(session_file_write(p.string(), original, id, written, error), "streamed: written");
+        auto placing = [&](SessionStream& s, std::vector<ConversationKv>& kv, uint64_t& most) {
+            most = 0;
+            return SessionStreamSink([&](size_t layer, size_t part, uint64_t at, const uint8_t* b, size_t n) {
+                check(layer < s.kv.size() && part < 5 && at + n <= s.kv[layer][part], "streamed: a block within its part");
+                most = std::max<uint64_t>(most, n);
+                if (kv.size() <= layer) kv.resize(layer + 1);
+                const ConversationKv& k = kv[layer];
+                ConversationBuffer& to = *const_cast<ConversationBuffer*>(parts(k)[part]);
+                check(to.size() == at, "streamed: the blocks of a part come in order");
+                to.resize(at + n);
+                to.visit(at, n, [&](uint8_t* q, size_t c, size_t from) { std::memcpy(q, b + (from - at), c); return true; });
+                return true;
+            });
+        };
+        SavedConversation back;
+        SessionStream s;
+        size_t read = 0;
+        check(session_file_read_streamed(p.string(), id, back, s, read, error, l) && read == written, "streamed: the first pass");
+        check(total == 2 * written && last == written, "streamed: the first pass is half of the work");
+        check(asked.size() == 2 && asked[0] < session_read_peak_bytes(written) && asked[1] < (2u << 20),
+              "streamed: the RAM asked for is the read block and the states, not the K/V");
+        check(back.kv.size() == original.kv.size() && s.kv.size() == original.kv.size(), "streamed: every layer's header");
+        for (size_t i = 0; i < s.kv.size(); ++i)
+            for (size_t part = 0; part < 5; ++part)
+                check(parts(back.kv[i])[part]->size() == 0 && s.kv[i][part] == parts(original.kv[i])[part]->size(), "streamed: sizes, no bytes");
+        uint64_t most = 0;
+        std::vector<ConversationKv> kv;
+        const fs::path moved = dir / "moved.bin";
+#ifndef _WIN32
+        fs::rename(p, moved);   // another file takes the name in between: the one that was checked is read again
+        spit(p, std::vector<char>(100, 'x'));
+#endif
+        check(session_file_place_streamed(p.string(), id, s, placing(s, kv, most), error, l), "streamed: the second pass");
+        check(last == 2 * written && most <= (16u << 20), "streamed: all of it, at most a block at a time");
+        for (size_t i = 0; i < kv.size(); ++i) {
+            back.kv[i].k = kv[i].k; back.kv[i].v = kv[i].v; back.kv[i].k_scale = kv[i].k_scale;
+            back.kv[i].v_scale = kv[i].v_scale; back.kv[i].pooled = kv[i].pooled;
+        }
+        check(same(original, back), "streamed: together the whole image");
+        check(!session_file_place_streamed(p.string(), id, s, [](size_t, size_t, uint64_t, const uint8_t*, size_t) { return false; }, error, {}) &&
+              error.find("could not be placed") != std::string::npos, "streamed: a sink that fails stops the read");
+        SessionStream none;
+        check(!session_file_place_streamed(p.string(), id, none, placing(none, kv, most), error, {}), "streamed: no second pass without a first");
+#ifndef _WIN32
+        // changed in place between the passes: a byte of the K/V is found by the hash, a state's size before anything is placed
+        auto changed = [&](size_t at, uint8_t x) {
+            std::fstream f(moved, std::ios::in | std::ios::out | std::ios::binary);
+            f.seekg((std::streamoff) at);
+            const char c = char(f.get() ^ x);
+            f.seekp((std::streamoff) at);
+            f.put(c);
+        };
+        size_t placed = 0;
+        const SessionStreamSink counting = [&](size_t, size_t, uint64_t, const uint8_t*, size_t n) { placed += n; return true; };
+        changed(written - 100, 1);
+        check(!session_file_place_streamed(p.string(), id, s, counting, error, {}) && placed > 0 && error.find("checksum") != std::string::npos,
+              "streamed: a changed byte is found in the second pass");
+        changed(written - 100, 1);
+        const size_t first_part = 64 + 21 * 8 + [&] {   // the count of layer 0's first part: after the states and its header
+            size_t n = 8;
+            for (const auto* c : {&original.live, &original.checkpoints[0], &original.checkpoints[1]})
+                n += 8 * 8 + c->ids.size() * 4 + c->imgs.size() * 16 + c->gdn.size() + c->ple.size() + c->tails.size() + c->dead.size() + c->block_pos.size();
+            return n;
+        }() + 8 + 7 * 8;
+        placed = 0;
+        changed(first_part, 1);
+        check(!session_file_place_streamed(p.string(), id, s, counting, error, {}) && placed == 0 && error.find("between its two passes") != std::string::npos,
+              "streamed: a part of another size is refused before the sink sees it");
+        changed(first_part, 1);
+        check(session_file_place_streamed(p.string(), id, s, counting, error, {}), "streamed: and as it was it is good again");
+        fs::remove(moved);
+#endif
+        s = {};   // (closes the file: Windows does not replace one that is open)
+        SessionReadLimits no;
+        no.admit = [&](uint64_t, std::string& why) { why = "no room"; return asked.size() != 2; };
+        check(session_file_write(p.string(), original, id, written, error) &&
+              !session_file_read_streamed(p.string(), id, back, s, read, error, no) && error.find("no room") != std::string::npos, "streamed: refused RAM");
+        const fs::path two = dir / "streamed-stages.bin";
+        check(session_file_write(two.string(), two_stage(), id, written, error) && !session_file_read_streamed(two.string(), id, back, s, read, error) &&
+              error.find("two passes") != std::string::npos, "streamed: a layer split's file refused");
+        SessionWriteOptions f16;
+        f16.state_f16 = true;
+        const SessionStreamSink any_sink = [](size_t, size_t, uint64_t, const uint8_t*, size_t) { return true; };
+        SavedConversation halves = original;
+        for (auto* c : {&halves.live, &halves.checkpoints[0]}) c->gdn.assign(4000, 0);
+        check(session_file_write(p.string(), halves, id, written, error, f16) && session_file_read_streamed(p.string(), id, back, s, read, error) &&
+              back.live.gdn == halves.live.gdn && session_file_place_streamed(p.string(), id, s, any_sink, error), "streamed: with FP16 states");
+        s = {};
+        for (const auto& f : {p, two}) fs::remove(f);
+        written = (size_t) fs::file_size(good);
+    }
+    // STRATA_SESSION_TWO_PASS (off by default): a save writes the same file from lent checkpoints and a live state it reads from where it
+    // is, and gives the chain its checkpoints back; a streamed read leaves the live state in the file too and hands it over as FP32
+    {
+        check(!session_two_pass_env(), "two-pass: off by default");
+        const fs::path p = dir / "two.bin", q = dir / "two-ref.bin";
+        SavedConversation ref = original;
+        ref.checkpoints = {original.checkpoints[1]};   // what a save keeps: the deepest
+        size_t n = 0;
+        check(session_file_write(q.string(), ref, id, n, error), "two-pass: the ordinary file");
+        SessionKvSource gdn;
+        gdn.sizes[0] = ref.live.gdn.size();
+        gdn.read = [&](size_t part, size_t at, void* d, size_t c) { std::memcpy(d, original.live.gdn.data() + at, c); return part == 0; };
+        std::vector<ConversationCheckpoint> chain = original.checkpoints;
+        const uint8_t* where = chain[1].gdn.data();
+        SessionSaveLive live;
+        live.tokens = 1000; live.lent = true;
+        uint64_t asked = 0;
+        auto agree = [&](uint64_t need, std::string&) { asked = need; return true; };
+        SavedConversation meta = ref;
+        meta.live.gdn.clear();
+        SessionWriteOptions wo;
+        wo.live_gdn = &gdn;
+        std::string why;
+        {
+            SessionCheckpointLoan loan;
+            std::vector<ConversationCheckpoint> out;
+            check(!session_lend_checkpoints(chain, live, [](uint64_t, std::string& w) { w = "low RAM"; return false; }, loan, out, why) &&
+                  why == "low RAM" && out.empty() && chain[1].gdn.data() == where, "two-pass: a refused save lends nothing");
+            check(session_lend_checkpoints(chain, live, agree, loan, out, why) && out.size() == 1 && ckpt_gdn(out[0]).data() == where &&
+                  chain[1].gdn.empty(), "two-pass: the checkpoint is lent, not copied");
+            check(asked == session_save_peak_bytes(static_cast<const ConversationCheckpoint*>(nullptr), live), "two-pass: no checkpoint is asked for");
+            meta.checkpoints = out;
+            check(session_file_write(p.string(), meta, id, n, error, wo) && slurp(p) == slurp(q), "two-pass: byte for byte the ordinary file");
+        }
+        check(chain.size() == 2 && chain[1].gdn.data() == where && same_checkpoint(chain[1], original.checkpoints[1]) &&
+              same_checkpoint(chain[0], original.checkpoints[0]), "two-pass: the chain has its checkpoints back");
+        meta.checkpoints = ref.checkpoints;
+        gdn.error = [] { return std::string("the card is gone"); };
+        gdn.read = [](size_t, size_t, void*, size_t) { return false; };
+        const std::vector<char> before = slurp(p);
+        check(!session_file_write(p.string(), meta, id, n, error, wo) && error.find("the card is gone") != std::string::npos && slurp(p) == before && no_temp(dir),
+              "two-pass: a state that cannot be read keeps the old file");
+        meta.live.gdn = {1};
+        check(!session_file_write(p.string(), meta, id, n, error, wo) && error.find("both") != std::string::npos, "two-pass: the live state twice refused");
+        meta = two_stage();
+        meta.live.gdn.clear();
+        check(!session_file_write(p.string(), meta, id, n, error, wo) && error.find("layer split") != std::string::npos, "two-pass: not for a layer split");
+
+        SessionWriteOptions f16;
+        f16.state_f16 = true;
+        SavedConversation big = ref;
+        std::vector<float> values((3u << 20) / 4 + 1);   // over one slice of the widening reader
+        for (size_t i = 0; i < values.size(); ++i) values[i] = float(int(i % 4001) - 2000) * 0.25f;
+        big.live.gdn.resize(4 * values.size());
+        std::memcpy(big.live.gdn.data(), values.data(), big.live.gdn.size());
+        for (const bool halves : {false, true}) {
+            size_t written_now = 0;
+            check(session_file_write(p.string(), big, id, written_now, error, halves ? f16 : SessionWriteOptions{}), "two-pass: written");
+            SavedConversation back;
+            SessionStream s;
+            s.live = true;
+            SessionReadLimits l;
+            l.max_tokens = 1000;
+            l.max_state_bytes = {big.live.gdn.size(), 5000, 5000, 5000, 5000};
+            uint64_t first = 0;
+            l.admit = [&](uint64_t need, std::string&) { if (!first) first = need; return true; };
+            check(session_file_read_streamed(p.string(), id, back, s, n, error, l) && n == written_now, "two-pass: the first pass");
+            check(back.live.gdn.empty() && s.live_gdn == big.live.gdn.size() && back.live.ple == big.live.ple && back.live.dead == big.live.dead,
+                  "two-pass: the live gdn stays in the file, the small arrays do not");
+            check(back.checkpoints.size() == 1 && back.checkpoints[0].gdn == big.checkpoints[0].gdn, "two-pass: the checkpoints are read");
+            check(first < (16u << 20) + (2u << 20), "two-pass: the live gdn is not asked for");
+            std::vector<uint8_t> got;
+            size_t kv = 0;
+            const SessionStreamSink sink = [&](size_t layer, size_t part, uint64_t at, const uint8_t* b, size_t c) {
+                if (layer != SessionStream::kLiveGdn) { kv += c; return true; }
+                check(part == 0 && at == got.size() && kv == 0, "two-pass: the live gdn in order, before the K/V");
+                got.insert(got.end(), b, b + c);
+                return true;
+            };
+            check(session_file_place_streamed(p.string(), id, s, sink, error, l) && got == big.live.gdn && kv > 0, "two-pass: the live gdn as FP32");
+            ++s.live_gdn;
+            got.clear();
+            check(!session_file_place_streamed(p.string(), id, s, sink, error, l) && got.empty() && error.find("between its two passes") != std::string::npos,
+                  "two-pass: a live state of another size is refused before the sink sees it");
+        }
+        for (const auto& f : {p, q}) fs::remove(f);
+    }
+    // STRATA_SNAP_STATE_F16_DISK (off by default, lossy): a state that fits is stored as FP16 and read back widened, one that does
+    // not stays as it is, everything else is exact, and the reader refuses a file whose states are not what the header says
+    {
+        check(!SessionWriteOptions{}.state_f16, "f16: off by default");
+        auto state = [](std::initializer_list<float> v, size_t n) {
+            std::vector<uint8_t> b(4 * n);
+            for (size_t i = 0; i < n; ++i) {
+                const float x = v.begin()[i % v.size()] * float(1 + i / v.size() % 7);
+                std::memcpy(b.data() + 4 * i, &x, 4);
+            }
+            return b;
+        };
+        SavedConversation s = original;
+        s.live.gdn = state({0.1f, -3.14159f, 1e-7f, 0.f, -0.f, 9000.5f, 6.1e-5f}, 40000);   // over one slice of the writer
+        s.checkpoints.assign(3, s.live);
+        s.checkpoints[1].gdn = state({1.f, 70000.f}, 100);        // one value past FP16: the whole state stays FP32
+        s.checkpoints[2].gdn = {1, 2, 3, 4, 5};                   // not a list of floats
+        SessionWriteOptions f16;
+        f16.state_f16 = true;
+        const fs::path p = dir / "f16.bin", raw = dir / "f32.bin";
+        size_t small = 0, full = 0, read = 0;
+        check(session_file_write(raw.string(), s, id, full, error) && session_file_write(p.string(), s, id, small, error, f16), "f16: written");
+        check(full - small == 2 * (s.live.gdn.size() / 2), "f16: two states at half their size, nothing else moved");
+        SavedConversation back;
+        SessionReadLimits l;
+        uint64_t asked = 0;
+        l.admit = [&](uint64_t need, std::string&) { asked = need; return true; };
+        check(session_file_read(p.string(), id, back, read, error, l) && read == small, "f16: read");
+        check(asked == session_read_peak_bytes(small) + s.live.gdn.size(), "f16: the preflight counts what the states gain");
+        for (size_t i = 0; i < s.live.gdn.size(); i += 4) {
+            float a, b;
+            std::memcpy(&a, s.live.gdn.data() + i, 4);
+            std::memcpy(&b, back.live.gdn.data() + i, 4);
+            check(std::fabs(a - b) <= (std::fabs(a) >= 6.103515625e-05f ? std::fabs(a) / 2048 : 1.f / 33554432), "f16: within half a step");
+        }
+        check(back.checkpoints[0].gdn == back.live.gdn && back.checkpoints[1].gdn == s.checkpoints[1].gdn &&
+              back.checkpoints[2].gdn == s.checkpoints[2].gdn, "f16: a state that does not fit is exact");
+        SavedConversation rest = back;
+        rest.live.gdn = s.live.gdn;
+        rest.checkpoints[0].gdn = s.checkpoints[0].gdn;
+        check(same(s, rest), "f16: everything else is exact");
+        const fs::path twice = dir / "f16-again.bin";
+        check(session_file_write(twice.string(), back, id, read, error, f16) && slurp(twice) == slurp(p), "f16: saved again, nothing more is lost");
+        l.max_state_bytes[0] = s.live.gdn.size() - 1;
+        check(rejects(p, id, "exceeds this engine's limit", l), "f16: the limit counts the FP32 bytes");
+        s.live.gdn = s.checkpoints[2].gdn;
+        s.checkpoints.resize(1);
+        s.checkpoints[0].gdn = s.live.gdn;
+        check(session_file_write(p.string(), s, id, small, error, f16) && session_file_write(raw.string(), s, id, full, error) &&
+              slurp(p) == slurp(raw), "f16: without a state that fits it is the ordinary file");
+        auto resealed = [&](uint64_t flag, uint64_t gained) {   // the ordinary file with other reserved fields and a right header hash
+            std::vector<char> d = slurp(raw);
+            std::memcpy(d.data() + 40, &flag, 8);
+            std::memcpy(d.data() + 48, &gained, 8);
+            const uint64_t h = session_hash64(d.data(), 56, 0);
+            std::memcpy(d.data() + 56, &h, 8);
+            spit(twice, d);
+        };
+        resealed(2, 0);
+        check(rejects(twice, id, "invalid header fields"), "f16: an unknown flag refused");
+        resealed(0, 8);
+        check(rejects(twice, id, "invalid header fields"), "f16: a gain without the flag refused");
+        resealed(1, 8);
+        check(rejects(twice, id, "FP16 states"), "f16: a gain the states do not have refused");
+        for (const auto& f : {p, raw, twice}) fs::remove(f);
     }
     // writing twice produces the same bytes (deterministic format)
     {

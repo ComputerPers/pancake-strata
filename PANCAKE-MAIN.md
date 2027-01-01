@@ -24,6 +24,7 @@ To use them: `winners` in [bench/pancake/profile-qwen4-gfx1100.json](bench/panca
 ## Where things are
 
 - [bench/pancake/README.md](bench/pancake/README.md): every feature, its switch, its source and what was measured
+- [bench/pancake/OPTIONS.md](bench/pancake/OPTIONS.md): all options carried over from the older branches, one line each, with their old figures
 - [bench/guard/README.md](bench/guard/README.md): the performance guard. Every port runs `python tools/perf_guard.py check`, then
   `python tools/perf_guard.py run --model NAME --exe ENGINE`, and is merged on exit code 0 only
 - [MOD_PLAN.md](MOD_PLAN.md): the plan; [TEST_LEDGER.md](TEST_LEDGER.md): all measurements;
@@ -34,7 +35,7 @@ To use them: `winners` in [bench/pancake/profile-qwen4-gfx1100.json](bench/panca
 
 | model | state |
 |---|---|
-| Agnes 3.1 Flash | runs on a separate branch; code 138 tok/s with its own MTP layer, 77 without (RX 7900 XT, upstream 0.2.48 plus the geometry); quality not measured yet |
+| Agnes 3.1 Flash | runs: build with `-DSTRATA_GEOMETRY=agnes31`. With its own MTP layer and the Qwen4 settings: code 167, 8K prompt 167, edit 290 tok/s, long prompts about 5,000 tok/s (RX 7900 XT). Those settings PASS the quality check on this model twice. Packed by hand, no catalog entry; upstream PR #12908 |
 | Mistral 5 Nano (NemoChonk) | upstream already runs it on AMD; baseline on the RX 7900 XT is next |
 
 ## The earlier fork

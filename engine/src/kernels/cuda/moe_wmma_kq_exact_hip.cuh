@@ -281,7 +281,7 @@ __global__ void __launch_bounds__(256, 2) moe_gu_wmma_exact_hip_kernel(
     const int l16  = lane & 15;
     const int hi   = lane >> 4;
 
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int xb = (int) (L.n_embd >> 5);   // 64 for 2048
     const int hb = (int) (L.n_ff >> 5);     // 16 for 512
     const int r0 = (int) blockIdx.x * 32;
@@ -465,7 +465,7 @@ __global__ void __launch_bounds__(256, 2) moe_down_wmma_exact_hip_kernel(
     const int l16  = lane & 15;
     const int hi   = lane >> 4;
 
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int hb = (int) (L.n_ff >> 5);  // 16
     const int row0 = ((int) blockIdx.x * 2 + grp) * 16;
     const int r_my = row0 + l16;
@@ -680,7 +680,7 @@ __global__ void __launch_bounds__(256, 2) moe_down_wmma_q4k_exact_hip_kernel(
     const int l16  = lane & 15;
     const int hi   = lane >> 4;
 
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int hb = (int) (L.n_ff >> 5);  // 16
     const int row0 = (int) blockIdx.x * 16;
     const int r_my = row0 + l16;
@@ -792,7 +792,7 @@ __global__ void __launch_bounds__(256, 2) moe_gu_wmma_q4k_exact_hip_kernel(
     const int l16  = lane & 15;
     const int hi   = lane >> 4;
 
-    const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+    const uint8_t* blob = STRATA_GBLOB(grp_ptr[g]);
     const int xb = (int) (L.n_embd >> 5);   // 64
     const int hb = (int) (L.n_ff >> 5);     // 16
     const int r0 = (int) blockIdx.x * 32;

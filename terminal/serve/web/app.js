@@ -448,6 +448,7 @@ async function loadHealth() {
     if (request !== healthEpoch || authBlocked) return;
     if (!result || typeof result !== "object" || result.error) throw new Error("No model information");
     health = {...result, model:result.model || "strata"};
+    $("prefill-notice").hidden = !prefillOn();                        // STRATA_PREFILL_TYPING: said before anything is sent
     // Inkling-2-Mini: a page that never saved a thinking level starts at the server's own default level (low), not at the Qwen default (high)
     if (health.family === "inkling2" && typeof settings !== "undefined" && !(store.get("sampling", {}) || {}).thinking) settings.thinking = "low";
     renderEmptyChat();
@@ -2767,6 +2768,7 @@ async function generateReply(opts = {}) {
     (m.tools || []).every(t => t.state === "done");
   if (!committed) storageWarning();
   settlePending(committed && cut, committed && deliver);
+  if (prefillWaiting) prefillSchedule(300);             // STRATA_PREFILL_TYPING: a draft typed during the answer
 }
 
 $("composer").onsubmit = (e) => { e.preventDefault(); send(); };
@@ -2789,6 +2791,36 @@ $("input").addEventListener("input", () => {
   autosize();
 });
 $("input").addEventListener("blur", flushDraft);
+
+// STRATA_PREFILL_TYPING (off unless the server says so in /health as prefill_typing, and then the line above the message box
+// says it): the text being typed is sent to v1/prefill BEFORE Send, after a 1.2 s pause or at once for a paste, so that the
+// server reads it ahead.  One draft at a time; what is typed meanwhile, or during an answer, follows.  No files or pictures.
+let prefillTimer = 0, prefillSent = "", prefillBusy = false, prefillWaiting = false;
+function prefillOn() { return !!(health && health.prefill_typing); }
+function prefillSchedule(delay) {
+  if (!prefillOn()) return;
+  clearTimeout(prefillTimer);
+  prefillTimer = setTimeout(prefillWarm, delay);
+}
+async function prefillWarm() {
+  if (!prefillOn() || imageMode || chatsLoading) return;
+  if (busy || panel || prefillBusy) { prefillWaiting = true; return; }
+  prefillWaiting = false;
+  const text = $("input").value.trim();
+  if (!text || text === prefillSent || attachments.length) return;
+  prefillSent = text;
+  prefillBusy = true;
+  const body = {model: health.model, messages: [...apiMessages(), {role: "user", content: text}],
+                reasoning_effort: thinkingForFamily(settings.thinking), strata_conversation_id: reasoningScope(messages)};
+  if (settings.mcp !== false && mcpInfo.tools > 0) body.strata_mcp = true;   // as the real request, or the prompt differs
+  try {
+    await fetch("v1/prefill", {method: "POST", headers: headers(true), body: JSON.stringify(body)});
+  } catch (e) { /* not reached: the send reads everything, as without this */ }
+  prefillBusy = false;
+  if (prefillWaiting && !busy) prefillSchedule(300);
+}
+$("input").addEventListener("input", () => prefillSchedule(1200));
+$("input").addEventListener("paste", () => prefillSchedule(50));
 $("img-size").addEventListener("change", () => saveDraft());
 $("img-seed").addEventListener("input", editDraft);
 function resizePage() {

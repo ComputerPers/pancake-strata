@@ -60,6 +60,10 @@ bool p1a_takes_pair(int gu_type, int d_type);
 /// STRATA_PF_F16=2 on gfx11 WMMA targets (gfx1100..gfx1151): 128-token pair FP16 WMMA kernel (native_h11p_kernel).
 bool h11p_wanted();
 bool h11p_takes_pair(int gu_type, int d_type);
+/// STRATA_NH_TILE for the parity test: launch native_h11p with 128, 192 or 256 tokens a work item whatever the environment says (0: the environment again).
+void h11p_test_tile(int tokens);
+/// The tokens a work item of this gate/up or down format holds when `tokens` (128, 192, 256) are asked for: a tile group has to fit 64 KB of LDS.
+int h11p_tile_tokens(int type, int tokens);
 #if defined(STRATA_HIP_GFX1150)
 /// STRATA_PP890_MOE=1 on a gfx1150 (Radeon 890M): the prompt experts of the i-quant pairs run on the PP890 / native_h11p kernels (moe_pp890.cuh); false everywhere else.
 bool pp890_moe_active();

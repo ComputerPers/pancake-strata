@@ -72,7 +72,7 @@ struct SamProposal {
     uint32_t occ_count           = 0;  ///< total occurrences of matched suffix with a continuation
     uint32_t most_recent_end_pos = 0;  ///< most recent end position of matched suffix in history
     uint32_t hist_len            = 0;  ///< history length at query time (for recency computation)
-    int32_t  source              = 0;  ///< 0=none, 1=sam_raw, 2=numeric, 3=json_shadow, 4=diff_shadow
+    int32_t  source              = 0;  ///< 0=none, 1=sam_raw, 2=numeric, 3=json_shadow, 4=diff_shadow, 9=draft_file
     int32_t  n_branches          = 0;  ///< 0..3 distinct continuation branches, sorted best-first
     SamBranch branches[kMaxBranches];
 };
@@ -151,6 +151,8 @@ public:
     SuffixDrafter& operator=(const SuffixDrafter&) = delete;
 
     void reset();
+    /// A new request on the same history (STRATA_SUFFIX_KEEP): the last match and the copy cursor belong to the one before.
+    void forget_match();
     /// Add tokens to the history (the prompt, then every accepted token).
     void append(const int32_t* tokens, size_t n);
     void append(int32_t token) { append(&token, 1); }
@@ -165,6 +167,16 @@ public:
     void set_shadow_codec(ShadowCodec codec);
     /// Mark where the prompt ends and the reply begins (cue scanning inspects only indices >= prompt_len).
     void set_prompt_len(size_t prompt_len);
+    /// Text the reply may copy that is not in the history: the files of a coding conversation as they are now (STRATA_DRAFT_VFILE).
+    /// The model never reads these tokens; they are only proposed, as source 9.  A negative id ends a segment (a file), and no
+    /// proposal runs across it.  Where two places match equally well the later one is proposed.  Kept across reset() and
+    /// set_prompt_len(); an empty list clears it.  The same list again costs a comparison, not a new index.
+    void set_draft_file(const std::vector<int32_t>& tokens);
+    /// Remember where in the draft file the reply was copying (STRATA_DRAFT_VFILE_CURSOR=1).  After an edit broke the copy, two or three
+    /// tokens that fit just behind that place are enough to go on from there; without it the longest match anywhere decides.  The same idea as
+    /// set_v3()'s cursor, which knows the history only.  Not in the SAM mode.
+    void set_file_cursor(bool on) { file_cursor_ = on; }
+    bool file_cursor() const { return file_cursor_; }
     /// Feed verification outcome for the last proposal into per-shadow silence trackers.
     /// `source_override >= 0` attributes to that specific source (useful for pipelined windows).
     void observe(int proposed, int accepted, int source_override = -1);
@@ -189,8 +201,11 @@ public:
     /// Length of the match behind the last proposal (0 if none); a numeric proposal reports max_match.
     int last_match() const { return last_match_; }
     /// 0 = none, 1 = raw suffix lookup, 2 = numeric progression, 3 = json_shadow, 4 = diff_shadow, 5 = line_shadow,
-    /// 6 = draft_copy_schema, 7 = draft_copy_source, 8 = series_counter
+    /// 6 = draft_copy_schema, 7 = draft_copy_source, 8 = series_counter, 9 = draft_file
     int last_source() const { return last_source_; }
+    /// Where the last proposal was copied from: the index in history() of its first token; 0 when it was not copied from the history itself
+    /// (source 1 only, and not in the SAM mode).  Read it right after propose().
+    size_t last_from() const { return last_source_ == 1 && !sam_mode_ ? last_hit_end_ + 1 : 0; }
     size_t size() const { return hist_.size(); }
     const std::vector<int32_t>& history() const { return hist_; }
     /// Total occupied slots across the 3-gram and 6-gram hash tables (diagnostic/test helper).
@@ -246,6 +261,7 @@ private:
     size_t mask_ = 0;
     int last_match_ = 0;
     int last_source_ = 0;
+    bool file_cursor_ = false;    // set_file_cursor
     size_t last_hit_end_ = 0;
     size_t last_hit_cur_ = 0;
     size_t confirmed_end_ = 0;

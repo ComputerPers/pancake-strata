@@ -1,5 +1,6 @@
 // src/core/pin_by_need_cap_test.cpp - PinnedArena::ByNeed cap resolution and log formatting (#7714, no GPU needed).
 #include "strata/core/pin_by_need_cap.hpp"
+#include "strata/core/pinned.hpp"
 
 #include <cstdio>
 #include <string>
@@ -206,6 +207,49 @@ int main() {
         CHECK(top2[1].first == 0 && top2[1].second == (3ull << 20));
     }
 #endif
+
+    // STRATA_ARENA_PIN_SLICE_MIB: slices cut at blob starts on a page, in order, covering the arena; no blob in two slices
+    {
+        const auto blobs_of = [](uint64_t blob, int n) {
+            std::vector<uint64_t> s;
+            for (int i = 0; i < n; ++i) s.push_back((uint64_t) i * blob);
+            return s;
+        };
+        const auto whole = [](const std::vector<uint64_t>& b, const std::vector<uint64_t>& starts, uint64_t blob, uint64_t end) {
+            if (b.front() != 0 || b.back() != end) return false;
+            for (size_t i = 1; i < b.size(); ++i)
+                if (b[i] <= b[i - 1] || (i + 1 < b.size() && b[i] % 4096 != 0)) return false;
+            for (const uint64_t s : starts) {   // the slice the blob starts in also holds its end
+                size_t i = 0;
+                while (i + 1 < b.size() && b[i + 1] <= s) ++i;
+                if (s + blob > b[i + 1]) return false;
+            }
+            return true;
+        };
+        const uint64_t odd = 675 * 2048;   // 337.5 pages: only every second blob starts on a page
+        const auto so = blobs_of(odd, 1000);
+        const uint64_t eo = 1001 * odd;    // (the spare blob at the end)
+        const auto bo = arena_slice_bounds(so, eo, 64ull << 20);
+        CHECK(whole(bo, so, odd, eo));
+        for (size_t i = 0; i + 2 < bo.size(); ++i) CHECK(bo[i + 1] - bo[i] >= (64ull << 20) && bo[i + 1] - bo[i] < (64ull << 20) + 2 * odd);
+        const uint64_t bad = 4097 * 3;     // a blob start on a page only every 4096 blobs: larger slices, never a shared page
+        const auto sb = blobs_of(bad, 10000);
+        const auto bb = arena_slice_bounds(sb, 10001 * bad, 1ull << 20);
+        CHECK(whole(bb, sb, bad, 10001 * bad) && bb.size() == 4);
+        CHECK(arena_slice_bounds(so, eo, eo * 2).size() == 2);   // a slice larger than the arena: one range
+    }
+
+    // STRATA_ARENA_LOCK_FIRST: locked only when 8 GiB of the free RAM stay free beside the arena
+    {
+        const uint64_t G = 1ull << 30;
+        CHECK(arena_lock_fits(20 * G, 50 * G));
+        CHECK(arena_lock_fits(42 * G, 50 * G));
+        CHECK(!arena_lock_fits(42 * G + 1, 50 * G));
+        CHECK(!arena_lock_fits(57 * G, 57 * G));          // an arena as large as the RAM
+        CHECK(!arena_lock_fits(1 * G, 7 * G));            // less than the headroom free: no wrap-around
+        CHECK(!arena_lock_fits(1 * G, 0));
+        CHECK(!arena_lock_fits(1 * G, ~uint64_t{0}));     // the free RAM could not be read
+    }
 
     if (fails == 0) std::printf("pin_by_need_cap_test: ok\n");
     return fails == 0 ? 0 : 1;

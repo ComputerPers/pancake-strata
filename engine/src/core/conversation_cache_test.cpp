@@ -244,6 +244,50 @@ void publication_allocation_failures() {
     }
 }
 
+// STRATA_CLASS_POLICY: the switch's values, and which parked conversation a full cache gives up at each level.
+void class_policy() {
+    check(conversation_class_policy(nullptr) == 0 && conversation_class_policy("") == 0 && conversation_class_policy("0") == 0 &&
+          conversation_class_policy("3") == 0 && conversation_class_policy("12") == 0 && conversation_class_policy("on") == 0,
+          "class: everything but 1 and 2 is off");
+    check(conversation_class_policy("1") == 1 && conversation_class_policy("2") == 2, "class: the two levels");
+    auto conv = [](int32_t tag, int cls) {
+        SavedConversation s;
+        for (int32_t i = 0; i < 64; ++i) s.live.ids.push_back(tag * 1000 + i);
+        s.live.gdn.assign(4096, 1);
+        s.cls = cls;
+        return s;
+    };
+    auto parked = [](const ConversationCache& c, int32_t tag) {
+        std::vector<int32_t> ids;
+        for (int32_t i = 0; i < 65; ++i) ids.push_back(tag * 1000 + i);
+        return c.best(ids, {}, true).tokens == 64;
+    };
+    auto fill = [&](int level, bool gdsf) {   // three places: reused (oldest), never came back, unknown; then a fourth comes
+        ConversationCache c(size_t(1) << 26, 3);
+        c.set_gdsf(gdsf);
+        c.set_class_policy(level);
+        check(c.put(conv(1, 2)) && c.put(conv(2, 0)) && c.put(conv(3, 1)), "class: three parked");
+        check(c.put(conv(4, 1)) && c.size() == 3, "class: the fourth takes a place");
+        return c;
+    };
+    for (int level : {0, 1}) {
+        const auto c = fill(level, false);
+        check(!parked(c, 1) && parked(c, 2) && parked(c, 3) && parked(c, 4), "class: off and at 1 the oldest leaves, as before");
+    }
+    auto c = fill(2, false);
+    check(parked(c, 1) && !parked(c, 2) && parked(c, 3) && parked(c, 4), "class: at 2 the family that never came back leaves");
+    check(c.evict_oldest() && parked(c, 1) && !parked(c, 3) && parked(c, 4), "class: then the lowest class left, the oldest within it");
+    check(c.evict_oldest() && c.evict_oldest() && c.size() == 0 && !c.evict_oldest(), "class: the reused one leaves last");
+    ConversationCache pinned(size_t(1) << 26, 2);
+    pinned.set_gdsf(false);
+    pinned.set_class_policy(2);
+    SavedConversation root = conv(5, 0);
+    root.checkpoints.emplace_back();
+    root.checkpoints.back().pinned = true;
+    check(pinned.put(std::move(root)) && pinned.put(conv(6, 2)) && pinned.put(conv(7, 1)), "class: a pinned prefix and two more");
+    check(parked(pinned, 5) && !parked(pinned, 6) && parked(pinned, 7), "class: a pinned shared prefix stays whatever its class");
+}
+
 void gdsf_eviction_policy() {
     // 1. Fail-closed env parser and strict default-OFF contract.
     check(!conv_cache_gdsf_flag(nullptr) && !conv_cache_gdsf_flag("") && !conv_cache_gdsf_flag("0") &&
@@ -973,6 +1017,10 @@ int main() {
         ConversationCache cache(1024, 2);
         check(cache.put(image({1, 2, 3})), "park A");
         check(cache.put(image({9, 8, 7})), "park B");
+        const auto shared = [&](std::vector<int64_t> p, bool cvec) { return cache.longest_shared(p, cvec); };
+        check(shared({1, 2, 8, 9}, true) == 2 && shared({9, 8, 7, 6}, true) == 3 && shared({5}, true) == 0 && shared({}, true) == 0,
+              "tokens shared with the nearest parked conversation");
+        check(shared({1, 2, 8, 9}, false) == 0, "tokens shared under another steering mode do not count");
         auto match = cache.best(a, {}, true);
         check(match.tokens == 3 && match.live, "A/B/A: recover A");
         auto restored = cache.take(match.index);
@@ -1888,5 +1936,6 @@ int main() {
     }
 #endif
     gdsf_eviction_policy();
+    class_policy();
     std::printf("conversation_cache_test: %d checks passed\n", checks);
 }

@@ -132,6 +132,11 @@ int main() {
     ck(cudaMalloc(&d_ids_par, ids.size() * 4), "ids_par");
     ck(cudaMalloc(&d_res, res.size() * 4), "res");
     ck(cudaMalloc(&d_stats, 4 * sizeof(unsigned long long)), "stats");
+    float* d_scale = nullptr;
+    int32_t* d_was = nullptr;
+    std::vector<float> scale((size_t) kExperts);
+    ck(cudaMalloc(&d_scale, scale.size() * 4), "scale");
+    ck(cudaMalloc(&d_was, ids.size() * 4), "was");
     cudaStream_t stream = nullptr;
     ck(cudaStreamCreate(&stream), "stream");
 
@@ -192,6 +197,30 @@ int main() {
         ck(cudaMemcpy(w_ref.data(), d_w_ref, w_ref.size() * 4, cudaMemcpyDeviceToHost), "down w ref");
         ck(cudaMemcpy(w_par.data(), d_w_par, w_par.size() * 4, cudaMemcpyDeviceToHost), "down w par");
 
+        // STRATA_STANDIN_LEARN / _APPLY: the same picks and counters, which expert each stand-in replaced, and its scale on the weight
+        for (int e = 0; e < kExperts; ++e) scale[(size_t) e] = 0.25f * (float) (1 + (e + c) % 8);
+        ck(cudaMemcpy(d_scale, scale.data(), scale.size() * 4, cudaMemcpyHostToDevice), "up scale");
+        ck(cudaMemcpy(d_ids_ref, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice), "up ids learn");
+        ck(cudaMemcpy(d_w_ref, sentinel.data(), sentinel.size() * 4, cudaMemcpyHostToDevice), "up w learn");
+        strata::kernels::native_route_resident_learn(d_logits, d_ids_ref, d_w_ref, d_res, n_tok, margin, lo, hi, nullptr, d_scale, d_was,
+                                                     (void*) stream);
+        ck(cudaStreamSynchronize(stream), "sync learn");
+        std::vector<int32_t> i_learn(ids.size()), was(ids.size());
+        std::vector<float> w_learn(weights.size());
+        ck(cudaMemcpy(i_learn.data(), d_ids_ref, i_learn.size() * 4, cudaMemcpyDeviceToHost), "down ids learn");
+        ck(cudaMemcpy(w_learn.data(), d_w_ref, w_learn.size() * 4, cudaMemcpyDeviceToHost), "down w learn");
+        ck(cudaMemcpy(was.data(), d_was, was.size() * 4, cudaMemcpyDeviceToHost), "down was");
+        bool learn_same = i_learn == i_par;
+        for (size_t i = 0; i < (size_t) n_tok * kTop; ++i) {
+            const bool moved = i_par[i] != ids[i];
+            const float want = moved ? w_par[i] * scale[(size_t) ids[i]] : w_par[i];
+            learn_same = learn_same && was[i] == (moved ? ids[i] : -1) && std::memcmp(&want, &w_learn[i], 4) == 0;
+        }
+        if (!learn_same) {
+            ++bad;
+            std::printf("  case %3d  native_route_resident_learn *** DIFFERS ***\n", c);
+        }
+
         const bool ids_same = i_ref == i_par;
         // Weights: the kernel is bit-identical to the serial form it replaced (measured with both kernels
         // side by side in one translation unit); this reference is a second compilation, so its softmax can
@@ -250,6 +279,7 @@ int main() {
     std::printf(bad ? "route_resident_parity: %d FAILURES\n" : "route_resident_parity OK\n", bad);
     cudaFree(d_logits); cudaFree(d_w_ref); cudaFree(d_w_par);
     cudaFree(d_ids_ref); cudaFree(d_ids_par); cudaFree(d_res); cudaFree(d_stats);
+    cudaFree(d_scale); cudaFree(d_was);
     cudaStreamDestroy(stream);
     return bad ? 1 : 0;
 }

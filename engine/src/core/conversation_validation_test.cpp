@@ -4,9 +4,13 @@
 #include "strata/core/conversation_memory.hpp"
 #include "strata/kernels/kv_q4.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <limits>
 #include <cstring>
@@ -211,6 +215,102 @@ void fixture(int format, int experts, bool zero_qsa, bool ple) {
     draft.data[0][0] ^= 1;
     fail_copy = copy_calls + 1;
     check(!conversation_kv_verify(image.kv.back(),draft.st,g,9,false,fingerprint,error), "read-back transfer failure is not a successful fingerprint");
+    {   // STRATA_SESSION_STREAMED: placed from the file, every buffer is what the restore from RAM leaves
+        const SessionFileIdentity id{3,4};
+        const std::string path = (std::filesystem::temp_directory_path() / ("strata-stream-test-" +
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))).string();
+        auto everything = [&] {
+            std::vector<std::vector<uint8_t>> v{gdn,history};
+            for (const auto* p : {&first,&last,&draft}) for (const auto& bytes : p->data) v.push_back(bytes);
+            v.push_back({(uint8_t)ss.ple_prev[0],(uint8_t)ss.ple_prev[1]});
+            return v;
+        };
+        SavedConversation varied = image;   // (no two parts alike, so none can take another one's place)
+        uint8_t x = 1;
+        for (auto& k : varied.kv) for (auto* b : {&k.k,&k.v,&k.k_scale,&k.v_scale,&k.pooled})
+            b->visit(0,b->size(),[&](uint8_t* p, size_t n, size_t) { for (size_t i=0;i<n;++i) p[i]=uint8_t(i*3+x); ++x; return true; });
+        reset();
+        check(conversation_snapshot_restore(varied,ss,g,draft.st,error)==ConversationRestore::restored, "streamed: the reference restore");
+        const auto want = everything();
+        size_t bytes = 0;
+        SessionWriteOptions exact;
+        exact.state_f16 = false;
+        check(session_file_write(path,varied,id,bytes,error,exact), "streamed: written");
+        SessionReadLimits limits;
+        check(conversation_session_read_limits(limits,ss,g,draft.st,96,4,error), "streamed: limits");
+        SavedConversation meta;
+        SessionStream file;
+        check(session_file_read_streamed(path,id,meta,file,bytes,error,limits), "streamed: first pass");
+        check(meta.kv.back().k.size()==0 && !conversation_snapshot_validate(meta,ss,g,draft.st,error) &&
+              conversation_snapshot_validate(meta,file,ss,g,&draft.st,error), "streamed: valid by the sizes, not by the empty buffers");
+        reset();
+        check(conversation_snapshot_restore(meta,file,path,id,limits,ss,g,&draft.st,error)==ConversationRestore::restored && everything()==want,
+              "streamed: the same bytes in every buffer");
+        SessionStatus st;
+        reset();
+        SessionStream other = file;
+        ++other.kv.back()[1];
+        check(conversation_snapshot_restore(meta,other,path,id,limits,ss,g,&draft.st,error,&st)==ConversationRestore::invalid && unchanged() &&
+              copy_calls==0, "streamed: a part of another size is refused before the first write");
+        other = file; other.kv.pop_back();
+        check(conversation_snapshot_restore(meta,other,path,id,limits,ss,g,&draft.st,error)==ConversationRestore::invalid && unchanged(),
+              "streamed: a missing layer is refused before the first write");
+        other = file; other.file.reset();
+        check(conversation_snapshot_restore(meta,other,path,id,limits,ss,g,&draft.st,error,&st)==ConversationRestore::invalid && unchanged() &&
+              st.error!=SessionError::none, "streamed: a file that cannot be read again leaves the session as it was");
+        fail_copy = 2;
+        check(conversation_snapshot_restore(meta,file,path,id,limits,ss,g,&draft.st,error)==ConversationRestore::transfer_failed && !unchanged(),
+              "streamed: a copy that fails after the first one is fatal");
+        reset();
+        other = file; ++other.payload_hash;
+        check(conversation_snapshot_restore(meta,other,path,id,limits,ss,g,&draft.st,error)==ConversationRestore::transfer_failed &&
+              error.find("between its two passes")!=std::string::npos, "streamed: other bytes than the ones checked are fatal once placed");
+        // STRATA_SESSION_TWO_PASS: the running state's gdn too, and a save that reads it from its buffer
+        SessionStream both;
+        both.live = true;
+        check(session_file_read_streamed(path,id,meta,both,bytes,error,limits) && meta.live.gdn.empty() && both.live_gdn==gdn.size() &&
+              conversation_snapshot_validate(meta,both,ss,g,&draft.st,error) && !conversation_snapshot_validate(meta,file,ss,g,&draft.st,error),
+              "two-pass: the live gdn stays in the file");
+        reset();
+        check(conversation_snapshot_restore(meta,both,path,id,limits,ss,g,&draft.st,error)==ConversationRestore::restored && everything()==want,
+              "two-pass: the same bytes in every buffer");
+        {
+            SavedConversation plain, lean;
+            std::vector<SessionKvSource> sources, lean_sources;
+            SessionKvSource live_gdn;
+            const ConversationView now{image.live.ids,image.live.imgs,image.checkpoints,true};
+            check(conversation_snapshot_sources(plain,sources,now,ss,g,&draft.st,error) &&
+                  conversation_snapshot_sources(lean,lean_sources,now,ss,g,&draft.st,error,&live_gdn), "two-pass: sources");
+            check(lean.live.gdn.empty() && live_gdn.sizes[0]==gdn.size() && lean.live.ple==plain.live.ple && lean.live.tails==plain.live.tails &&
+                  lean.live.dead==plain.live.dead && lean.live.block_pos==plain.live.block_pos, "two-pass: only the gdn is left where it is");
+            SessionWriteOptions wo = exact;
+            wo.live_gdn = &live_gdn;
+            const std::string second = path + ".2";
+            auto whole = [](const std::string& p) {
+                std::ifstream f(p,std::ios::binary);
+                return std::vector<char>((std::istreambuf_iterator<char>(f)),std::istreambuf_iterator<char>());
+            };
+            check(session_file_write(path,plain,sources,id,bytes,error,exact) && session_file_write(second,lean,lean_sources,id,bytes,error,wo) &&
+                  whole(path)==whole(second), "two-pass: the save writes the same file");
+            std::filesystem::remove(second);
+        }
+        check(session_file_write(path,varied,id,bytes,error,exact) && session_file_read_streamed(path,id,meta,both,bytes,error,limits), "two-pass: again");
+        reset();
+        other = both; ++other.live_gdn;
+        check(conversation_snapshot_restore(meta,other,path,id,limits,ss,g,&draft.st,error)==ConversationRestore::invalid && unchanged(),
+              "two-pass: a live state of another size is refused before the first write");
+        fail_copy = 1;
+        check(conversation_snapshot_restore(meta,both,path,id,limits,ss,g,&draft.st,error)==ConversationRestore::transfer_failed,
+              "two-pass: a failed copy is fatal");
+        fail_copy = 0; reset();
+        check(session_file_read_streamed(path,id,meta,file,bytes,error,limits), "streamed: (the first pass again)");
+        SessionState paged = ss;
+        QsaState ring = draft.st;
+        ring.idx_pooled_shared = true;
+        check(session_stream_fits(paged,&draft.st) && !session_stream_fits(paged,&ring) &&
+              !conversation_snapshot_validate(meta,file,ss,g,&ring,error), "streamed: not for paged K/V");
+        std::filesystem::remove(path);
+    }
     reset(); copied_bytes = 0;
     const ConversationView view{image.live.ids,image.live.imgs,image.checkpoints,true};
     SavedConversation full,incremental;

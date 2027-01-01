@@ -32,6 +32,7 @@
 #include "strata/core/layer.hpp"
 #include "strata/core/layer_ar_plan.hpp"
 #include "strata/core/session.hpp"
+#include "strata/core/standin_learn.hpp"
 #include "strata/core/verify_bitplane_state.hpp"
 #include "strata/program/batch_direct_slot.hpp"
 #ifdef STRATA_WITH_LOOP
@@ -41,6 +42,7 @@
 #include "strata/kernels/window_limits.hpp"
 #include "strata/kernels/verify_kernels.hpp"
 #include "strata/spec/ubtree.hpp"
+#include "strata/spec/window_policy.hpp"
 
 #include <cuda_runtime.h>
 
@@ -48,6 +50,7 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <memory>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -310,7 +313,7 @@ public:
     /// prompt read, a batch or pipelined window) is never capped.
     void set_ecap_window(bool drafts) { ecap_next_ = drafts; if (next_) next_->set_ecap_window(drafts); }
     /// STRATA_VERIFY_ECAP as init took it: the cap per draft row, -1 off.
-    int ecap() const { return ecap_; }
+    int ecap() const { return wpol_.on() ? wpol_.cfg().cap : ecap_; }
 
     /// LAYER SPLIT (multi-GPU): this verifier runs layers [layer_begin, layer_end) of every window.  A stage that
     /// does not start at layer 0 takes its residual from `handoff_in` instead of embedding the tokens; a stage that
@@ -636,6 +639,10 @@ public:
     /// The GPU plan the pool writes each layer (VRAM hits + the PCIe share of the misses); give it to the
     /// dispatch (`ExpertDispatch::plan`) before the first `run`.
     GpuPlanSink* plan_sink() { return &sink_; }
+    /// STRATA_STANDIN_LEARN, after init: where the learner reads the experts, on every stage.  `src` outlives this Verifier.
+    void set_standin_source(ExpertSource* src);
+    /// Its line for the end of a request; empty when it is off.
+    std::string standin_report() const;
     uint32_t* h_flag() const { return h_flag_; }
     /// Plan v0.3 P6: split the window into two token groups and pipeline the CPU experts of one with the GPU work
     /// of the other (default on).  Set before the first `run`.
@@ -660,6 +667,12 @@ public:
     void set_pre_launch(std::function<bool(cudaStream_t cs, std::string& err)> f) { pre_launch_ = std::move(f); }
     /// the pool never plans a PCIe share (--pcie-frac 0): the window skips that path.  Before the first run.
     void set_no_pcie_share(bool on) { no_pcie_share_ = on; }
+    /// STRATA_PCIE_SKIP_EMPTY=1 (opt-in): the PCIe share is 0 for this run, so every window graph, batch windows included, leaves out each
+    /// layer's PCIe part: the wait for flag B, the staging copy and the grouped call, which otherwise run over zero groups.  The pool plans
+    /// no PCIe group for this verifier from then on (GpuPlanSink::no_pcie), so the graph and the plan cannot disagree.  Before the first
+    /// run, and never turned off again.
+    void set_skip_empty_pcie() { skip_empty_pcie_ = true; }
+    bool pcie_part_skipped() const { return skip_empty_pcie_ && m_bal_ == nullptr && !pcie_only_share_; }
     bool device_hits_active() const {
 #if defined(STRATA_Q4_LITE) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL)
         if (tp2_on()) return true;
@@ -871,8 +884,25 @@ private:
     bool head_sampling_ = true;          ///< set_head_sampling
     // pancake STRATA_VERIFY_ECAP=<n> (opt-in, changes the output): host side only (sink_.ecap around run's pool call); the
     // captured graphs do not change, so it costs no new capture
+    /// STRATA_MISS_BUDGET=<b> (opt-in, changes the output; core/miss_budget.hpp): init sets the share, 0 off.  The doorbell then
+    /// publishes the routing weights too, and each pool call gets its rows' (skip_weights).
+    float miss_budget_ = 0.0f;
+    const float* skip_weights(int first_row) const;
+    /// STRATA_STANDIN_LEARN=n / STRATA_STANDIN_APPLY=1 (opt-in, with STRATA_ROUTE_RESIDENT; core/standin_learn.hpp): null, off.
+    /// was: [T][10] the experts the stand-ins replaced; scale: [layers][512], null without _APPLY.  The learner ends first.
+    struct Standin {
+        int32_t *h_was = nullptr, *m_was = nullptr;
+        float *h_scale = nullptr, *m_scale = nullptr;
+        ExpertSource* src = nullptr;
+        std::unique_ptr<StandinLearner> learner;
+        ~Standin();
+    };
+    std::unique_ptr<Standin> standin_;
+    bool standin_init(const ModelGeometry& g, int64_t T, std::string& err);
+    bool publish_all() const { return miss_budget_ > 0.0f || standin_ != nullptr; }   ///< the host reads every row and the weights
     int ecap_ = -1;                        ///< init: the cap per draft row, -1 off
     bool ecap_next_ = false;               ///< set_ecap_window: the next run's draft rows may be capped
+    strata::spec::WindowPolicy wpol_;      ///< STRATA_WINDOW_POLICY (spec/window_policy.hpp, opt-in, changes the output): in place of ecap_, a cap only past the rows the last windows accepted
 #if defined(STRATA_GPU_METAL)
     void* metal_ = nullptr;              ///< the Metal decode window (metal/src/engine/window.cpp): init/run/commit go there
 #endif
@@ -907,6 +937,7 @@ private:
     bool fetch_admit_active_ = false;     ///< STRATA_ADAPT_FETCH active: repeated loop passes cannot trust hits_.d_res
     bool no_pcie_share_ = false;          ///< set_no_pcie_share: --pcie-frac 0 without dynamic PCIe staging
     bool pcie_only_share_ = false;        ///< fixed-placement --pcie-frac 1.0 without adaptive fetch/eviction
+    bool skip_empty_pcie_ = false;        ///< set_skip_empty_pcie
     unsigned long long* d_host_alias_ = nullptr;   ///< device [n_layers * n_expert] pinned host UVA aliases (0 if unpinned)
     uint32_t* h_dev_skip_ = nullptr;      ///< mapped host per-step device-skip indicator (1 = device handled step k)
     uint32_t* m_dev_skip_ = nullptr;

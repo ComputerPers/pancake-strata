@@ -140,6 +140,8 @@ void df2_topk(const float* logits, int n, const int32_t* idx_map, int rows, uint
 #else
 void df2_topk(const float* logits, int n, const int32_t* idx_map, int rows, uint32_t* scratch, float* val, int32_t* tok, void* stream);
 #endif
+/// STRATA_DF2_TOPK_REG=1 (default off): df2_topk with its candidates in registers, the same bits.  For tests: 0 / 1 choose the kernels, -1 = the variable.
+void df2_topk_variant(int v);
 
 /// Repack `n_rows` rows of target head (`head_type`: 2=Q4_0, 8=Q8_0, 14=Q6_K) into row-scaled INT8 (out_i8, out_sc).
 /// If `row_ids != nullptr`, gathers rows `row_ids[0..n_rows-1]` from `head_w`; otherwise repacks contiguous `[0..n_rows)`.
@@ -163,6 +165,11 @@ void df2_select(const float* hp, const float* unary, const int32_t* tok, const u
                 const int32_t* anchor_tok, int32_t* out_tok, float* out_prob, void* stream, bool cb_q4 = false);
 void df2_select(const float* hp, const float* unary, const int32_t* tok, const uint16_t* pred_cb, const uint16_t* succ_cb, int rank, int rows,
                 const int32_t* anchor_tok, int32_t* out_tok, float* out_prob, void* stream, bool cb_q4, float* pair_scratch);
+/// STRATA_DF2_COUPLED (AlligatorDan): df2_select's pair path with row i's pick drawn by core/coupled_draft.hpp's df2_coupled_pick, counter
+/// *pos0 + i (the verify row that checks it).  `meta`: that function's 8 device ints; meta[6] = 0 takes df2_select's own argmax walk.
+void df2_select_coupled(const float* hp, const float* unary, const int32_t* tok, const uint16_t* pred_cb, const uint16_t* succ_cb, int rank, int rows,
+                        const int32_t* anchor_tok, const int32_t* pos0, const int32_t* meta, int32_t* out_tok, float* out_prob, void* stream,
+                        bool cb_q4, float* pair_scratch);
 
 /// The verify window's tap: out[r][d] = mean over the hc streams c of (R[r][c][d] + bo[r][d] * 2 * sigmoid(inject[r][c] / hc)) - the layer output with
 /// its pending FFN write (gr_write) applied, averaged over the streams.  R rows are `R_stride` floats apart, bo rows `bo_stride`, inject rows

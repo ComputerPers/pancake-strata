@@ -22,8 +22,10 @@
 #include <hip/hip_fp16.h>
 #include <hip/hip_bfloat16.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include "strata/kernels/gfx_arch.hpp"
+#include "strata/prefill/pf_tilesel.hpp"
 #if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
 #include "strata/kernels/hip_unsloth_wmma.hpp"
 #endif
@@ -700,8 +702,20 @@ bool strata_pf_gemm_f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t 
     return strata_pf_gemm_f16_ld(X, K, W, K, Y, T, N, K, ldy, beta, stream);
 }
 
-bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, int64_t ldw, float* Y, int64_t T,
-                           int64_t N, int64_t K, int64_t ldy, float beta, void* stream) {
+// STRATA_PF_TILESEL=1 (default off): the 128 x 128 tile where the last wave of the 128 x 256 launch would be mostly empty.  Both
+// kernels give every accumulator the same WMMAs in the same k order, so the bits are the same.
+static bool pf_tilesel_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("STRATA_PF_TILESEL");
+        const bool yes = v != nullptr && v[0] == '1' && v[1] == '\0';
+        if (yes) std::fprintf(stderr, "strata prefill: STRATA_PF_TILESEL=1: dense WMMA products take 128 x 128 tiles where the wave model says at least 3 %% less (the same bits)\n");
+        return yes;
+    }();
+    return on;
+}
+
+static bool pf_gemm_f16_ld_impl(const uint16_t* X, int64_t ldx, const uint16_t* W, int64_t ldw, float* Y, int64_t T,
+                                int64_t N, int64_t K, int64_t ldy, float beta, void* stream, bool tilesel) {
     // #9039 piece 11 (STRATA_PF_GEMM_MIN_N, default 512, opt-in down to 32): allow narrow WMMA GEMMs (router, etc.).
     static const int64_t min_n = [] {
         const char* v = std::getenv("STRATA_PF_GEMM_MIN_N");
@@ -725,7 +739,11 @@ bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, in
     const int64_t mt = (T + pfg::BM - 1) / pfg::BM;
     // STRATA_PF_BK64=0: the BK 32 kernel for the wide shapes too (the A/B; the same bits)
     static const bool bk64 = [] { const char* v = std::getenv("STRATA_PF_BK64"); return !v || v[0] != '0'; }();
-    if (N >= 1024 && bk64 && K % 64 == 0) {
+    if (tilesel && N >= 1024 && bk64 && K % 64 == 0 && strata::prefill::pf_tile128_cheaper(mt, N)) {
+        const unsigned grid = (unsigned) (mt * ((N + 127) / 128));
+        pfg::kernel<128, 32><<<grid, 256, 0, s>>>((const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) K,
+                                                  (int) ldy, acc, (int) ldx, (int) ldw);
+    } else if (N >= 1024 && bk64 && K % 64 == 0) {
         const unsigned grid = (unsigned) (mt * ((N + 255) / 256));
         pfg::kernel_bk64<<<grid, 256, 0, s>>>((const _Float16*) X, (const _Float16*) W, Y, (int) T, (int) N, (int) K,
                                               (int) ldy, acc, (int) ldx, (int) ldw);
@@ -741,6 +759,15 @@ bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, in
     return hipGetLastError() == hipSuccess;
 }
 
+bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, int64_t ldw, float* Y, int64_t T,
+                           int64_t N, int64_t K, int64_t ldy, float beta, void* stream) {
+    return pf_gemm_f16_ld_impl(X, ldx, W, ldw, Y, T, N, K, ldy, beta, stream, pf_tilesel_on());
+}
+bool strata_pf_gemm_f16_ld_tiles(const uint16_t* X, int64_t ldx, const uint16_t* W, int64_t ldw, float* Y, int64_t T,
+                                 int64_t N, int64_t K, int64_t ldy, float beta, void* stream, bool tilesel) {
+    return pf_gemm_f16_ld_impl(X, ldx, W, ldw, Y, T, N, K, ldy, beta, stream, tilesel);
+}
+
 #else
 // Non-GFX11 compilation fallback (forwards to RDNA4 gfx12 Wave32 WMMA when built with HIP)
 bool strata_pf_gemm_f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
@@ -751,6 +778,10 @@ bool strata_pf_gemm_f16(const uint16_t* X, const uint16_t* W, float* Y, int64_t 
     (void) X; (void) W; (void) Y; (void) T; (void) N; (void) K; (void) ldy; (void) beta; (void) stream;
     return false;
 #endif
+}
+bool strata_pf_gemm_f16_ld_tiles(const uint16_t* X, int64_t ldx, const uint16_t* W, int64_t ldw, float* Y, int64_t T,
+                                 int64_t N, int64_t K, int64_t ldy, float beta, void* stream, bool) {
+    return strata_pf_gemm_f16_ld(X, ldx, W, ldw, Y, T, N, K, ldy, beta, stream);
 }
 bool strata_pf_gemm_f16_ld(const uint16_t* X, int64_t ldx, const uint16_t* W, int64_t ldw, float* Y, int64_t T,
                            int64_t N, int64_t K, int64_t ldy, float beta, void* stream) {

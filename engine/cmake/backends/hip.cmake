@@ -97,6 +97,9 @@ macro(strata_hip_prompt_tests)
     # the same binary on F16 weights (gfx11: the covered formats take moe_f16_kq.cu / native_f16_kernel; elsewhere it is the default run again)
     add_test(NAME hip_prefill_fused_iq_f16 COMMAND hip_prefill_fused_iq)
     set_tests_properties(hip_prefill_fused_iq_f16 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "STRATA_PF_F16=1;STRATA_PF_F16_KQ=1")
+    # STRATA_NH_TILE=192 / 256 (gfx11, opt-in): native_h11p_kernel's tile groups bit for bit against its 128-token pair (FP32 and FP16 down rows, H), row by row in pair order
+    add_test(NAME hip_prefill_fused_iq_nh_tile COMMAND hip_prefill_fused_iq --no-timing)
+    set_tests_properties(hip_prefill_fused_iq_nh_tile PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900 ENVIRONMENT "STRATA_PF_F16=2;STRATA_TEST_NH_TILE=1")
     # STRATA_XTX_Q4_PF (RX 7900 XTX / XT, opt-in): the K-quant pairs on native_h11p_kernel (fp16) and native_w11_kernel (int8).  The K-quant downs need the
     # q4_lite geometry (n_ff % 256 == 0); a card the switch refuses runs the default test again
     foreach(_xtx_pf fp16 int8)

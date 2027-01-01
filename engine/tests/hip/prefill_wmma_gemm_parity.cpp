@@ -5,6 +5,7 @@
 
 #include "wmma_gemm.h"
 #include "strata/kernels/gfx_arch.hpp"
+#include "strata/prefill/pf_tilesel.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -255,6 +256,52 @@ CaseStatus run_gemm_case(DeviceBuffer& dx, DeviceBuffer& dw, DeviceBuffer& dy,
     return CaseStatus::Passed;
 }
 
+// STRATA_PF_TILESEL: the 128 x 128 tile must give the bytes of the 128 x 256 one.  Random FP16 values (not the exact grid above: another
+// order of the sums would show); the whole buffer is compared, padding and guard floats included.
+size_t run_tilesel(hipStream_t stream, size_t& compared) {
+    struct Shape { int64_t T, N, K, ldx, ldw, ldy; float beta; };
+    const Shape shapes[] = {
+        {2200, 2560, 256, 320, 256, 2560, 0.0f},
+        {2200, 2560, 256, 256, 256, 2564, 1.0f},
+        {2170, 2500, 128, 128, 192, 2503, 1.0f},   // neither a tile multiple
+    };
+    std::mt19937 rng(0x9f6a11u);
+    std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+    size_t failures = 0;
+    for (const Shape& sh : shapes) {
+        if (!strata::prefill::pf_tile128_cheaper((sh.T + 127) / 128, sh.N)) {
+            std::fprintf(stderr, "FAIL: the tile model does not take the test shape T=%ld N=%ld\n", (long) sh.T, (long) sh.N);
+            ++failures;
+            continue;
+        }
+        const size_t xc = (size_t) (sh.T * sh.ldx), wc = (size_t) (sh.N * sh.ldw), yc = (size_t) (sh.T * sh.ldy) + 16;
+        std::vector<uint16_t> x(xc), w(wc);
+        std::vector<float> y0(yc, kSentinel), out[2];
+        for (auto& v : x) v = encode(dist(rng), false);
+        for (auto& v : w) v = encode(dist(rng), false);
+        for (int64_t t = 0; t < sh.T; ++t)
+            for (int64_t n = 0; n < sh.N; ++n) y0[(size_t) (t * sh.ldy + n)] = dist(rng);
+        DeviceBuffer dx(xc * 2), dw(wc * 2), dy(yc * 4);
+        HIP_CHECK(hipMemcpy(dx.p, x.data(), xc * 2, hipMemcpyHostToDevice));
+        HIP_CHECK(hipMemcpy(dw.p, w.data(), wc * 2, hipMemcpyHostToDevice));
+        bool ran = true;
+        for (int v = 0; v < 2; ++v) {
+            HIP_CHECK(hipMemcpy(dy.p, y0.data(), yc * 4, hipMemcpyHostToDevice));
+            ran = strata_pf_gemm_f16_ld_tiles(static_cast<const uint16_t*>(dx.p), sh.ldx, static_cast<const uint16_t*>(dw.p), sh.ldw,
+                                              static_cast<float*>(dy.p), sh.T, sh.N, sh.K, sh.ldy, sh.beta, stream, v == 1) && ran;
+            HIP_CHECK(hipStreamSynchronize(stream));
+            out[v].resize(yc);
+            HIP_CHECK(hipMemcpy(out[v].data(), dy.p, yc * 4, hipMemcpyDeviceToHost));
+        }
+        const bool same = ran && std::memcmp(out[0].data(), out[1].data(), yc * 4) == 0 && std::memcmp(out[0].data(), y0.data(), yc * 4) != 0;
+        std::printf("  STRATA_PF_TILESEL T=%ld N=%ld K=%ld beta=%.0f: %s\n", (long) sh.T, (long) sh.N, (long) sh.K, sh.beta,
+                    same ? "the same bytes" : ran ? "DIFFERENT" : "not launched");
+        ++compared;
+        failures += !same;
+    }
+    return failures;
+}
+
 struct DeclinedShape {
     int64_t T, N, K, ldy;
     float beta;
@@ -291,7 +338,7 @@ int main() {
     DeviceBuffer dw(kMaxWBytes);
     DeviceBuffer dy(kMaxYBytes);
 
-    const std::vector<int64_t> k_t_values = {1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127};
+    const std::vector<int64_t> k_t_values = {1, 9, 12, 14, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127};   // 9 .. 14: STRATA_WMMA_SMALL_T
     const std::vector<int64_t> k_n_values = {16, 17, 32, 48, 64, 65, 127, 256};
     const std::vector<int64_t> k_k_values = {16, 32, 48, 64, 80};
 
@@ -414,6 +461,9 @@ int main() {
             }
         }
     }
+
+    size_t tilesel_compared = 0;
+    failure_count += run_tilesel(stream, tilesel_compared);
 
     HIP_CHECK(hipStreamDestroy(stream));
 

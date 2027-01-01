@@ -32,7 +32,11 @@
 //     many times in one window.
 // A copy that has not landed when its layer is planned is not used, as above.  The router's own picks and weights are
 // never changed; as with the PCIe share, only the processor that computes an expert changes.
+//
+// STRATA_FS_AFFINITY=P (opt-in, either mode): a count table of which experts of layer l + 1 followed those of layer l adds up
+// to P predictions a layer (fs_ring::Affinity).  In ring mode they pass the same gate, as classes of their own.
 #include "strata/core/foresight_ring.hpp"
+#include "strata/core/route_memory.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -87,6 +91,10 @@ struct ForesightSwap {
     static constexpr int16_t kHeld = -2;     ///< `where`: an exchange is moving this expert's bytes, no copy now (#2134)
     static constexpr int32_t kDropped = -2;  ///< Slot::expert: dropped by `hold`, reusable under the same depth rule
 
+    int affinity = 0;                        ///< STRATA_FS_AFFINITY: predictions a layer from the count table; 0 = off
+    fs_ring::Affinity aff;                   ///< (under smu_)
+    uint64_t a_pred = 0, a_right = 0, a_copies = 0;   ///< (under smu_) its predictions, the right ones (ring mode), its copies
+
     // ---- ring mode (under smu_, except `calls`, which the filler also polls)
     int ring = 0;                            ///< STRATA_FS_RING: slots shared by all layers; 0 = slots per layer
     int ring_copies = 2;                     ///< STRATA_FS_RING_COPIES: copies in flight at most
@@ -102,8 +110,16 @@ struct ForesightSwap {
     void layer_begin(int64_t layer);
     /// Ring mode, the pool when it has finished `layer`: score this layer's predictions, then copy the next layer's.
     /// `picks`: [n_tok][k] in mapped memory, written by the GPU, -1 = not written yet; null = none.  The next
-    /// layer_begin sets them to -1 again.
-    void layer_done(ExpertSource* src, int64_t layer, int32_t* picks, int64_t n_tok, int64_t k, const int32_t* host_res);
+    /// layer_begin sets them to -1 again.  `win_pos`, `win_rows`: the whole window, for the route memory (0 rows: not asked).
+    /// `last` is false for a window's first token group: the next layer is predicted once, when both are done.
+    void layer_done(ExpertSource* src, int64_t layer, int32_t* picks, int64_t n_tok, int64_t k, const int32_t* host_res,
+                    int64_t win_pos = 0, int64_t win_rows = 0, bool last = true);
+    RouteMemory* mem = nullptr;              ///< STRATA_ROUTE_MEM: what each position of the context was routed to; null = off
+    uint64_t r_who[fs_ring::kWitnesses][2] = {};   ///< predictions and right ones: router look-ahead, route memory, both
+
+    /// STRATA_FS_AFFINITY, the pool once per layer with the window's distinct experts, after its own `take`s.  The slots per
+    /// layer copy the next layer's experts at once; the ring adds them to the router's picks.
+    void note_layer(ExpertSource* src, int64_t layer, const int32_t* ex, int n, const int32_t* host_res);
 
     /// Allocates the slots on each card and starts the filler.  `card_of_layer[l]` indexes `devices` (CUDA ids).
     bool init(int slots_per_layer, int64_t layers, int64_t experts, const std::vector<int>& card_of_layer,
@@ -141,12 +157,18 @@ private:
         int64_t layer = -1, n_tok = 0, k = 0;
         int32_t* ids = nullptr;
         uint64_t call = 0;
+        int64_t n_mem = 0;                   ///< rows of mem_ids_ (0: the route memory knows nothing)
+        bool split = false;                  ///< the window has two token groups: the copy is read one call later as well
     };
+    int32_t mem_ids_[RouteMemory::kMaxRows * 16];   ///< the route memory's forecast for the layer being selected
     void ring_select_locked(const Picks& p, const int32_t* res_row);
     bool ring_cancel(Slot& sl);
     int64_t list_layer_ = -1;                ///< the layer `list_` predicts
     int list_n_ = 0;
     fs_ring::Pred list_[fs_ring::kMaxPred];
+    int32_t aff_next_[fs_ring::kMaxPred];    ///< STRATA_FS_AFFINITY in ring mode: its experts of layer aff_layer_
+    int aff_n_ = 0;
+    int64_t aff_layer_ = -1;
     int32_t* row_ = nullptr;                 ///< the picks of the last layer_done
     int64_t row_n_ = 0;
     Picks late_;                             ///< (under mu_)
@@ -164,6 +186,8 @@ ForesightSwap* foresight_swap_from_env(int64_t layers, int64_t experts, const st
                                        const std::vector<int>& devices, int auto_slots = 0, int auto_budget = 32,
                                        int auto_depth = 4, bool auto_wait_inflight = false);
 
+/// STRATA_FS_AFFINITY, 0 = off.
+int foresight_affinity();
 /// STRATA_FS_RING, 0 = off.
 int foresight_ring_slots();
 /// Ring mode with the slots STRATA_FS_RING asks for; nullptr (and a line that says why) when they cannot be had.

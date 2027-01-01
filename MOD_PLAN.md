@@ -13,20 +13,24 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 - pancake-0247 stays stopped, also at the end. This replaces every older line that wants the test install running.
 - After the ports: look for what was forgotten and update this plan. Done here.
 
-**Where it stands.** One branch, `port-options-0248`, takes everything and becomes ONE pull request to the fork's main. In it so far: the options of the audit, Agnes 3.1 Flash (replaces fork PR 43), the MI50 fix (PR 45, merged), eight old untested switches, DPP_SHFL, SELECT_WMMA_F16, IQ_DOWN_SUB8, the expert tier part, the host and session part, `STRATA_DRAFT_VFILE`. Everything new is off by default. Built and tested up to the tier part: both builds link, 26 of 26 host tests pass, the fused prompt test and the row kernels pass. The host part and `STRATA_DRAFT_VFILE` came after that build and are not built yet. `native_grouped_parity` fails with the same 18 pairs in upstream's own base: an old fault, not from the ports, cause open.
+**Where it stands.** All six port parts are written and joined on `port-options-0248`, which becomes ONE pull request to the fork's main: expert tier, host and sessions, server, kernels, other authors' code, December. With them the options of the audit, Agnes 3.1 Flash (replaces fork PR 43) and the earlier small ports. Everything new is off by default. One line for each option with its old figure: bench/pancake/OPTIONS.md. Register, ledger and credits hold all of them.
+
+Checks on 2027-01-01, no speed figures: Flash-Next build 62 of 64 tests. The two others are `hip_gdn_rec_head` with `STRATA_GDN_PP=3`, known since 12-31. Python: 351 test files, 12 fail, the same 12 as on main. Qwen4 build 29 of 33, the build with the three compile options 11 of 13; what fails was known before or sits in code the ports do not touch (T-2521). A real save and restore is exact with the session switches off and on, only SNAP_STATE_F16_DISK changes the answer, as declared (T-2522).
 
 **Forgotten, found in this check**
-1. The branch audit skipped the branches of 12-29 to 12-31. Being ported now (`port-rest-dec`): DRAFT_VFILE_CURSOR, COPY_LANE, ROUTE_MEM, FS_RING_ROUTER, ARENA_LOCK_FIRST, ARENA_PIN_SLICE_MIB, PCIE_RECALIB, WARM_JOIN, VRAM_LIMIT_MIB, IQ256_GEMM, PF_CVEC_FUSE_TOK, GDN_REC_XOR, WMMA_SMALL_T, HIP_GFX11_DPP, PCIE_SKIP_EMPTY, MTP_LOOKUP_HOLD, EXPERT_GFX11. TOOL_GUARD needs no port: main has the fuller `--grammar on`.
-2. VOID, not negative: GDN_REC_XOR and WMMA_SMALL_T never engaged in T-2469. They need a real run.
-3. Upstream #12802 got a CUDA report on 12-31 (RTX 4070): the tier reset slows stock 0.2.48 there too, and switching it off cures it. It supports the PR. Answer it, then decide on leaving Draft.
+1. The branch audit skipped the branches of 12-29 to 12-31. Ported on 2027-01-01 (`port-rest-dec`): DRAFT_VFILE_CURSOR, COPY_LANE, ROUTE_MEM, FS_RING_ROUTER, ARENA_LOCK_FIRST, ARENA_PIN_SLICE_MIB, PCIE_RECALIB, WARM_JOIN, VRAM_LIMIT_MIB, IQ256_GEMM, PF_CVEC_FUSE_TOK, GDN_REC_XOR, WMMA_SMALL_T, PCIE_SKIP_EMPTY. MTP_LOOKUP_HOLD, HIP_GFX11_DPP and EXPERT_GFX11 are covered by newer switches (MTP_LOOKUP_SKIP, HIP_DPP_SHFL, HIP_IQ_DOWN_SUB8). TOOL_GUARD needs no port: main has the fuller `--grammar on`.
+2. VOID, not negative: GDN_REC_XOR and WMMA_SMALL_T never engaged in T-2469. Cause found: GDN_CHUNKED=2 takes every chunk of 64 tokens or more first, and prompt pieces of up to `--short-read` tokens (64) never reach the matrix cores. They need a real run with `STRATA_GDN_CHUNKED=0` and with `--short-read 8`; the log now says whether they ran.
+3. Upstream #12802: answered on 2027-01-01, the CUDA compile is shown, now ready for review.
 4. The data comments for other authors are not posted. #12090 and #9039 are closed by now, so #12694, #12660, #12026, #10818 and #10778 come first; on the closed ones only if a comment still helps their author.
 5. Fork PR 35 (Q4_K fused pair) waits for its deciding run.
 6. perf_guard has no stored Qwen4 baseline for 0.2.48. By the owner's rule nothing is run just for that: take it from the final tuning runs.
 7. The quality of several lossy options was never checked (list in step 4).
 8. `STRATA_PLE_SLICES` was left out by judgement, not by a measurement.
+9. PF_BK64_SMALL_TILES was flat in T-2468, but T-2462 had +13.7 to +14.3 % in prompts with few other switches on. Try it in the final tuning.
+10. Second check, 2027-01-01, every switch and command-line option of all old branches and archive tags against the merged code: no command-line option is missing. Not looked at before: the archive tag `archive/claude-20261111-headbig` (Junjie Li, about 130 switches, most of them for two GPUs or NVIDIA), and a few of our own without a written reason (EDIT_OLDSTRING_CHECK, EXTERNALIZE_*, TEST_BEFORE_DONE, POOL_SMALL_*, POOL_DEP_Q2, FS_RING_PACE / INPUT / STATS). Being looked through now; what fits one RX 7900 XT comes in as a second pull request (`port-rest-jl`).
 
 **Work, in this order**
-1. Finish the ports: kernels (`port-rest-kern`), server (`-serve`), other authors' code (`-ext`), December (`-dec`). Merge, register, ledger, SETTINGS.md, credits.
+1. DONE: the ports, register, ledger, SETTINGS.md, credits.
 2. Build, host tests, GPU parity tests: route_prior, route_resident and every new kernel. A real save and restore with the session switches off, then on. Then the ONE pull request, merge, close PR 43.
 3. Checks that were stopped for the ports: MTP_SAMPLED fix (then its upstream PR), INK_DEC_FUSE (equal bits, then upstream in two parts), message boundary, INK_LOOKUP, parity for other authors, the SUFFIX_V3 text check (then a PR for the HIP default).
 4. Quality, 48 prompts or KL, only for lossy options with a gain: EXPERTS_USED K=7 / K=6, INK_Q8_TRUNK, the route prior guards, DF2_COUPLED if it gains.
@@ -35,7 +39,7 @@ This file is the ONE status / decision / queue document. Layout (consolidated 20
 7. The same levels on the other models, Agnes included. Then Agnes DFlash2 (taps moved by 8), vision, catalog entry. Mistral 5 Nano last of all.
 8. Clean-up, once main holds everything: ask the owner once about turning the old own branches into archive tags. Archive tags and the KEEP branches stay.
 
-**Upstream.** 17 pull requests are open, all without conflicts; #12802 and #12764 are Draft until a CUDA build is checked. Nothing is waiting for an answer from us except #12802.
+**Upstream.** 17 pull requests are open, all without conflicts; #12764 is Draft until a CUDA build is checked. Nothing is waiting for an answer from us.
 
 **Waits for the owner, not urgent:** BIOS power limits, the password change, the dependency updates, local paths in the public fork.
 

@@ -119,6 +119,56 @@ def probe(exe: str | None, args: list, cfg: dict | None = None, timeout: float =
     return _PROBES[key]
 
 
+def dspark_requested(env) -> bool:
+    return str(env.get("STRATA_INK_DSPARK") or "").strip().lower() not in ("", "0", "off", "false", "none")
+
+
+def dspark_optin(cfg: dict, env=None) -> Path | None:
+    """STRATA_INK_DSPARK (off by default): draft Inkling-2-Mini with DSpark instead of DFlash 2.  A path: that drafter file when it exists.  1, on or true: the
+    model's own mtp.safetensors beside the model, else the Unsloth DSpark GGUF beside it.  None when off or when no file is found."""
+    from strata_control import inkling_family
+    env = os.environ if env is None else env
+    raw = str(env.get("STRATA_INK_DSPARK") or "").strip()
+    if not dspark_requested(env):
+        return None
+    if raw.lower() not in ("1", "on", "true"):
+        p = Path(raw)
+        return p if p.is_file() else None
+    model = model_of(cfg)
+    if not model:
+        return None
+    for name in (inkling_family.MTP_FILE, inkling_family.DSPARK_GGUF_FILE):
+        p = Path(str(model)).parent / name
+        if p.is_file():
+            return p
+    return None
+
+
+def dspark_plan(cfg: dict, args: list) -> tuple[Path | None, str]:
+    """(the DSpark file this start drafts with, or None; why not).  `args`: the start's own and the person's arguments.  The environment is the start's: the
+    process's and the run config's "env"."""
+    env = {**os.environ, **{str(k): str(v) for k, v in (cfg.get("env") or {}).items()}}
+    if not dspark_requested(env):
+        return None, ""
+    if "--draft" in args or "--dspark" in args:
+        return None, "the arguments already name a drafting mode or a drafter file"
+    other = str(env.get("STRATA_INK_DRAFTER") or "").strip().lower()
+    if other not in ("", "dspark"):
+        return None, f"STRATA_INK_DRAFTER={other} asks for another drafter"
+    path = dspark_optin(cfg, env)
+    if path is None:
+        return None, "no DSpark drafter file was found (a path, or mtp.safetensors / the Q8_0 GGUF beside the model)"
+    return path, ""
+
+
+def with_dspark_env(cfg: dict, env: dict) -> dict:
+    """STRATA_INK_DRAFTER=dspark in the engine's environment when this start drafts with DSpark: the engine loads a DSpark drafter only when it is asked for by name."""
+    from strata_control import user_args
+    if dspark_plan(cfg, user_args.merge([str(a) for a in cfg.get("args") or []], user_args.capture(cfg)))[0] is not None:
+        env["STRATA_INK_DRAFTER"] = "dspark"
+    return env
+
+
 def drafter_args(cfg: dict, info: dict | None = None) -> list[str]:
     """Drafting is DFlash 2 and nothing else (0.2.23): on only when dflash2.safetensors is beside the model (or STRATA_INK_DFLASH2 names it); without it, `--draft off`."""
     from strata_control import inkling_family
@@ -320,9 +370,16 @@ def engine_args(cfg: dict, exe: str | None = None, *, announce: bool = True) -> 
         if zero:
             args = _strip_flag(args, "--ram-experts-gb")
     wants_images = "--vision" in args
+    dspark, why_not = dspark_plan(cfg, args)                    # STRATA_INK_DSPARK (off by default); child_env adds the engine's name for it
+    if dspark is not None:
+        args += ["--draft", "on", "--dspark", str(dspark)]
+        if announce:
+            print(f"[strata] STRATA_INK_DSPARK: on: drafting with DSpark from {dspark.name} instead of DFlash 2", flush=True)
+    elif why_not and announce:
+        print(f"[strata] STRATA_INK_DSPARK is set but not used: {why_not}", flush=True)
     want_draft = wants_drafter(cfg)
     need_draft = "--draft" not in args and want_draft
-    info = probe(exe, args, cfg) if (exe and (wants_images or need_draft)) else None
+    info = probe(exe, args, cfg) if (exe and (wants_images or need_draft or dspark is not None)) else None
     args, info = fit_dspark(args, info, announce)
     if "--draft" not in args and not want_draft:
         args += ["--draft", "off"]

@@ -83,11 +83,68 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
   [6Xkljk8Vj7Tk1k4/Strata](https://github.com/6Xkljk8Vj7Tk1k4/Strata) (commit `752237e19`, MIT).
 - `STRATA_PA_PAIRS` (off by default, changes the output): the prompt attention for two queries at a time is by
   [6Xkljk8Vj7Tk1k4](https://github.com/6Xkljk8Vj7Tk1k4/Strata), commit 0ee261839 (MIT).
+- `STRATA_GR_DOWN_HIP` and `STRATA_GR_UP_HIP` (AMD gfx11, off by default): the Q8_0 hyper-connection kernels are by
+  [AlligatorDan](https://github.com/AlligatorDan/Strata-7900XTX) (Patrick), commit b0c441354 (MIT).
+- `STRATA_DF2_GEMM_WMMA` (AMD gfx11, off by default, changes the output): the DFlash2 drafter's matrix-core GEMM is by
+  [AlligatorDan](https://github.com/AlligatorDan/Strata-7900XTX) (Patrick), commits ec5ae7951 and dd0b97614 (MIT).
+- Coupled sampling of the DFlash2 drafts (`STRATA_DF2_COUPLED`, `STRATA_DF2_COUPLED_MIN_P`; off by default) is adapted from
+  [AlligatorDan](https://github.com/AlligatorDan/Strata-7900XTX) (Patrick), commits 7f141d17a and e9eb8256f (MIT).
+- The loop guard of the server (`STRATA_LOOP_GUARD`, `STRATA_LOOP_GUARD_COLLAPSE_MAX`, `STRATA_PROMPT_MEMO`; off by default,
+  changes the output when a reply loops) is ported from [Project Maya](https://github.com/mw00/project-maya), v1.1.56, commit
+  7bf15ac (MIT, Peasant Smith and the Project Maya contributors); licence text: `notices/PROJECT-MAYA-MIT.txt`.
 - The joined decode and draft launches for AMD RDNA3 (`STRATA_XTX_FUSE`, `STRATA_GUMBEL_FAST`) are ported from
   [routhjim/Strata](https://github.com/routhjim/Strata), branch `xtx-qwen4` (MIT).
 - `STRATA_MTP_LOOKUP_SKIP`, no MTP draft before a prompt-lookup window: the idea is from
   [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/856) (MIT), no code taken.
 - `STRATA_SH_Q8_REUSE` on HIP: from [Alon-W/Strata](https://github.com/Alon-W/Strata) (commit `6a705feba`, MIT).
+- Saving a checkpoint where a prompt leaves a kept conversation (`STRATA_FORK_CKPT`) follows
+  [vLLM](https://github.com/vllm-project/vllm) and [SGLang](https://github.com/sgl-project/sglang) (both Apache-2.0). No
+  code was taken.
+- `STRATA_MMVF_ROWS_EXACT`, kernels of the window's own size for verify windows of 5, 6 and 16 tokens: the idea is from
+  [ExLlamaV3](https://github.com/turboderp-org/exllamav3/pull/834) (MIT), no code taken.
+- The opt-in read-ahead of the next layer on AMD cards (`STRATA_L2_PF`,
+  [AMD_HIP.md](AMD_HIP.md#opt-in-read-ahead-of-the-next-layer-strata_l2_pf)) follows the MALL read-ahead of
+  [Gufo](https://github.com/gufo-org/gufo) (MIT, Copyright (c) 2026 gufo contributors); the code is Strata's own.
+- `STRATA_SUFFIX_KEEP`, a prompt-lookup index kept across requests: the idea is from [QEngine](https://github.com/bpx03/QEngine) (MIT) and
+  [Kinetic](https://github.com/Veloresearch/kinetic) (Apache-2.0), no code taken.
+- Locking the experts' memory before it is registered with an AMD GPU (`STRATA_ARENA_LOCK_FIRST`), and the finding that the kernel moving
+  registered memory pauses the GPU, come from [LMCache](https://github.com/LMCache/LMCache/pull/5710) (Apache-2.0). No code was taken.
+- `STRATA_PCIE_RECALIB`, the CPU / PCIe share measured again when the CPU gets slower: the idea is from
+  [Kinetic](https://github.com/Veloresearch/kinetic) (Apache-2.0), no code taken.
+- The opt-in count of the whole card's free VRAM on Linux (`STRATA_VRAM_FREE=device`, `STRATA_VRAM_LIMIT_MIB`) is from
+  [carrotciallo/strata-gfx1100](https://github.com/carrotciallo/strata-gfx1100) (commit `2e4feca98`, MIT).
+- The opt-in `STRATA_WARM_JOIN=1`, which joins the engine's library warm-up thread before `main()` returns (a hang at exit), follows
+  [android-imdad/Carnelian](https://github.com/android-imdad/Carnelian) (commit `5bdd64306`, MIT).
+- The packed CPU rows of `STRATA_IQ256_GEMM` (`engine/src/kernels/cpu/iq_avx2_gemm.inl`) follow the idea of the repacked matrix products in
+  [ik_llama.cpp](https://github.com/ikawrakow/ik_llama.cpp) (MIT); the code and the layout are Strata's own.
+- `STRATA_GDN_REC_XOR` (AMD, off by default): the row-group sum of the prompt's GDN recurrence by XOR shuffles is from
+  [Alon-W/Strata](https://github.com/Alon-W/Strata) (commit `f27fbe690`, MIT).
+- `STRATA_WMMA_SMALL_T` (AMD, off by default): that prompt products of 9 to 14 tokens are worth a kernel of their own is an observation of
+  [llama.cpp PR 34229](https://github.com/ggml-org/llama.cpp/pull/34229) (MIT). No code was taken; the kernel is Strata's.
+- `STRATA_PF_CVEC_FUSE_TOK` (off by default): the control vector inside the one-program hyper-connection write is from
+  [Alon-W/Strata](https://github.com/Alon-W/Strata) (commit `8d9635474`, MIT).
+- Options carried over from pancake's older branches, all off by default. Code of others, MIT unless stated:
+  - `STRATA_ROUTE_PRIOR_PROTECT`: [mandoof1/Strata](https://github.com/mandoof1/Strata), commit 3e0489e118. `STRATA_ROUTE_PRIOR_KEEP_P` and
+    `STRATA_ROUTE_PRIOR_SCOPE`: [zsariboga/Strata](https://github.com/zsariboga/Strata), commit 8d7042ad97.
+  - `STRATA_PREFILL_STANDIN` and the estimate of `STRATA_STANDIN_LEARN`:
+    [sangharshadhyeta/Strata-HotRod](https://github.com/sangharshadhyeta/Strata-HotRod), commits 4e0b5d18dd and 7cf5e8d715.
+  - `STRATA_CAPTURE_BEAT`: [0FL01/Strata](https://github.com/0FL01/Strata), commit d3a7502d. `STRATA_CLASS_POLICY`:
+    [TwoAnts/Strata](https://github.com/TwoAnts/Strata), commit ab6e6edfe8. `STRATA_SESSION_STREAMED` and `STRATA_SESSION_TWO_PASS`:
+    [ElXreno/Strata](https://github.com/ElXreno/Strata), commits 9c18aed118, e7d05ec08, 7efef35d0d and c56e9138e.
+  - `STRATA_Q4_GU_RPW`, `STRATA_Q4_SWIGLU_NOH` and `STRATA_Q4_GU_IQ4XS`: MoFaye, upstream PR #8603.
+  - `STRATA_Q5K_HEAD` and `STRATA_MTP_PROXY`: [basalt](https://github.com/jesdga95/basalt), commit a9468e5c, Copyright (c) 2026 Jesus Gulfo;
+    licence text: `notices/BASALT-MIT.txt`.
+  - The table of `STRATA_MMVQ_WAVE_ROWS`: [phoenixclyde/Strata](https://github.com/phoenixclyde/Strata), commit 5a76830ebd.
+  - `STRATA_TUNE`, `STRATA_CONV_ROUTE` and `STRATA_THINKING_POLICY`: rwkeyes, upstream PRs #5516 and #5512.
+  - `STRATA_CONTEXT_DEDUP`: ContextPilot (University of Edinburgh), commit b4c80327, Apache-2.0; licence text:
+    `notices/CONTEXTPILOT-APACHE-2.0.txt`.
+- Ideas only in the same set, no code taken: `STRATA_TIER_MISS_BUDGET` from HOBBIT ([arXiv 2411.01433](https://arxiv.org/abs/2411.01433)),
+  `STRATA_XATTN` from [arXiv 2503.16428](https://arxiv.org/abs/2503.16428), `STRATA_IQ_LUT_DUP` from FLUTE
+  ([arXiv 2407.10960](https://arxiv.org/abs/2407.10960)), `STRATA_PARK_TTL_S` from Continuum
+  ([arXiv 2511.02230](https://arxiv.org/abs/2511.02230)), `STRATA_ASYNC_COMPACT` from Slipstream, `STRATA_TOOL_SNIP` from ContextSniper,
+  `STRATA_CPU_UNROLL_HINTS` from qwertie/Strataq, `STRATA_DF2_SELQ_REUSE` and `STRATA_DF2_TOPK_REG` from bsorensen110/Strata,
+  `STRATA_HIP_GLOBAL_WEIGHTS` from Lamina, `STRATA_PSI_PARK_PCT` from Speedy C4, `STRATA_SNAP_STATE_F16_DISK` from radiance,
+  `STRATA_PREFILL_TYPING` from Strata-HotRod and `STRATA_INK_DSPARK` from liedwardtw.
 
 ## License
 

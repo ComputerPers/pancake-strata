@@ -151,6 +151,22 @@ source-checkout option for developers, not a way to start the released app.
 - **VRAM budget:** `hipMemGetInfo` on Windows does not subtract what the desktop and other programs hold. The engine lowers
   the free figure by what Windows' video memory budget for the process withholds (logged once). `STRATA_WDDM_BUDGET=0` turns
   that off.
+- **VRAM limit on Linux (opt-in, off by default):** on a card that also drives a desktop, `hipMemGetInfo` on Linux can read
+  more VRAM free than the kernel has, because it does not count what the desktop holds. `--expert-cache auto` can then
+  overfill the card. The author of this switch read 20,428 MiB free where the kernel had 17,933 (RX 7900 XT, ROCm 7; not
+  re-measured here, and not checked on ROCm 10.2). `STRATA_VRAM_FREE=device` counts at most the kernel's free figure for
+  the whole card (`mem_info_vram_total` less `mem_info_vram_used` in sysfs). `STRATA_VRAM_LIMIT_MIB=N` counts at most N MiB,
+  less what HIP counts as used. Both can only lower the figure, and the engine logs the result once. They steer the sizes
+  the engine picks from free VRAM (the expert cache first); they do not make an allocation fail. `--vram-reserve-mib` is
+  kept free inside them. Not for unified-memory chips: the kernel's figure is not read there, and the engine may size the
+  expert cache from system memory instead of the limit. Only what asks through `cudaMemGetInfo` in the `STRATA_ENABLE_HIP`
+  build is lowered (the engine's own sizing). The Inkling 2 and Hy4-Flash HIP runners also call `hipMemGetInfo` directly,
+  their VRAM guard and unified-memory guard among them, and those calls read HIP's figure. The gfx906 build
+  (`STRATA_HIP_GFX906`) has neither switch.
+- **Hang at exit (opt-in, off by default):** `STRATA_WARM_JOIN=1` (the Qwen3.8-Flash-Next build; the Qwen4 build always
+  does it) waits for the hipBLAS warm-up thread when `main()` returns, before the libraries' statics are destroyed.
+  Without it the wait comes after them. A hang at exit was reported on ROCm 10.2; it was not reproduced here, so this is
+  not shown to cure it.
 - **Pinned expert arena (#3431):** the HIP runtime gives each page-locked range of the arena a second address for the GPU, and
   it takes any pointer of the process inside that range for the arena. Through engine 0.1.54 about one start in ten on an RX
   7900 XTX had the engine thread's stack there (the same symptom was reported on an R9700): every long prompt was then read
@@ -238,6 +254,11 @@ ctest --test-dir build-hip --output-on-failure --timeout 60 -E '^(ple_parity|pla
 ```
 
 `ple_parity` needs an external model fixture. `platform_memory_test` needs a memlock limit above the shell's default.
+
+A build option that changes the device code cannot be checked inside one binary. For the decode's expert kernels, build
+`native_grouped_parity` twice and compare what `native_grouped_parity --digest` prints: one hash per format pair, layout and
+`STRATA_EXPDEC` setting, from fixed data. Equal lines mean equal bytes. `-DSTRATA_HIP_DPP_SHFL=ON` is such an option (gfx11, off by
+default): every XOR shuffle becomes a register move in place of a round trip through LDS, which should give the same bits; not measured.
 
 ### Hy4-Flash: experts on multiple AMD GPUs
 
@@ -332,19 +353,43 @@ them in the server config's `env`, or in the shell.
 | `STRATA_HIP_WMMA` | gfx12; gfx11 on request | gfx12 Linux: on with int8 KV. Windows and gfx11: `=1` | QSA prompt attention on the matrix cores. `=0` off; `=auto` takes it for batches of `STRATA_HIP_WMMA_MIN_Q` (64) or more queries, on gfx12 and now also on gfx11 (RX 7000, Strix Halo gfx1151, Radeon 780M); the 64 was measured on the R9700 only. Not bitwise: greedy text can differ from about token 50 on. |
 | `STRATA_PF_FUSED` | gfx12 native IQ packs; integrated gfx11 | gfx12 Linux: on for IQ3_S, IQ3_XXS and Q2_0 gate/up. Integrated gfx11 on Linux (Radeon 780M / 760M gfx1103, 890M / 880M gfx1150, Strix Halo gfx1151): on. IQ2 formats on gfx12, discrete gfx11 and Windows (the Strix Halo on Windows has it in its own set): `=1` | Prompt experts on int8 matrix-core kernels instead of MMQ. `=0` keeps MMQ in a build that has it (the release builds of 0.2.16 and later have none: `=0` there runs the prompt experts on the native int8 kernels, #6251); `STRATA_PF_FUSED_NATIVE=0` keeps MMQ with the flag set. Radeon 780M, Q2_0: prompt x1.30 at 2K tokens and x1.13 at 8K, no change at 300 and 1,000 tokens; forced-token KL against the FP16 path (24 prompts of 2,048 tokens, 64 tokens each) 0.0060 against 0.0054 for MMQ (ratio 1.10, 95% CI 0.93 to 1.37). The 890M / 880M and Strix Halo take it by the same rule and were not run. |
 | `STRATA_SCORES_THREAD` | gfx12, gfx1100 | gfx12: on; gfx1100: `=1` | Exact long-prompt QSA scorer (below). `=0` off. |
+| `STRATA_HIP_IQ_DOWN_SUB8=1` | gfx103x, gfx11, gfx12 with expert mode 7 or 8 (`STRATA_RDNA23=1` or `STRATA_EXP_MODE=8`), IQ2 / IQ3 expert downs at FF 512 (Qwen4-35B-A3B IQ3 packs) | Off | Eight lanes a row instead of sixteen in the expert down kernel; the same sums |
 | `STRATA_SELECT_WMMA=1` | gfx12 | Off | Matrix-core block scorer for the QSA top-k; selects slightly differently |
+| `STRATA_SELECT_WMMA_F16=2` | gfx11, where `STRATA_SELECT_WMMA` acts (prompts from 28,672 tokens) | Off | That scorer on FP16 operands in two parts, three matrix products instead of six; `=1` one part, one product, larger rounding |
 | `STRATA_HC_Q8` | gfx12, gfx11 (RX 7000), gfx1151 | On | 8-bit hyper-connection weights; `=0` restores the bf16 read ([below](#strix-halo-8-bit-hyper-connection-weights-default-on-gfx1151)) |
 | `STRATA_GDN_PP=3` | gfx1100 | Off | The prompt's GDN recurrence and its output norm in one program. **Not the same bits here:** on an RX 7900 XT with ROCm 10.2 the state differs from the reference program (`hip_gdn_rec_head` fails, 2026-12-31), so leave it off. Unset, gfx1100 runs `=2`, the two programs it replaces. Needs `STRATA_GDN_NOY=1`, the default there; `STRATA_GDN_CHUNKED=1` goes first for chunks of 64 tokens and more |
+| `STRATA_GDN_REC_XOR=1` | gfx11, with `STRATA_GDN_PP=2` (the default on a discrete RDNA3 card) | Off | The two-column GDN recurrence of the prompt adds its four row groups by two XOR shuffles in place of four shuffles by index. Other last bits. Not used for a chunk of 64 tokens or more while `STRATA_GDN_CHUNKED` is on, nor with `STRATA_GDN_PP=3`: the engine log says which program ran. Not measured (an earlier run had `STRATA_GDN_CHUNKED=2` set, so it never ran). |
+| `STRATA_WMMA_SMALL_T=1` | gfx11, gfx12 | Off | Prompt products of 9 to 14 tokens on the matrix cores in place of hipBLASLt. Other last bits. **It seldom acts:** a new piece of up to `--short-read` tokens (64) is read by the verify windows, so only the last chunk of a longer prompt can be this short, or a short piece with `--short-read 8`. The engine log says when the first product ran. Not measured |
 | `STRATA_SELECT_PICK=1` | gfx1100 | Off | A prompt's block selection from FP16 estimates of every block and exact scores of the few that an error bound leaves open. **Not exact when scores are nearly equal:** `hip_select_pick` fails that case on an RX 7900 XT with ROCm 10.2 (200 of 333 queries, 2026-12-31), every other case gives the cells of the FP32 scorer. Leave it off. For reads of 32 tokens or more over more than 512 blocks (2,048 tokens), resident indexer keys only. From 28,672 tokens on the default scorer there is `STRATA_SELECT_WMMA`'s, which picks slightly different cells, so long prompts can give another text |
 | `STRATA_GDN_CHUNKED=1` | gfx11 | Off | Chunked prompt GDN (next section) |
 | `STRATA_PA_PAIRS=1` | gfx1100 | Off | QSA prompt attention for two queries at a time, Qwen4-35B-A3B with int8 KV ([below](#opt-in-prompt-attention-for-two-queries-at-a-time-strata_pa_pairs1)). Changes the output bits |
 | `STRATA_PF_GEMM`, `STRATA_PF_PAD` | gfx11 only | Off | RDNA4 runs neither; the engine does not pad where no kernel reads the stride |
 | `STRATA_INK_DEC_FUSE=31` | gfx11, Inkling-2-Mini | Off | Fewer kernel launches in a decode step, the same output bits. RX 7900 XT, 0.2.41: decode 61.2 -> 64.4 tok/s after 4K tokens, 46.8 -> 48.7 after 32K |
+| `STRATA_RDNA_UNR=1` | gfx11, gfx12, where the RDNA dense decode kernels run (`STRATA_RDNA23=1`, `STRATA_RDNA_Q6K=1`) | Off | Other loop unroll counts for the Q4_K, Q5_K, Q6_K, IQ4_XS and IQ3_S products of a decode step, chosen per format and window width; `=2` uses 2 everywhere. The same output bits. In a kernel benchmark on an RX 7900 XT products of 1 to 4 rows ran up to 61% faster; no end-to-end run yet |
+| `STRATA_INK_LOOKUP=4` | Inkling-2-Mini, every backend | Off | Drafts from text that is already in the conversation, for edits; `STRATA_INK_LOOKUP_MAX` (1 to 7, default 6) caps a window. Every token is still checked by the model. An edit was 17% faster in one screen, just above its noise |
 | `STRATA_HIP_ROUTER_OLD=1` | all HIP | Off | Run the portable MoE router kernel instead of the fast one |
 | `STRATA_PREFILL_WARM=0` | all | On | Turn off the warm-up BF16 and FP16 products run while the expert arena loads |
 | `STRATA_HIP_QUEUE_PRIME=0` | gfx1200, gfx1201, Linux | On | Turn off the ordered opening of two GPU queues at start (it avoids slow starts) |
 | `STRATA_PLE_AUTO_RAM=0` | all | On where the RAM fits | Keep the n-gram table in RAM when `--ple-io` was not given (RDNA4: 8K prompt +22.5%, see [RDNA4](#rdna4-gfx1201)); `=0` keeps the direct reads |
 | `STRATA_TOPK_OLD=1`, `STRATA_TOPK_STREAM=0` | HIP | Off | Run the original top-k kernel, or the register kernel in the 90K-135K band |
+
+### Opt-in read-ahead of the next layer (`STRATA_L2_PF`)
+
+While the card finishes one layer, a small kernel on a side stream can already read the first weights of the next layer, so
+that they are in the L2 and the Infinity Cache when that layer starts. On NVIDIA cards `STRATA_L2_PF` does this with prefetch
+hints. AMD cards have no such hint, so the kernel loads the bytes and drops them. It changes no value.
+
+| Setting | Effect on RDNA cards |
+| --- | --- |
+| `STRATA_L2_PF=1` | Reads ahead while the window waits for experts that run on the CPU |
+| `STRATA_L2_PF=2` | The same, and also after the experts of a layer whose experts are all in VRAM |
+| `STRATA_L2_PF_MIB=n` | Reads only the first n MiB of the layer (`0`: all of it). Unset: 2 with `STRATA_L2_PF=2`, all of it with `=1` |
+| `STRATA_L2_PF_BLOCKS=n` | Work groups of the kernel, 1 to 64 (40 on AMD) |
+
+It needs the side stream, `STRATA_SH_STREAM=1`, which is off by default on most AMD cards and can itself cost speed: compare
+against a run with `STRATA_SH_STREAM=1` alone as well as against your normal settings. It is off unless you set it, is not
+built for gfx906, and no speed has been measured for it yet. [Gufo](https://github.com/gufo-org/gufo), where the idea comes
+from, reports losses when more than about 2 MiB is read or when the memory is already busy.
 
 ### Opt-in in-place Q8_0 packing (`STRATA_Q8_INPLACE=1`)
 

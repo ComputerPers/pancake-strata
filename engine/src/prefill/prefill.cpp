@@ -91,6 +91,7 @@
 #include "strata/core/layout.hpp"
 #include "strata/kernels/cpu/expert.hpp"
 #include "strata/kernels/native_qsa.hpp"
+#include "strata/kernels/native_router.hpp"
 #include "strata/kernels/cpu/native_expert.hpp"
 #include "strata/kernels/cpu/kq_avx512.hpp"
 #include "strata/kernels/cpu/pool.hpp"
@@ -276,6 +277,8 @@ bool p1a_used() { return false; }
 bool p1a_takes_pair(int, int) { return false; }
 bool h11p_wanted() { return false; }
 bool h11p_takes_pair(int, int) { return false; }
+void h11p_test_tile(int) {}
+int h11p_tile_tokens(int, int) { return 128; }
 void hadamard128_rows(float*, int64_t, int64_t, const float*, void*) {}
 }  // namespace strata::prefill::fused
 namespace strata::prefill::fp4_tc {
@@ -1435,6 +1438,12 @@ inline bool cvec_fuse() {
     static const bool v = [] { const char* e = std::getenv("STRATA_CVEC_FUSE"); return e && e[0] == '1'; }();
     return v;
 }
+// STRATA_PF_CVEC_FUSE_TOK=1 (opt-in, with STRATA_CVEC_FUSE=1; default off): a steered layer's write also takes the
+// MoE combine and the next half's HC inject (fork Alon-W/Strata 8d9635474).  Off: the steered write as before.
+inline bool cvec_fuse_tok() {
+    static const bool v = [] { const char* e = std::getenv("STRATA_PF_CVEC_FUSE_TOK"); return e && e[0] == '1'; }();
+    return v;
+}
 // S23 (opt-in STRATA_PF_PAD=1 with STRATA_PF_GEMM=1): the FP16 activations of the two K 6144 projections (ssm_out's
 // y_h, attn_output's attn_h) with row stride 6144 + 64, so the GEMM's rows do not camp on the memory channels (the
 // 4 KB-multiple stride; Gemm::native pads the weight the same way).  Same bits.
@@ -1460,6 +1469,29 @@ constexpr int64_t ZV_PAD = 64;
 inline bool gr_unfused() {
     static const bool v = [] { const char* e = std::getenv("STRATA_GR_UNFUSED"); return e && e[0] == '1'; }();
     return v;
+}
+// STRATA_PF_CVEC_FUSE_TOK says once whether it can act: it only lets a steered layer join two fusions that have their own switches (off by default on Radeon RX cards).
+inline void cvec_fuse_tok_note(bool lo_parts) {
+    if (!cvec_fuse_tok()) return;
+    static std::atomic<bool> said{false};
+    if (said.exchange(true)) return;
+#if !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL)
+    const bool comb = pf_fuse_combine_write_on(), inj = pf_fuse_inject_mode() > 0 && !pf_hcdown();
+    const char* off = !strata::kernels::cvec().loaded() ? "no control vector is loaded"
+                      : !cvec_fuse()                    ? "it needs STRATA_CVEC_FUSE=1"
+                      : gr_unfused() || lo_parts        ? "this run keeps the hyper-connection writes apart"
+                      : !comb && !inj                   ? "it needs STRATA_PF_FUSE_COMBINE_WRITE=1, or STRATA_PF_FUSE_INJECT=1 without STRATA_PF_HCDOWN"
+                                                        : nullptr;
+    if (off == nullptr) {
+        std::fprintf(stderr, "strata prefill: STRATA_PF_CVEC_FUSE_TOK=1: a steered layer's write also takes %s (chunks of 64 tokens or more; other last bits)\n",
+                     comb && inj ? "the MoE combine and the next half's inject" : comb ? "the MoE combine" : "the next half's inject");
+        return;
+    }
+#else
+    (void) lo_parts;
+    const char* off = "not in this build";
+#endif
+    std::fprintf(stderr, "strata prefill: STRATA_PF_CVEC_FUSE_TOK: off (%s)\n", off);
 }
 
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -2000,7 +2032,65 @@ struct PrefillWarmer {
     }
 };
 
+namespace {
+/// STRATA_PREFILL_STANDIN=1 (opt-in, changes the output): the decode's STRATA_ROUTE_RESIDENT rule on every prompt chunk's top-10, before
+/// the picks are counted, grouped and read: a missed expert at rank lo..hi gives way to the best resident one within `margin` logits, so
+/// the prompt reads fewer experts from RAM.  Margin and ranks are the decode's (STRATA_ROUTE_RESIDENT, _RANKS); without them it is off.
+struct PrefillStandin {
+    float margin = 0.0f;
+    int lo = 6, hi = 9;
+    int32_t *host = nullptr, *dev = nullptr;   // the residency table: one layer's row is uploaded before its picks change
+    PrefillStandin() = default;
+    PrefillStandin(const PrefillStandin&) = delete;
+    PrefillStandin& operator=(const PrefillStandin&) = delete;
+    ~PrefillStandin() {
+        if (host != nullptr) cudaFreeHost(host);
+        if (dev != nullptr) cudaFree(dev);
+    }
+    void init(int64_t n_layers, bool residency, bool stream) {
+        const char* w = std::getenv("STRATA_PREFILL_STANDIN");
+        if (dev != nullptr || w == nullptr || std::atoi(w) == 0) return;
+        if (const char* v = std::getenv("STRATA_ROUTE_RESIDENT")) margin = (float) std::atof(v);
+        if (const char* v = std::getenv("STRATA_ROUTE_RESIDENT_RANKS")) std::sscanf(v, "%d-%d", &lo, &hi);
+        lo = std::max(lo, 0);
+        const char* off = NE != 512 || K != 10   ? "it needs a model with 512 experts, 10 a token"
+                          : !(margin > 0.0f)     ? "it needs STRATA_ROUTE_RESIDENT=<margin in logits> above 0; without it nothing changes"
+                          : !residency || !stream ? "no expert is in the GPU cache" : nullptr;
+        const size_t n = (size_t) (n_layers * NE);
+        if (off == nullptr && (cudaMallocHost((void**) &host, n * sizeof(int32_t)) != cudaSuccess ||
+                               cudaMalloc((void**) &dev, n * sizeof(int32_t)) != cudaSuccess)) {
+            (void) cudaGetLastError();
+            off = "its table could not be allocated";
+        }
+        if (off != nullptr) margin = 0.0f;
+        static bool said = false;
+        if (!said && off != nullptr) std::fprintf(stderr, "strata prefill: STRATA_PREFILL_STANDIN: off: %s\n", off);
+        else if (!said) std::fprintf(stderr, "strata prefill: STRATA_PREFILL_STANDIN=1 (lossy: changes the output): a prompt token's missed experts at ranks %d-%d "
+                                             "give way to one in the GPU cache within %g logits (STRATA_ROUTE_RESIDENT)\n", lo, hi, (double) margin);
+        said = true;
+    }
+    /// The picks of T tokens of layer l, in place.  host_res: the live residency table.
+    bool apply(const float* logits, int32_t* ids, float* weights, int64_t T, int64_t l, const int32_t* host_res, cudaStream_t cs, std::string& err) {
+        if (!(margin > 0.0f) || host_res == nullptr || T < 1) return true;
+        const int32_t* row = host_res + (size_t) (l * NE);
+        int64_t res = 0;
+        for (int64_t e = 0; e < NE; ++e) res += row[e] >= 0;
+        if (res == 0 || res == NE) return true;   // nothing to take, or nothing missed
+        std::memcpy(host + (size_t) (l * NE), row, (size_t) NE * sizeof(int32_t));
+        if (cudaMemcpyAsync(dev + (size_t) (l * NE), host + (size_t) (l * NE), (size_t) NE * sizeof(int32_t), cudaMemcpyHostToDevice, cs) != cudaSuccess) {
+            err = std::string("prefill stand-ins: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+        try {
+            strata::kernels::native_route_resident(logits, ids, weights, dev + (size_t) (l * NE), (int) T, margin, lo, hi, nullptr, cs);
+        } catch (const std::exception& e) { err = "prefill stand-ins: " + std::string(e.what()); return false; }
+        return true;
+    }
+};
+}  // namespace
+
 struct Prefill::Impl {
+    PrefillStandin standin;   // STRATA_PREFILL_STANDIN
     operations::SelectorOp selector_op{};
 #if defined(STRATA_MOE_PROVIDER) && STRATA_MOE_PROVIDER
     operations::PrefillSchedule schedule{};
@@ -3220,6 +3310,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
 #endif
     m.wt = &wt; m.g = &g; m.ss = &ss; m.src = src; m.cache = cache; m.host_res = host_res;
     m.T = chunk; m.cs = (cudaStream_t) stream; m.stats = &stats_;
+    m.standin.init(g.n_layers, host_res != nullptr && cache != nullptr, stream != nullptr);   // STRATA_PREFILL_STANDIN
     m.routed_upload=prefill_policy_.routed;
     m.selector_op=selector_op_;
     m.upload_depth=prefill_policy_.depth;
@@ -6859,6 +6950,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
              (size_t) T * (size_t) D * sizeof(uint16_t));
         uint8_t* const xn_fp8_ptr = reinterpret_cast<uint8_t*>(m.xn16);
         uint8_t* const xn_sf_ptr = xn_fp8_ptr + xn_fp8_sf_off;
+        cvec_fuse_tok_note(m.xn16_lo != nullptr);
         bool r16_live = false;
         static const int hc_upmix_check_env = [] { const char* e = std::getenv("STRATA_HC_UPMIX_CHECK"); return e ? std::atoi(e) : 0; }();
         const bool r16_ok = pf_r16() && m.R16 != nullptr && !gr_unfused() && !m.xn16_lo && !m.lo16_lo &&
@@ -8404,6 +8496,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         if (loop_on) strata::kernels::loop_lora_add(m.mixed, (int) N, m.logits, (int) m.g->n_expert, pass, l, strata::kernels::LoopTarget::kMoeGate, (int) T, m.cs);
 #endif
                         route(m.logits, m.ids, m.w, T, m.g->n_expert, m.cs);
+                        if (!m.standin.apply(m.logits, m.ids, m.w, T, l, m.host_res, m.cs, err)) return false;   // STRATA_PREFILL_STANDIN
                     }
                     // RESEARCH HOOK (141-research, opt-in, never on by default): STRATA_DBG_FEAT=<file> dumps, per MoE layer and chunk,
                     // the routed ids + weights (and for the layers in STRATA_DBG_FEAT_LAYERS the router-input hidden state, bf16);
@@ -8665,6 +8758,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         if (fused_nat && !fp4_nat && !fp8_nat) fused::p1a_input(had_gu ? nullptr : m.mixed_h, m.H_bytes);
                         bool p1a_layer = false;
                         fused::group(m.ids, T * K, (int) K, (int) m.g->n_expert, m.GU, m.slot_dev, m.src_dev, m.cs);
+                        if (route_log != nullptr && p0 < route_log_rows)
+                            copy_i32(route_log + (l * route_log_rows + p0) * K, m.ids, std::min<int64_t>(T, route_log_rows - p0) * K, m.cs);
                         // launches over the experts in id order, each at most kMaxBatch experts (STRATA_PF_BATCH: below)
                         // of which at most a third of the ring streamed: the next batch's blobs arrive while one computes.
                         // An expert the routing did not pick has no tiles; its ring slot is given back with its batch.
@@ -8795,6 +8890,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         int32_t* ids_h = grp_mapped ? m.grp_host : m.ids_host.data();
                         int32_t* slot_h = grp_mapped ? m.grp_host + m.grp_tk : m.slot_host.data();
                         int32_t* src_h = grp_mapped ? m.grp_host + 2 * m.grp_tk : m.src_host.data();
+                        if (route_log != nullptr && p0 < route_log_rows)   // STRATA_ROUTE_MEM
+                            copy_i32(route_log + (l * route_log_rows + p0) * K, m.ids, std::min<int64_t>(T, route_log_rows - p0) * K, m.cs);
                         if (grp_mapped) copy_i32(m.grp_dev, m.ids, T * K, m.cs);
                         else if (m.up_ring.d2h_sync(m.ids_host.data(), m.ids, (size_t) T * K * 4, m.cs) != cudaSuccess) {
                             err = "prefill: the routed ids' download failed";   // #1996
@@ -11053,7 +11150,14 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                         const bool dual_coda_m = false;
 #endif
                         const bool steered_m = strata::kernels::cvec().covers(l);
-                        const bool fuse_m = !gr_unfused() && !loop_mat_m && next_ex_m && !(nl_m == 1 && ple_on) && !steered_m;
+                        bool steered_fusable = false;   // STRATA_PF_CVEC_FUSE_TOK: the same conditions as cv_fused below
+                        if (steered_m && cvec_fuse() && cvec_fuse_tok()) {
+                            const float *vd = nullptr, *vs = nullptr;
+                            const int* vo = nullptr;
+                            steered_fusable = strata::kernels::cvec().n_embd == N && strata::kernels::cvec().hc == HC &&
+                                              strata::kernels::cvec_tables(&vd, &vs, &vo);
+                        }
+                        const bool fuse_m = !gr_unfused() && !loop_mat_m && next_ex_m && !(nl_m == 1 && ple_on) && (!steered_m || steered_fusable);
                         auto ranges_overlap = [](const void* a, size_t asz, const void* b, size_t bsz) -> bool {
                             if (!a || !b || asz == 0 || bsz == 0) return false;
                             const uintptr_t a0 = reinterpret_cast<uintptr_t>(a), a1 = a0 + asz;
@@ -11175,7 +11279,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
 #else
                         !xf16;
 #endif
-                    if (!cv_fused && !m.xn16_lo && xf16_ok && !pf_hcdown() && pf_fuse_inject_mode() > 0 && T >= 64 && inj_alt != nullptr) {
+                    if ((!cv_fused || cvec_fuse_tok()) && !m.xn16_lo && xf16_ok && !pf_hcdown() && pf_fuse_inject_mode() > 0 && T >= 64 && inj_alt != nullptr) {
                         const core::WeightRef* cand = need(vn, half == 0 ? "hc_ffn_inject.weight" : "hc_attn_inject.weight", err);
                         if (!cand) return false;
                         if (cand->kind == core::WeightKind::Bf16InF32 && cand->data && cand->q8_scale == nullptr &&
@@ -11192,6 +11296,14 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                     static int checks = [] { const char* e = std::getenv("STRATA_CVEC_FUSE_CHECK"); return e ? std::atoi(e) : 0; }();
                     if (checks > 0) {
                         --checks;
+#if !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL)
+                        if (half == 1 && moe_combine_deferred) {   // STRATA_PF_CVEC_FUSE_TOK: the check reads m.bo
+                            if (moe_combine_dm16)
+                                moe_combine16(reinterpret_cast<const uint16_t*>(m.Dm), m.slot_dev, m.w, m.shared, m.sg, m.bo, T, m.cs);
+                            else
+                                moe_combine(m.Dm, m.slot_dev, m.w, m.shared, m.sg, m.bo, T, m.cs, nullptr);
+                        }
+#endif
                         float *Rc = nullptr, *rc = nullptr;
                         uint16_t* xc = nullptr;
                         cudaMalloc(&Rc, (size_t) T * D * 4); cudaMalloc(&rc, (size_t) T * HC * 4);
@@ -11218,10 +11330,46 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                                      std::memcmp(a.data(), b.data(), a.size() * 4) ? "DIFFERS" : "identical",
                                      std::memcmp(ra.data(), rb.data(), ra.size() * 4) ? "DIFFERS" : "identical",
                                      std::memcmp(xa.data(), xb.data(), xa.size() * 2) ? "DIFFERS" : "identical");
-                    } else
-                    gr_write_cvec_norm_rs(m.R, m.bo, inj_cur, HC, cv_dir + l * N, cv_s + l, cv_on,
-                                          strata::kernels::cvec().mode, (const float*) wnn->data, EPS, m.grs, m.xn16,
-                                          T, m.cs, m.xn16_lo, ldx, xf16);
+                    } else {
+                        bool wrote_cv = false;
+#if !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_SYCL)
+                        if (half == 1 && moe_combine_deferred) {
+                            if (win) {
+                                wrote_cv = gr_combine_f32_write_cvec_norm_rs_inject(
+                                    m.R, m.Dm, m.slot_dev, m.w, m.shared, m.sg, inj_cur, HC,
+                                    cv_dir + l * N, cv_s + l, cv_on, strata::kernels::cvec().mode,
+                                    (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs, m.xn16,
+                                    inj_alt, T, m.cs, m.xn16_lo, ldx, xf16, moe_combine_dm16);
+                                if (wrote_cv) { std::swap(inj_cur, inj_alt); inj_ready = true; }
+                            }
+                            if (!wrote_cv) {
+                                wrote_cv = gr_combine_f32_write_cvec_norm_rs(
+                                    m.R, m.Dm, m.slot_dev, m.w, m.shared, m.sg, inj_cur, HC,
+                                    cv_dir + l * N, cv_s + l, cv_on, strata::kernels::cvec().mode,
+                                    (const float*) wnn->data, EPS, m.grs, m.xn16,
+                                    T, m.cs, m.xn16_lo, ldx, xf16, moe_combine_dm16);
+                            }
+                            if (!wrote_cv) {
+                                if (moe_combine_dm16)
+                                    moe_combine16(reinterpret_cast<const uint16_t*>(m.Dm), m.slot_dev, m.w, m.shared, m.sg, m.bo, T, m.cs);
+                                else
+                                    moe_combine(m.Dm, m.slot_dev, m.w, m.shared, m.sg, m.bo, T, m.cs, nullptr);
+                            }
+                        }
+                        if (!wrote_cv && win) {
+                            wrote_cv = gr_write_cvec_norm_rs_inject(
+                                m.R, m.bo, inj_cur, HC, cv_dir + l * N, cv_s + l, cv_on, strata::kernels::cvec().mode,
+                                (const float*) wnn->data, (const uint16_t*) win->data, EPS, m.grs, m.xn16,
+                                inj_alt, T, m.cs, m.xn16_lo, ldx, xf16);
+                            if (wrote_cv) { std::swap(inj_cur, inj_alt); inj_ready = true; }
+                        }
+#endif
+                        if (!wrote_cv) {
+                            gr_write_cvec_norm_rs(m.R, m.bo, inj_cur, HC, cv_dir + l * N, cv_s + l, cv_on,
+                                                  strata::kernels::cvec().mode, (const float*) wnn->data, EPS, m.grs, m.xn16,
+                                                  T, m.cs, m.xn16_lo, ldx, xf16);
+                        }
+                    }
                     normed = true;
                 } else if (wnn) {
                     bool wrote = false;
@@ -13163,6 +13311,7 @@ bool Prefill::run_suffix_batch(const std::vector<Seg>& segs, std::string& err) {
                 const uint16_t* mh_s = m.mixed_h + sl.off * N;
                 if (!bf16_proj(m.gemm, wr, mbf_s, m.logits, sl.n, v.name("ffn_gate_inp.weight"), err, 0, mbf_lo_s)) return false;
                 route(m.logits, m.ids + sl.off * K, m.w + sl.off * K, sl.n, NE, cs);
+                if (!m.standin.apply(m.logits, m.ids + sl.off * K, m.w + sl.off * K, sl.n, l, m.host_res, cs, err)) return false;   // STRATA_PREFILL_STANDIN
                 bool sg_done = false;
 #if !defined(__HIPCC__) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
                 if (pf_sg_dot() && !mbf_lo_s && !m.f16_io && wgi->data && wgi->ne0 == N && wgi->ne1 <= 1)
@@ -14632,6 +14781,7 @@ bool Prefill::lm_run(const std::vector<Seg>& segs, int depth, const std::vector<
                         pt.mark(kPfRouter, cs);
                         if (!bf16_proj(m.gemm, wr, m.mixed_bf, m.logits, T, v.name("ffn_gate_inp.weight"), err, 0, m.mixed_bf_lo)) return false;
                         route(m.logits, lb.ids + t0 * K, lb.w + t0 * K, T, m.g->n_expert, cs);
+                        if (!m.standin.apply(m.logits, lb.ids + t0 * K, lb.w + t0 * K, T, l, m.host_res, cs, err)) return false;   // STRATA_PREFILL_STANDIN
                         if (!native_proj(m.gemm, wsg, m.mixed_h, m.sgate, T, v.name("ffn_gate_shexp.weight"), err, 0, 0, m.mixed_bf)) return false;
                         if (!native_proj(m.gemm, wsu, m.mixed_h, m.sup, T, v.name("ffn_up_shexp.weight"), err, 0, 0, m.mixed_bf)) return false;
                         bool sh_bf16 = false;

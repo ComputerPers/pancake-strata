@@ -747,21 +747,26 @@ bool conversation_kv_save(ConversationKv& image, const QsaState& st, const Model
 
 bool conversation_kv_validate(const ConversationKv& image, const QsaState& st, const ModelGeometry& g,
                               int64_t upto, bool index, std::string& error) {
+    return conversation_kv_validate(image, {image.k.size(), image.v.size(), image.k_scale.size(), image.v_scale.size(), image.pooled.size()},
+                                    st, g, upto, index, error);
+}
+
+bool conversation_kv_validate(const ConversationKv& image, const std::array<uint64_t, 5>& have, const QsaState& st, const ModelGeometry& g,
+                              int64_t upto, bool index, std::string& error) {
     Layout l{};
     if (!layout(st, g, upto, index, l, error)) return false;
     if (!valid(st, l, upto, error)) return false;
     const std::array<size_t,5> sizes = {l.data, l.value_data, l.scales, l.value_scales, l.pooled};
-    const std::array<const ConversationBuffer*,5> src = {&image.k, &image.v, &image.k_scale, &image.v_scale, &image.pooled};
     if (image.format != l.format || image.cells != l.cells || image.heads != g.n_head_kv ||
         image.head_dim != g.head_dim || image.page_size != l.page_size || image.pooled_rows != l.pooled_rows ||
         image.idx_dim != g.idx_key_dim) {
         error = "conversation snapshot: incompatible K/V geometry";
         return false;
     }
-    for (size_t i = 0; i < src.size(); ++i)
-        if (src[i]->size() != sizes[i]) { error = "conversation snapshot: invalid K/V payload size"; return false; }
+    for (size_t i = 0; i < sizes.size(); ++i)
+        if (have[i] != sizes[i]) { error = "conversation snapshot: invalid K/V payload size"; return false; }
     const auto dst = pools(st);
-    for (size_t i = 0; i < src.size(); ++i)
+    for (size_t i = 0; i < sizes.size(); ++i)
         if (sizes[i] && !dst[i]) { error = "conversation snapshot: missing target state buffer"; return false; }
     return true;
 }
@@ -923,6 +928,17 @@ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelG
         return false;
     }
     return refresh_residency(to, g, upto, error);
+}
+
+bool conversation_kv_write_part(const QsaState& st, size_t part, uint64_t offset, const uint8_t* p, size_t n, std::string& error) {
+    void* const dst = part < 5 ? pools(st)[part] : nullptr;
+    return transfer(dst ? static_cast<uint8_t*>(dst) + offset : nullptr, p, n, error);
+}
+
+bool conversation_kv_written(const ConversationKv& image, const QsaState& st, const ModelGeometry& g, int64_t upto, std::string& error) {
+    if (image.pooled_rows > 0 && !sync_e12_shadow_quantize(st, image.pooled_rows, false, error)) return false;
+    sync_ring_positions(st, upto, upto);
+    return refresh_residency(st, g, upto, error);
 }
 
 bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, const ModelGeometry& g,

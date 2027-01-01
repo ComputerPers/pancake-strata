@@ -1887,6 +1887,22 @@ __global__ void f16_to_bf16_kernel(const __half* __restrict__ in, uint16_t* __re
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) out[i] = (uint16_t) (__float_as_uint(__half2float(in[i])) >> 16);   // exact: the value was a BF16
 }
+#ifdef STRATA_USE_HIP
+// STRATA_WMMA_SMALL_T=1 (opt-in): prompt products of 9 to 14 rows (the last chunk of a long prompt, a short one that is not read by the verify
+// windows, the expert groups of a layer without quantized kernels) on Strata's own matrix-core kernel instead of hipBLASLt.  That this width is worth
+// a kernel of its own is an observation of llama.cpp PR 34229; no code from it.  Other last bits.  tests/hip/prefill_small_t_bench.cpp times both.
+static bool wmma_small_t(int64_t T) {
+    static const bool on = [] { const char* v = std::getenv("STRATA_WMMA_SMALL_T"); return v != nullptr && v[0] == '1'; }();
+    return on && T >= 9 && T <= 14;
+}
+static bool wmma_small_t_ran(bool ran, int64_t T, int64_t N, int64_t K) {   // the engine's start line says when it can; this one that it did
+    static std::atomic<bool> said{false};
+    if (ran && !said.exchange(true))
+        std::fprintf(stderr, "strata prefill: STRATA_WMMA_SMALL_T=1: first product of %lld rows on the matrix cores (%lld x %lld)\n",
+                     (long long) T, (long long) N, (long long) K);
+    return ran;
+}
+#endif
 void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64_t N, int64_t K, int64_t ldy,
                 float beta, int64_t ldx, bool x_f16) {
     if (T <= 0 || N <= 0) return;
@@ -1901,6 +1917,8 @@ void Gemm::bf16(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, int64
         strata_wmma_gemm_bf16(X, W, Y, T, N, K, ldy, beta, stream_)) {
         return;
     }
+    if (!f16_io_ && !x_f16 && ldx == 0 && wmma_small_t(T) && (beta == 0.0f || beta == 1.0f) &&
+        wmma_small_t_ran(strata_wmma_gemm_bf16(X, W, Y, T, N, K, ldy, beta, stream_), T, N, K)) return;
 #endif
 #if defined(__HIPCC__)
     if (f16_io_) {   // X is the FP16 image (set_act_f16); W goes through the dequantization scratch as FP16
@@ -2137,6 +2155,8 @@ void Gemm::f16_impl(const uint16_t* X, const uint16_t* W, float* Y, int64_t T, i
         strata_wmma_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_)) {
         return;
     }
+    if (!f16_io_ && wmma_small_t(T) && (beta == 0.0f || beta == 1.0f) &&
+        wmma_small_t_ran(strata_wmma_gemm_f16(X, W, Y, T, N, K, ldy, beta, stream_), T, N, K)) return;
 #endif
 #if defined(__HIPCC__)
     if (f16_io_ && beta == 0.0f) { f16_inplace(X, W, Y, T, N, K, ldy); return; }

@@ -3113,6 +3113,9 @@ public:
                 const int tot_qkvrg = 2 * q_dim + r_dim + 2 * kv_dim;
                 halo_->q8_qkvrg.resize(c_.n_phys);
                 halo_->q8_wo.resize(c_.n_phys);
+                // STRATA_INK_Q8_TRUNK_WO=0 keeps wo on the fused BF16 path (the Q8 wo costs two more launches in a one-token visit)
+                const char* q8wo = std::getenv("STRATA_INK_Q8_TRUNK_WO");
+                const bool q8t_wo_on = !halo_->cfg.q8t_rows || q8wo == nullptr || std::strcmp(q8wo, "0") != 0;
                 for (int il = 0; il < c_.n_phys; ++il) {
                     if (trunk_qkvrg_[il].dev_ptr != nullptr &&
                         trunk_qkvrg_[il].bytes == static_cast<size_t>(tot_qkvrg) * D * sizeof(uint16_t)) {
@@ -3129,7 +3132,7 @@ public:
                         } else { qm.release(); (void)hipGetLastError(); }
                     }
                     const std::string wo_k = "model.llm.layers." + std::to_string(il) + ".attn.wo_ud.weight";
-                    if (trunk_bf16_.count(wo_k) > 0 && (q_dim & 31) == 0 &&
+                    if (q8t_wo_on && trunk_bf16_.count(wo_k) > 0 && (q_dim & 31) == 0 &&
                         trunk_bf16_[wo_k].bytes == static_cast<size_t>(D) * q_dim * sizeof(uint16_t)) {
                         auto& qm = halo_->q8_wo[il];
                         if (alloc_gpu_buffer(qm.d_q8, static_cast<size_t>(D) * q_dim, mem_info_.is_uma) == hipSuccess &&
@@ -3146,6 +3149,14 @@ public:
                 }
             }
             if (!hip_ok(hipStreamSynchronize(stream_), "halo init transcode sync", err)) return false;
+            if (halo_->cfg.q8t_rows) {
+                int n_qkv = 0, n_wo = 0;
+                for (const auto& m : halo_->q8_qkvrg) n_qkv += m.ready ? 1 : 0;
+                for (const auto& m : halo_->q8_wo) n_wo += m.ready ? 1 : 0;
+                std::fprintf(stderr, "[ink-hip] STRATA_INK_Q8_TRUNK=1 (LOSSY, not bit-exact): %d of %d layers hold a Q8 copy of qkv+r+gate, %d of wo; "
+                                     "every pass of <= 16 rows reads it, larger prompt batches keep BF16%s\n",
+                             n_qkv, c_.n_phys, n_wo, n_qkv == 0 ? "; no copy was built (VRAM or matrix shape): this run is the BF16 run" : "");
+            }
         }
         return true;
     }
@@ -8710,7 +8721,7 @@ private:
                 const bool all_f32 = (trunk_bf16_.count(c0 + ".down_weight") == 0 &&
                                       trunk_bf16_.count(c1 + ".down_weight") == 0 &&
                                       trunk_bf16_.count(c2 + ".down_weight") == 0);
-                if (halo_ && !halo_->cfg.exact_mode && !exact_rows_ && B <= 16 && D <= 2304 && c_.gate_rank <= 64 && (D & 3) == 0 && (all_bf || all_f32)) {
+                if (halo_ && halo_->cfg.fused_ctrl && !halo_->cfg.exact_mode && !exact_rows_ && B <= 16 && D <= 2304 && c_.gate_rank <= 64 && (D & 3) == 0 && (all_bf || all_f32)) {
                     // Wave-7 Fusion 4: Collapse 3x loop_ctrl (rms + down + up) + rms_norm3 -> 1 single launch!
                     if (is_swa) q_in = mx3;
                     FPtr3 src_p = is_swa ? FPtr3{{in0, in0, in0}} : FPtr3{{in0, in1, in2}};
@@ -8903,7 +8914,7 @@ private:
                                            ip < static_cast<int>(r9700_->q8_qkvrg.size()) && r9700_->q8_qkvrg[ip].ready);
             const bool use_halo_sf4_qkv = (!use_r9700_q8_qkv && halo_ && halo_->sf4_trunk_ready && !exact_rows_ && B <= 16 &&
                                            ip < static_cast<int>(halo_->sf4_qkvrg.size()) && halo_->sf4_qkvrg[ip].ready);
-            const bool use_halo_q8_qkv = (!use_r9700_q8_qkv && !use_halo_sf4_qkv && halo_ && halo_->cfg.trunk_q8 && !exact_rows_ && B <= 16 &&
+            const bool use_halo_q8_qkv = (!use_r9700_q8_qkv && !use_halo_sf4_qkv && halo_ && halo_->cfg.trunk_q8 && (!exact_rows_ || halo_->cfg.q8t_rows) && B <= 16 &&
                                           ip < static_cast<int>(halo_->q8_qkvrg.size()) && halo_->q8_qkvrg[ip].ready);
             if (use_r9700_q8_qkv) {
                 launch_r9700_q8_qkvrg(ip, p, B, has_msgs || !is_swa, is_swa,
@@ -9936,7 +9947,7 @@ private:
                                           ip < static_cast<int>(r9700_->q8_wo.size()) && r9700_->q8_wo[ip].ready);
             const bool use_halo_sf4_wo = (!use_r9700_q8_wo && halo_ && halo_->sf4_trunk_ready && !exact_rows_ && B <= 16 &&
                                           ip < static_cast<int>(halo_->sf4_wo.size()) && halo_->sf4_wo[ip].ready);
-            const bool use_halo_q8_wo = (!use_r9700_q8_wo && !use_halo_sf4_wo && halo_ && halo_->cfg.trunk_q8 && !exact_rows_ && B <= 16 &&
+            const bool use_halo_q8_wo = (!use_r9700_q8_wo && !use_halo_sf4_wo && halo_ && halo_->cfg.trunk_q8 && (!exact_rows_ || halo_->cfg.q8t_rows) && B <= 16 &&
                                          ip < static_cast<int>(halo_->q8_wo.size()) && halo_->q8_wo[ip].ready);
             const bool r9700_any_quant_aout = (r9700_quant_aout || r9700_pf_quant_aout);
             if (use_r9700_q8_wo && B < 256 && all_distinct_slots && rec_slot < 0) {
@@ -12179,7 +12190,7 @@ private:
                 const bool all_f32 = (trunk_bf16_.count(c0 + ".down_weight") == 0 &&
                                       trunk_bf16_.count(c1 + ".down_weight") == 0 &&
                                       trunk_bf16_.count(c2 + ".down_weight") == 0);
-                if (halo_ && !halo_->cfg.exact_mode && !exact_rows_ && B <= 16 && D <= 2304 && c_.gate_rank <= 64 && (D & 3) == 0 && (all_bf || all_f32)) {
+                if (halo_ && halo_->cfg.fused_ctrl && !halo_->cfg.exact_mode && !exact_rows_ && B <= 16 && D <= 2304 && c_.gate_rank <= 64 && (D & 3) == 0 && (all_bf || all_f32)) {
                     // Wave-7 Fusion 4: Collapse 3x loop_ctrl (rms + down + up) + rms_norm3 -> 1 single launch!
                     if (is_swa) q_in = mx3;
                     FPtr3 src_p = is_swa ? FPtr3{{in0, in0, in0}} : FPtr3{{in0, in1, in2}};
@@ -12344,7 +12355,7 @@ private:
                                            ip < static_cast<int>(r9700_->q8_qkvrg.size()) && r9700_->q8_qkvrg[ip].ready);
             const bool use_halo_sf4_qkv = (!use_r9700_q8_qkv && halo_ && halo_->sf4_trunk_ready && !exact_rows_ && B <= 16 &&
                                            ip < static_cast<int>(halo_->sf4_qkvrg.size()) && halo_->sf4_qkvrg[ip].ready);
-            const bool use_halo_q8_qkv = (!use_r9700_q8_qkv && !use_halo_sf4_qkv && halo_ && halo_->cfg.trunk_q8 && !exact_rows_ && B <= 16 &&
+            const bool use_halo_q8_qkv = (!use_r9700_q8_qkv && !use_halo_sf4_qkv && halo_ && halo_->cfg.trunk_q8 && (!exact_rows_ || halo_->cfg.q8t_rows) && B <= 16 &&
                                           ip < static_cast<int>(halo_->q8_qkvrg.size()) && halo_->q8_qkvrg[ip].ready);
             if (use_r9700_q8_qkv) {
                 launch_r9700_q8_qkvrg(ip, p, B, has_msgs || !is_swa, is_swa,

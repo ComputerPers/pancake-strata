@@ -18,6 +18,7 @@
 // [--force IDS] [--dump-full-logits F] (tools/qwen35/kl.py's reference interface), --bench-pp N / --bench-tg N.
 #include "strata/artifact/dequant.hpp"
 #include "strata/artifact/gguf_reader.hpp"
+#include "strata/core/experts_used.hpp"
 #include "strata/core/family_layout.hpp"
 #include "strata/kernels/fused_gdn.hpp"
 #include "strata/kernels/iq_kernels.hpp"
@@ -26,6 +27,8 @@
 #include "strata/core/peer_experts.hpp"
 #include "strata/kernels/native_router.hpp"
 #include "strata/kernels/q36_prompt_route.hpp"
+#include "strata/kernels/q36_requant.hpp"
+#include "strata/kernels/xattn.hpp"   // STRATA_XATTN
 #include "strata/prefill/gemm.hpp"
 #include "strata/prefill/moe_fused.hpp"
 #include "strata/prefill/fused_tile_rule.hpp"
@@ -739,6 +742,151 @@ __global__ void k_attn_merge(const float* pacc, const float* pm, const float* pl
     }
     const size_t gi = ((size_t) t * H + h) * HD + d;
     out[gi] = num / den * sigm(gate[gi]);
+}
+
+/// A cache cell as float, and four of them: --kv fp32 and --kv fp16.
+__device__ __forceinline__ float cell_f(float v) { return v; }
+__device__ __forceinline__ float cell_f(__half v) { return __half2float(v); }
+__device__ __forceinline__ float4 cells4(const float* p) { return *reinterpret_cast<const float4*>(p); }
+__device__ __forceinline__ float4 cells4(const __half* p) {
+    return make_float4(__half2float(p[0]), __half2float(p[1]), __half2float(p[2]), __half2float(p[3]));
+}
+
+/// STRATA_Q36_ATTN_WINDOW=1 (off by default): the partials of k_attn_part / k_attn_part16 for the G query heads of one KV head in NR
+/// consecutive rows at once.  One block per (chunk, KV head, NR rows) instead of one per (chunk, row x head), so a chunk's K and V are read
+/// from memory once for NR x G (row, head) pairs: a decode step reads them once for its 8 heads instead of 8 times.
+/// The idea of a window decode attention is Asofwar/Strata-Turbo's (MIT); no code taken.
+/// The arithmetic of a pair is k_attn_part's in its order: the q.k dot over i ascending, the max and sum trees of block_max / block_sum over
+/// the same thread -> cell map, the V sum over the row's cells ascending.  So the partials are meant to be the same bits (check: the files of
+/// --dump-full-logits with the switch on and off are equal).
+/// q [rows][H][256], kc / vc [HKV][ctx][256] of one session (batch rows keep k_attn_part); rows t0 .. t0 + nt - 1 at cells *pos0 + t; pacc,
+/// pm, pl as k_attn_part writes them.  grid (n_chunk, HKV, ceil(nt / NR)), block kThreads == kChunkCells == 256.
+template <int G, int NR, typename Cell>
+__global__ void __launch_bounds__(kThreads) k_attn_window(const float* q, const Cell* kc, const Cell* vc,
+                                                          const int32_t* pos0, int t0, int nt, int H, int ctx, float scale,
+                                                          int n_chunk, float* pacc, float* pm, float* pl) {
+    constexpr int HD = 256, NP = G * NR;
+    static_assert(kThreads == HD && kChunkCells == kThreads, "one thread per cell and per dim");
+    __shared__ __align__(16) float buf[NP][HD];   // the pairs' queries, then their e over the chunk's cells
+    __shared__ float red[NP][kThreads];           // the pairs' block_max / block_sum trees
+    const int c = blockIdx.x, kvh = blockIdx.y, r0 = blockIdx.z * NR;   // r0: the group's first row of the batch
+    const int j = threadIdx.x, p0 = c * kChunkCells;
+    int npos[NR];   // cells row r0 + rr sees (0 for a row past the batch: it writes nothing)
+    int nmax = 0;
+#pragma unroll
+    for (int rr = 0; rr < NR; ++rr) {
+        npos[rr] = r0 + rr < nt ? *pos0 + t0 + r0 + rr + 1 : 0;
+        nmax = max(nmax, npos[rr]);
+    }
+    if (p0 >= nmax) return;   // past every row's cells (graph mode: the grid covers the whole context)
+    // pair pr = rr * G + g: query head kvh * G + g of row r0 + rr
+    for (int k = j; k < NP * HD; k += kThreads) {
+        const int pr = k / HD, i = k - pr * HD, rr = pr / G;
+        buf[pr][i] = r0 + rr < nt ? q[((size_t) (t0 + r0 + rr) * H + kvh * G + pr % G) * HD + i] : 0.f;
+    }
+    __syncthreads();
+    const int p = p0 + j;
+    float s[NP];   // k_attn_part's `a`, then its `s`
+#pragma unroll
+    for (int pr = 0; pr < NP; ++pr) s[pr] = 0.f;
+    if (p < nmax) {   // the K row is read once for every pair (k_attn_part: once per pair)
+        const Cell* kp = kc + ((size_t) kvh * ctx + p) * HD;
+        for (int i4 = 0; i4 < HD / 4; ++i4) {
+            const float4 kv = cells4(kp + 4 * i4);
+#pragma unroll
+            for (int pr = 0; pr < NP; ++pr) {   // a += qs[i] * kp[i], i ascending
+                const float4 qv = *reinterpret_cast<const float4*>(&buf[pr][4 * i4]);
+                s[pr] += qv.x * kv.x;
+                s[pr] += qv.y * kv.y;
+                s[pr] += qv.z * kv.z;
+                s[pr] += qv.w * kv.w;
+            }
+        }
+    }
+#pragma unroll
+    for (int pr = 0; pr < NP; ++pr) s[pr] = p < npos[pr / G] ? s[pr] * scale : -INFINITY;
+    // m = block_max(s): the same tree for every pair (level h: cell i takes max(cell i, cell i + h) for i < h)
+#pragma unroll
+    for (int pr = 0; pr < NP; ++pr) red[pr][j] = s[pr];
+    __syncthreads();
+    for (int h = kThreads / 2; h > 0; h >>= 1) {
+        for (int k = j; k < NP * h; k += kThreads) {
+            const int pr = k / h, i = k - pr * h;
+            red[pr][i] = fmaxf(red[pr][i], red[pr][i + h]);
+        }
+        __syncthreads();
+    }
+    float m[NP];
+#pragma unroll
+    for (int pr = 0; pr < NP; ++pr) m[pr] = red[pr][0];
+    __syncthreads();   // every thread holds the maxima before red is refilled (buf's queries are no longer read)
+#pragma unroll
+    for (int pr = 0; pr < NP; ++pr) {
+        const float e = p < npos[pr / G] ? expf(s[pr] - m[pr]) : 0.f;
+        buf[pr][j] = e;
+        red[pr][j] = e;
+    }
+    __syncthreads();
+    // l = block_sum(e): the same tree (level h: cell i += cell i + h for i < h)
+    for (int h = kThreads / 2; h > 0; h >>= 1) {
+        for (int k = j; k < NP * h; k += kThreads) {
+            const int pr = k / h, i = k - pr * h;
+            red[pr][i] += red[pr][i + h];
+        }
+        __syncthreads();
+    }
+    // acc (dim j) = sum over the row's cells k of the chunk, ascending from 0, of e[k] * V[k][j]; the V row is read once
+    // for every pair.  Cells every live row sees take no per-row test; the chunk's last cells are tested per row.
+    int nlo = kChunkCells;
+#pragma unroll
+    for (int rr = 0; rr < NR; ++rr)
+        if (npos[rr] > p0) nlo = min(nlo, npos[rr] - p0);
+    const int nhi = min(kChunkCells, nmax - p0);
+    const Cell* vp = vc + ((size_t) kvh * ctx + p0) * HD + j;
+    float acc[NP];
+#pragma unroll
+    for (int pr = 0; pr < NP; ++pr) acc[pr] = 0.f;
+    int k = 0;
+    for (; k + 4 <= nlo; k += 4) {
+        const float v0 = cell_f(vp[(size_t) k * HD]), v1 = cell_f(vp[(size_t) (k + 1) * HD]);
+        const float v2 = cell_f(vp[(size_t) (k + 2) * HD]), v3 = cell_f(vp[(size_t) (k + 3) * HD]);
+#pragma unroll
+        for (int pr = 0; pr < NP; ++pr) {
+            const float4 ev = *reinterpret_cast<const float4*>(&buf[pr][k]);
+            acc[pr] += ev.x * v0;
+            acc[pr] += ev.y * v1;
+            acc[pr] += ev.z * v2;
+            acc[pr] += ev.w * v3;
+        }
+    }
+    for (; k < nhi; ++k) {
+        const float v = cell_f(vp[(size_t) k * HD]);
+#pragma unroll
+        for (int pr = 0; pr < NP; ++pr)
+            if (k < npos[pr / G] - p0) acc[pr] += buf[pr][k] * v;
+    }
+#pragma unroll
+    for (int pr = 0; pr < NP; ++pr) {
+        if (p0 >= npos[pr / G]) continue;   // k_attn_part writes nothing for a chunk past the row's cells
+        const size_t o = (size_t) ((r0 + pr / G) * H + kvh * G + pr % G) * n_chunk + c;
+        pacc[o * HD + j] = acc[pr];
+        if (j == 0) {
+            pm[o] = m[pr];
+            pl[o] = red[pr][0];
+        }
+    }
+}
+
+/// k_attn_window for nt rows from t0 over the first nc chunks of one session's cache (cells of type Cell).
+template <typename Cell>
+void launch_attn_window(int nc, int HKV, const float* q, const void* kc, const void* vc, const int32_t* pos0, int t0, int nt, int H, int ctx,
+                        int n_chunk, float* pacc, float* pm, float* pl, cudaStream_t st) {
+    const Cell *k = static_cast<const Cell*>(kc), *v = static_cast<const Cell*>(vc);
+    const float scale = 1.0f / sqrtf(256.0f);
+    if (nt >= 2)
+        k_attn_window<8, 2, Cell><<<dim3(nc, HKV, (nt + 1) / 2), kThreads, 0, st>>>(q, k, v, pos0, t0, nt, H, ctx, scale, n_chunk, pacc, pm, pl);
+    else
+        k_attn_window<8, 1, Cell><<<dim3(nc, HKV, 1), kThreads, 0, st>>>(q, k, v, pos0, t0, nt, H, ctx, scale, n_chunk, pacc, pm, pl);
 }
 
 /// The routed entries (T tokens x K picks, entry e = t * K + k) grouped per expert, on the device: one group per
@@ -1574,6 +1722,7 @@ struct Layer {
     // the GGUF's expert tensors (the mapped file stays open): place_experts builds the blobs from them
     const uint8_t *src_g = nullptr, *src_u = nullptr, *src_d = nullptr;
     size_t src_gsz = 0, src_dsz = 0;
+    std::vector<uint8_t> d_conv;   // STRATA_Q36_REQUANT_DOWN=1: the down tensor rewritten at load (src_d points here); empty = the file's own bytes
     uint8_t* hblobs = nullptr;  // hybrid mode: every expert's blob in host memory, `stride` apart
     int n_slots = 0;            // hybrid mode: the experts resident in VRAM
 };
@@ -1700,6 +1849,15 @@ bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
         err = "a geometry this driver's kernels do not take (head 256, state 128, conv 4, <= 512 experts, top-k <= 15)";
         return false;
     }
+    // STRATA_Q36_EXPERTS_USED=K (opt-in, lossy; serboox/strata f8fb28ca1f08): K of the file's routed experts per token for every
+    // pass, the MTP block included; read once here.  Unset: m.top_k stays the file's count (no change).
+    const int64_t file_top_k = m.top_k;
+    if (!strata::core::resolve_experts_used(std::getenv("STRATA_Q36_EXPERTS_USED"), file_top_k, m.top_k, err)) return false;
+    if (m.top_k != file_top_k) {
+        m.g.n_expert_used = m.top_k;
+        std::fprintf(stderr, "strata-q36: %s: %lld of the model's %lld routed experts per token\n", strata::core::kExpertsUsedEnv,
+                     (long long) m.top_k, (long long) file_top_k);
+    }
     const std::string p = "qwen35moe.";
     if (const strata::MetaValue* v = gm.meta().get(p + "attention.layer_norm_rms_epsilon")) m.eps = (float) v->num();
     if (const strata::MetaValue* v = gm.meta().get(p + "rope.freq_base")) m.rope_base = (float) v->num();
@@ -1804,14 +1962,35 @@ bool load(const std::string& path, Model& m, std::string& err, bool want_mtp) {
                   "do not take (build with -DSTRATA_Q6K_EXPERTS=ON for Q6_K)";
             return false;
         }
-        y.L = K::native_expert_layout((int) tg->type, (int) td->type, g.n_embd, g.n_ff);
+        // STRATA_Q36_REQUANT_DOWN=1 (off by default, nothing below runs without it): a down tensor of a type with no fast
+        // prompt route (IQ4_XS, Q4_K) is rewritten once to IQ4_NL / Q5_K (q36_requant.hpp) when the native kernels take the new pair
+        static const bool requant_on = K::q36_requant_parse(std::getenv("STRATA_Q36_REQUANT_DOWN"));
+        int d_type = (int) td->type;
+        if (requant_on) {
+            const int nt = K::q36_requant_target(d_type);
+            const int64_t kk = td->shape.empty() ? 0 : (int64_t) td->shape[0];
+            int64_t rows = td->shape.size() > 1 ? 1 : 0;
+            for (size_t di = 1; di < td->shape.size(); ++di) rows *= (int64_t) td->shape[di];
+            if (nt != 0 && kk == g.n_ff && K::native_expert_supported((int) tg->type, nt, g.n_embd, g.n_ff)) {
+                y.d_conv.resize((size_t) rows * K::q36_requant_row_bytes(nt, kk));
+                if (K::q36_requant_rows(d_type, gm.shard(sd).tensor_data(*td), y.d_conv.data(), rows, kk)) {
+                    d_type = nt;
+                    if (l == 0)
+                        std::fprintf(stderr, "strata-q36: STRATA_Q36_REQUANT_DOWN=1: the routed down experts are rewritten at load, type %d -> %d (%s)\n",
+                                     (int) td->type, nt, nt == K::kReqIq4Nl ? "IQ4_XS -> IQ4_NL: the scale is rounded to fp16 (lossy, tiny)" : "Q4_K -> Q5_K: exact");
+                } else {
+                    y.d_conv.clear();
+                }
+            }
+        }
+        y.L = K::native_expert_layout((int) tg->type, d_type, g.n_embd, g.n_ff);
         const size_t gsz = (size_t) g.n_ff * y.L.gu_row, dsz = (size_t) g.n_embd * y.L.d_row;
         // a stride in whole blocks of both parts' types (MMQ steps over the experts by blocks), 16-byte aligned
         const size_t al = lcm_sz(lcm_sz(block_bytes(y.L.gu_type), block_bytes(y.L.d_type)), 16);
         y.stride = (y.L.bytes + al - 1) / al * al;
         y.src_g = gm.shard(sg).tensor_data(*tg);
         y.src_u = gm.shard(su).tensor_data(*tu);
-        y.src_d = gm.shard(sd).tensor_data(*td);
+        y.src_d = y.d_conv.empty() ? gm.shard(sd).tensor_data(*td) : y.d_conv.data();
         y.src_gsz = gsz;
         y.src_dsz = dsz;
     }
@@ -1959,6 +2138,9 @@ struct Engine {
     // STRATA_Q36_ATT_GROUPED=1 (opt-in, default off): the prompt attention's G heads of a KV head as one product
     bool att_grouped = [] { const char* v = std::getenv("STRATA_Q36_ATT_GROUPED"); return v != nullptr && v[0] == '1'; }();
     float* att2 = nullptr;   // the grouped prompt attention's output [kvh][t][g][HD]
+    void* xattn_scratch = nullptr;   // STRATA_XATTN=1 (opt-in, lossy): the block selection's masks and rows (kernels/xattn.hpp)
+    size_t xattn_bytes = 0;
+    bool xattn_acted = false;
     // STRATA_Q36_FA=1 (opt-in, default off; with ATT_GROUPED): the grouped prompt attention fused on the matrix
     // cores (k_attn_fa_wmma) where the device code has it (RDNA3 / RDNA3.5)
     bool att_fa = false;
@@ -1974,6 +2156,7 @@ struct Engine {
     // our int8 expert kernels (native_expert_i8) for the layers neither the fused kernels nor MMQ take (q36_layer_route, include/strata/kernels/q36_prompt_route.hpp): the layer's
     // rows are quantized once, the groups come from group_entries, the output is the grouped kernels' (eparts by entry); a chunk with few rows per expert takes the grouped kernels
     std::vector<char> i8_on;      // by state index
+    std::vector<char> grp_on;     // STRATA_Q36_PF_GROUPED=1: a layer with no faster prompt route, run on the grouped kernels inside the prompt path (by state index)
     size_t n_i8 = 0;
     int i8_few = 0;               // native_expert_i8_few_rows_limit()
     void* i8x = nullptr;          // the activation image native_expert_i8 reads (native_expert_i8_quantize)
@@ -2327,6 +2510,18 @@ struct Engine {
         }
         if (att_fa_fast && !att_grouped)
             std::fprintf(stderr, "strata-q36: STRATA_Q36_FA_FAST ignored (it needs STRATA_Q36_ATT_GROUPED=1 and STRATA_Q36_FA=1 acting)\n");
+        if (const auto& xc = strata::kernels::xattn_config(); xc.on) {
+            const bool reach = (int64_t) ctx >= xc.min_len;   // a shorter context never gets there: no scratch
+            if (reach) {
+                xattn_bytes = strata::kernels::xattn_scratch_bytes(tmax, ctx, (int) g.n_head, xc.stride);
+                if (cudaMalloc(&xattn_scratch, xattn_bytes) != cudaSuccess) { (void) cudaGetLastError(); xattn_scratch = nullptr; }
+            }
+            if (xattn_scratch != nullptr)
+                std::fprintf(stderr, "strata-q36: STRATA_XATTN=1: block-sparse prompt attention from %lld positions (LOSSY: tau %.3g, stride %d, %.0f MiB)\n",
+                             (long long) xc.min_len, (double) xc.tau, xc.stride, (double) xattn_bytes / (1 << 20));
+            else
+                std::fprintf(stderr, "strata-q36: STRATA_XATTN=1 ignored (%s)\n", reach ? "its scratch does not fit in VRAM" : "the context is shorter than STRATA_XATTN_MIN");
+        }
         const bool mmq_avail = MMQ::built() && std::getenv("STRATA_Q36_NO_MMQ") == nullptr;
         auto mmq_ok = [&](const Layer& L) {
             return MMQ::supported(L.L.gu_type) && MMQ::supported(L.L.d_type) && MMQ::fits(L.L.gu_type, 2 * g.n_ff) &&
@@ -2349,6 +2544,8 @@ struct Engine {
         if (mmq_free) K::native_expert_i8_set_mmq_free();
         const int i8_raw = K::i8_switch_parse(std::getenv("STRATA_EXPERT_I8"));
         i8_on.assign(n_state, 0);
+        grp_on.assign(n_state, 0);
+        const bool pf_grouped = K::q36_pf_grouped_parse(std::getenv("STRATA_Q36_PF_GROUPED"));
         i8_few = K::native_expert_i8_few_rows_limit();
         use_pf = true;
         bool any_mmq = false;
@@ -2359,13 +2556,16 @@ struct Engine {
             const K::Q36Route r = K::q36_layer_route(fused_on[i] != 0, i8_raw, mmq_free, mmq_takes, !fused_on[i] && K::native_expert_i8_supported(Li.L));
             const bool mq = r == K::Q36Route::Mmq;
             i8_on[i] = r == K::Q36Route::Int8 ? 1 : 0;
-            if (r == K::Q36Route::Grouped) ++n_grouped;
+            if (r == K::Q36Route::Grouped) { ++n_grouped; grp_on[i] = 1; }
             any_mmq = any_mmq || mq;
             n_fused += fused_on[i] ? 1 : 0;
             n_i8 += i8_on[i];
         }
-        use_pf = K::q36_prompt_path_ok((int) n_state, (int) n_grouped);
-        if (!use_pf) {   // a layer has no route faster than the grouped kernels: every prompt chunk on the native grouped kernels, as before
+        use_pf = K::q36_prompt_path_ok((int) n_state, (int) n_grouped, pf_grouped);
+        if (pf_grouped && use_pf && n_grouped > 0)
+            std::fprintf(stderr, "strata-q36: STRATA_Q36_PF_GROUPED=1: %zu of %zu layers have no faster prompt route; their prompt chunks run on the grouped kernels inside the prompt path (the streamed hybrid path stays on)\n", n_grouped, n_state);
+        if (!use_pf) {
+            std::fill(grp_on.begin(), grp_on.end(), 0);   // a layer has no route faster than the grouped kernels: every prompt chunk on the native grouped kernels, as before
             std::fill(fused_on.begin(), fused_on.end(), 0);
             std::fill(i8_on.begin(), i8_on.end(), 0);
             n_fused = 0;
@@ -2418,6 +2618,14 @@ struct Engine {
                          n_fused, n_state);
         else
             std::fprintf(stderr, "strata-q36: prompt experts on %s\n", use_mmq ? "MMQ (int8)" : "the native grouped kernels");
+        {   // STRATA_Q36_FUSED_W11=1 (gfx11): the fused kernels' gfx11 form, int8 activation rounding like the other int8 kernels
+            const char* w11 = std::getenv("STRATA_Q36_FUSED_W11");
+            if (w11 != nullptr && w11[0] == '1')
+                std::fprintf(stderr, "strata-q36: STRATA_Q36_FUSED_W11=1: %zu of %zu layers on the fused int8 WMMA kernels (gfx11 form; int8 activation rounding, LOSSY against the FP16 path)\n", n_fused, n_state);
+        }
+        if (K::q36_requant_parse(std::getenv("STRATA_Q36_REQUANT_DOWN")))   // a layer on the grouped kernels sends every chunk there
+            std::fprintf(stderr, "strata-q36: prompt route census: %zu of %zu layers have no route faster than the grouped kernels (n_grouped); the prompt path is %s\n",
+                         n_grouped, n_state, K::q36_prompt_path_ok((int) n_state, (int) n_grouped, pf_grouped) ? "on" : "OFF");
         {
             std::string gerr;
             int64_t big = 0;
@@ -2960,13 +3168,14 @@ struct Engine {
     bool route_group(const Layer& L, const int32_t* slot_of, int T, int ld) {
         const int Kp = (int) m->top_k;
         grouped_by_route = false;
-        if (!fast_k || T > 8 || m->g.n_expert != 256 || Kp != 8) return false;
+        // Kp 1..8 (STRATA_Q36_EXPERTS_USED, serboox/strata f8fb28ca1f08): one fused instance per count; Kp == 8 is the old launch
+        if (!fast_k || T > 8 || m->g.n_expert != 256 || !q36k::route_group_supports(Kp)) return false;
         if (slot_of)
-            q36k::k_route_group<true><<<1, dim3(32, 8), 0, st>>>(logits_r, ids, ewts, T, ld, slot_of, L.blobs, L.stride, grp_ptr,
-                                                                 grp_start, n_groups, ent_dst, ent_tok);
+            q36k::route_group_launch<true>(Kp, logits_r, ids, ewts, T, ld, slot_of, L.blobs, L.stride, grp_ptr, grp_start, n_groups,
+                                           ent_dst, ent_tok, st);
         else
-            q36k::k_route_group<false><<<1, dim3(32, 8), 0, st>>>(logits_r, ids, ewts, T, ld, nullptr, L.blobs, L.stride, grp_ptr,
-                                                                  grp_start, n_groups, ent_dst, ent_tok);
+            q36k::route_group_launch<false>(Kp, logits_r, ids, ewts, T, ld, nullptr, L.blobs, L.stride, grp_ptr, grp_start,
+                                            n_groups, ent_dst, ent_tok, st);
         grouped_by_route = true;
         if (verify_k) {
             // the old top-k into scratch, the ids / weights compared, then the old grouping of the new ids
@@ -3161,7 +3370,20 @@ struct Engine {
                 // STRATA_Q36_ATT_GROUPED=1 the G query heads of a KV head as one product - columns
                 // (t, g) of q16 [kvh][t][g][HD], one GEMM per KV head (a batch of HKV) of N = nt * G columns instead of G
                 // narrow ones; each slice only over the cells its rows see.
-                const bool grouped = att_grouped && att2 != nullptr;
+                // STRATA_XATTN=1 (opt-in, lossy): from STRATA_XATTN_MIN positions on, attention over the key blocks that hold most of
+                // each query block's mass; false = the kernels do not take the shape, and the paths below run
+                bool sparse = false;
+                if (xattn_scratch != nullptr && !rows_mode && !verify && P >= strata::kernels::xattn_config().min_len) {
+                    k_to_f16<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(q, q16, (int64_t) T * H * HD);
+                    sparse = strata::kernels::xattn_prefill_attn(reinterpret_cast<const uint16_t*>(q16), reinterpret_cast<const uint16_t*>(k16),
+                                                                 reinterpret_cast<const uint16_t*>(v16), T, p0, H, HKV, HD, strata::kernels::xattn_config(),
+                                                                 xattn_scratch, xattn_bytes, att, st);
+                    if (!xattn_acted) {
+                        xattn_acted = true;
+                        std::fprintf(stderr, "strata-q36: STRATA_XATTN %s (positions %lld to %d)\n", sparse ? "acts" : "does not take this model's shape", (long long) p0, P - 1);
+                    }
+                }
+                const bool grouped = !sparse && att_grouped && att2 != nullptr;
                 if (grouped) {
                     k_q_f16_grouped<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(q, q16, T, H, HKV, HD);
                     if (att_fa && att_fa_fast)   // STRATA_Q36_FA_FAST: the same kernel with the cheaper per-tile work (bit-identical output)
@@ -3192,9 +3414,9 @@ struct Engine {
                     k_att_ungroup_gate<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(att2, gate, att, T, H, HKV, HD);
                 }
 
-                if (!grouped)   // (the grouped path writes q16 in its own layout)
+                if (!grouped && !sparse)   // (the grouped path writes q16 in its own layout)
                     k_to_f16<<<grid1((int64_t) T * H * HD), kThreads, 0, st>>>(q, q16, (int64_t) T * H * HD);
-                for (int t0 = 0; t0 < T && !grouped; t0 += tq) {
+                for (int t0 = 0; t0 < T && !grouped && !sparse; t0 += tq) {
                     const int nt = std::min(tq, T - t0);
                     for (int kvh = 0; kvh < HKV; ++kvh) {
                         const __half* Kh = k16 + (size_t) kvh * P * HD;
@@ -3228,13 +3450,33 @@ struct Engine {
             } else {
                 // split-K over 256-cell chunks; the chunk grid covers every cell a row can see (graph mode: the whole
                 // context, past-the-end chunks return at once)
+                // STRATA_Q36_ATTN_WINDOW=1: k_attn_window for one session's rows of the shape it is built for (8 query heads per KV
+                // head, 256 dims, --kv fp32 or fp16); everything else, and the switch unset, takes the readers below
+                static const bool attn_window = [] {
+                    const char* v = std::getenv("STRATA_Q36_ATTN_WINDOW");
+                    return v != nullptr && std::atoi(v) != 0;
+                }();
+                const bool window = attn_window && !rows_mode && H == 8 * HKV && HD == 256 && (kv_mode == KV_FP32 || kv_mode == KV_FP16);
+                if (attn_window && !rows_mode) {
+                    static const bool said = [&] {
+                        std::fprintf(stderr, "strata-q36: STRATA_Q36_ATTN_WINDOW=1: %s\n",
+                                     window ? "decode attention reads each K / V chunk once per KV head and pair of rows"
+                                            : "not used (needs --kv fp32 or fp16 and 8 query heads of 256 per KV head)");
+                        return true;
+                    }();
+                    (void) said;
+                }
                 const int rows_per = att_rows / H;
                 for (int t0 = 0; t0 < T; t0 += rows_per) {
                     const int nt = std::min(rows_per, T - t0);
                     const int nc = graph_mode ? n_chunk
                                               : (int) std::min<int64_t>(n_chunk, (p0 + t0 + nt + kChunkCells - 1) / kChunkCells);
                     // --kv picks the reader that matches the store (fp32 is the original kernel)
-                    if (kv_mode == KV_FP32)
+                    if (window && kv_mode == KV_FP32)
+                        launch_attn_window<float>(nc, HKV, q, kc[li], vc[li], dpos, t0, nt, H, ctx, n_chunk, pacc, pm, pl, st);
+                    else if (window)
+                        launch_attn_window<__half>(nc, HKV, q, kc[li], vc[li], dpos, t0, nt, H, ctx, n_chunk, pacc, pm, pl, st);
+                    else if (kv_mode == KV_FP32)
                         k_attn_part<<<dim3(nc, nt * H), kChunkCells, 0, st>>>(q, rows_mode ? nullptr : kc[li],
                                                                              rows_mode ? nullptr : vc[li], dpos, t0, H, HKV,
                                                                              ctx, 1.0f / sqrtf((float) HD), n_chunk, pacc, pm, pl, rs);
@@ -3266,7 +3508,7 @@ struct Engine {
         const bool one = T == 1;
         // a decode batch of up to 8 rows takes the router and the shared expert's gate in one product too (rows of 257) when the fused
         // router follows; the prompt chunks and the checks keep the separate products
-        const bool ext = one || (fast_k && std::getenv("STRATA_Q36_NO_EXT") == nullptr && !verify_k && T <= kGemmT && g.n_expert == 256 && Kp == 8);
+        const bool ext = one || (fast_k && std::getenv("STRATA_Q36_NO_EXT") == nullptr && !verify_k && T <= kGemmT && g.n_expert == 256 && q36k::route_group_supports(Kp));
         if (ext) f32mm(L.router_ext, h, logits_r, N, (int) g.n_expert + 1, T);
         else f32mm(L.router, h, logits_r, N, (int) g.n_expert, T);
         // the hybrid rows path: a batch of up to hybrid_t rows; when only the MTP block is hybrid, its every batch
@@ -3300,7 +3542,8 @@ struct Engine {
                              T, li, peer.device, on_peer, ne, peer.device);
             }
             const bool fz = fused_on[li] != 0;
-            const bool i8l = i8_on[li] != 0;   // our int8 kernels (no sorted-row tables: they collect their own groups)
+            const bool gl = grp_on[li] != 0;   // STRATA_Q36_PF_GROUPED=1: no faster route for this layer: the grouped kernels, inside the prompt path
+            const bool i8l = i8_on[li] != 0 || gl;   // our int8 kernels (no sorted-row tables: they collect their own groups)
             const bool mql = !fz && !i8l;       // MMQ
             int64_t maxr = 0;
             if (mql || lhy(li)) {
@@ -3340,7 +3583,7 @@ struct Engine {
                 // our int8 expert kernels: the layer's rows quantized once, the groups per expert (blobs from wbase: the streamed ring in the hybrid mode), gate/up + SwiGLU + H to int8 and
                 // the down rows into eparts by entry (prow stays null, as the grouped kernels).  A chunk whose experts average few rows takes the grouped kernels (the few-rows route).
                 group_entries(L, nullptr, T, wbase);
-                if (K::q36_i8_chunk_takes(n_ent, ne, i8_few)) {
+                if (!gl && K::q36_i8_chunk_takes(n_ent, ne, i8_few)) {
                     K::native_expert_i8_quantize(h, T, N, i8x, st);
                     K::native_expert_i8(L.L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, std::min<int64_t>(n_ent, g.n_expert), n_ent, i8x, escr, eparts, st);
                 } else {
@@ -4327,8 +4570,12 @@ struct Engine {
     /// `cancel`: a stop asked for before the state moves keeps only x (the caller then emits no draft), so that a request
     /// stopped mid-answer leaves the state at the tokens it has shown: a conversation that continues from them (the server's
     /// hand-over of a stopped request to a batch slot) reuses it instead of reading them again.
+    /// `judge` (a sampled request, STRATA_Q36_SPEC_SAMPLE=1; storm-ace f74984a171): decides the window from the rows'
+    /// logits instead of the greedy picks - it writes picks 0 .. a and returns a, the drafts it kept (row i's logits:
+    /// host_logits_row(i)).  Null: the greedy rule, as before.
+    using Judge = std::function<int(const std::vector<int32_t>& drafts, int32_t* picks)>;
     int spec_step(int x_tok, const std::vector<int32_t>& fix, int D, std::vector<int32_t>& drafts, int32_t* picks,
-                  const std::atomic<bool>* cancel = nullptr) {
+                  const std::atomic<bool>* cancel = nullptr, const Judge* judge = nullptr) {
         const int N = (int) m->g.n_embd;
         if (main_hybrid) D = std::min<int>(D, (int) (kRebalanceEvery - pos % kRebalanceEvery) - 1);
         const int T0 = (int) fix.size() + 1;   // the redo rows and the row of x
@@ -4378,9 +4625,14 @@ struct Engine {
         CK(cudaMemcpyAsync(hpin + 2, pick, (size_t) T * 4, cudaMemcpyDeviceToHost, st));
         CK(cudaStreamSynchronize(st));
         int a = 0;
-        while (a < D && hpin[2 + a] == drafts[(size_t) a]) ++a;
-        if (cancel != nullptr && cancel->load()) a = 0;
-        for (int i = 0; i <= a; ++i) picks[i] = hpin[2 + i];
+        if (judge != nullptr) {   // STRATA_Q36_SPEC_SAMPLE: the sampled rule writes the picks
+            a = (*judge)(drafts, picks);
+            if (cancel != nullptr && cancel->load()) a = 0;
+        } else {
+            while (a < D && hpin[2 + a] == drafts[(size_t) a]) ++a;
+            if (cancel != nullptr && cancel->load()) a = 0;
+            for (int i = 0; i <= a; ++i) picks[i] = hpin[2 + i];
+        }
         commit(a + 1);
         CK(cudaMemcpyAsync(hlast, hmain + (size_t) a * N, (size_t) N * 4, cudaMemcpyDeviceToDevice, st));
         pos += a + 1;
@@ -4940,6 +5192,7 @@ bool place_experts(Model& m, Engine& E, double vram_gib, int threads, int hybrid
 
 // ------------------------------------------------------------------------------------------------ sampling
 using strata::qwen35::Sampling;
+using strata::qwen35::sample_spec;
 
 int sample(std::vector<float>& lg, const Sampling& s, const std::vector<int32_t>& hist, std::mt19937_64& rng) {
     strata::qwen35::apply_penalties(lg, s, hist);
@@ -5202,7 +5455,13 @@ struct Serve {
             bool done = false;
             int y = y0;
             for (int j = 0; j < rows_kept; ++j) {
-                if (j == 1) y = E.rows_pick[r0 + 1];
+                if (j == 1) {
+                    y = E.rows_pick[r0 + 1];
+                    if (sl.smp.needs_logits()) {   // a sampled slot draws its second token too (hist holds the first one by now)
+                        E.host_logits_row(r0 + 1, lg);
+                        y = sample(lg, sl.smp, sl.hist, sl.rng);
+                    }
+                }
                 ss.live.push_back(fed[j]);
                 std::printf("BT %d %d\n", b, y);
                 ++sl.produced;
@@ -5548,10 +5807,33 @@ struct Serve {
         // text); sampled ones, and requests beside others, one token at a time
         // (STRATA_Q36_MTP_SAMPLED=1: opt-in toggle allowing sampled requests to utilize MTP speculative drafting)
         static const bool mtp_sampled = std::getenv("STRATA_Q36_MTP_SAMPLED") != nullptr && std::string(std::getenv("STRATA_Q36_MTP_SAMPLED")) != "0";
-        const bool spec = E.mtp_d > 0 && (!smp.needs_logits() || mtp_sampled) && !adm;
+        // STRATA_Q36_SPEC_SAMPLE=1 (storm-ace f74984a171, opt-in; read once): a sampled request alone with the MTP block takes
+        // speculative steps too - each draft kept with its probability under the request's sampler (sample_spec), so its
+        // tokens have the plain sampler's distribution (not its random stream).  MTP_SAMPLED uses the same rule here: it took the
+        // greedy picks before, so a sampled answer was greedy after its first token.  Both unset: one token a time.
+        static const bool spec_sample = [] {
+            const char* v = std::getenv("STRATA_Q36_SPEC_SAMPLE");
+            const bool on = v != nullptr && v[0] == '1';
+            if (on) std::fprintf(stderr, "strata-q36: STRATA_Q36_SPEC_SAMPLE=1: a sampled request that runs alone verifies drafts under its own sampler\n");
+            return on;
+        }();
+        const bool sampled = smp.needs_logits();
+        const bool spec = E.mtp_d > 0 && (!smp.needs_logits() || mtp_sampled || spec_sample) && !adm;
         std::vector<int32_t> fix, drafts;
         int32_t picks[16];
         int nx = smp.needs_logits() ? -1 : E.greedy();
+        Engine::Judge judge = [&](const std::vector<int32_t>& dr, int32_t* pk) {
+            std::vector<int32_t> h2 = hist;   // hist ends with the window's first token
+            for (int i = 0; i < (int) dr.size(); ++i) {
+                E.host_logits_row(i, lg);
+                pk[i] = sample_spec(lg, smp, h2, rng, dr[(size_t) i]);
+                if (pk[i] != dr[(size_t) i]) return i;
+                h2.push_back(dr[(size_t) i]);
+            }
+            E.host_logits_row((int) dr.size(), lg);
+            pk[dr.size()] = sample(lg, smp, h2, rng);
+            return (int) dr.size();
+        };
         if (adm) {
             if (smp.needs_logits()) {
                 E.host_logits(lg);
@@ -5606,7 +5888,7 @@ struct Serve {
             if (!emit(nx)) break;
             if (n_active > 0) window();
             if (spec && n_active == 0 && E.pos + E.mtp_d + 1 <= E.ctx) {
-                const int a = E.spec_step(nx, fix, E.mtp_d, drafts, picks, &stop);
+                const int a = E.spec_step(nx, fix, E.mtp_d, drafts, picks, &stop, sampled ? &judge : nullptr);
                 offered += E.mtp_d;
                 accepted += a;
                 // the state now holds x and every accepted draft, whether or not the answer ends inside them (an end of

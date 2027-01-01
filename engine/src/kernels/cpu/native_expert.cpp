@@ -285,6 +285,12 @@ bool iq512_supported(int type) noexcept {
     return type == 16 || type == 17 || type == 18 || type == 21 || type == 22;
 }
 
+bool iq256_gemm_supported(int type) noexcept { return type == 17 || type == 23; }
+int iq256_gemm_min() noexcept {
+    static const int v = [] { const char* e = std::getenv("STRATA_IQ256_GEMM"); return e ? std::max(0, std::atoi(e)) : 0; }();
+    return v;
+}
+
 bool iq256_supported(int type) noexcept {
     return type == 16 || type == 17 || type == 18 || type == 21 || type == 22 || type == 23;
 }
@@ -715,6 +721,15 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
         iq256_gu_rows_exact_one(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act[0], ff[0], r0, r1);
         return;
     }
+    // STRATA_CPU_IQ3S_MULTIROW=2 (default off; iq_avx2_rows.inl mr_*): ONE token of an IQ3_S / IQ3_XXS expert on the decode-once kernel in ggml's float
+    // order, where ggml-cpu's AVX2 dot is the one the exact rows copy (the same guard as STRATA_CPU_IQ_ALL_EXACT1 above): ggml's bits, as with ggml's
+    // dot.  =1 leaves a lone token on ggml's dot and takes only the groups (below).
+    static const int mr_mode = iq3s_mr_mode() > 0 && avx2 && !cpu_avx512_ok() ? iq3s_mr_mode() : 0;
+    if (mr_mode == 2 && nt == 1 && nt < native_gu_mt_min(f.gu_type) && f.tail_off == 0 && iq3s_mr_supported(f.gu_type) && flavour_avx2() &&
+        !flavour_avx512()) {
+        iq3s_mr_gu_rows(true, f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, 1, ff, r0, r1);
+        return;
+    }
     // 0.2.5 (AVX-512 CPUs where a gather is cheap: Intel Sapphire Rapids and later): ONE token of an IQ3_XXS / IQ3_S expert on the
     // 512-bit exact rows, ggml-cpu's single-token AVX2 dot bit for bit with the grid words gathered: 1.3x ggml's dot on a Xeon 8468
     // (x512_bench), the same output.  Where the multi-token rule (#152) already sends one token to the multi-token kernel
@@ -829,12 +844,20 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
     // it, as before (its rows would round differently).  Each kernel only for the formats it implements: falling
     // through an empty switch would leave ff unwritten instead of falling back to ggml-cpu.
     static const bool cpu512 = cpu_vnni_ok();
+    static const int gemm_min = iq256_gemm_min();
+    const bool gemm = gemm_min > 0 && nt >= gemm_min && avx2 && !cpu512 && f.tail_off == 0 && iq256_gemm_supported(f.gu_type);
+    (void) gemm;   // (x86 only)
     if (nt >= mt_min && (iq512_supported(f.gu_type) || (!cpu512 && iq256_supported(f.gu_type)))) {
         if (singleton_iq) {
 #if defined(__x86_64__) || defined(_M_X64)
             if (avx512 && flavour_avx2() &&
                 (f.gu_type == 18 || f.gu_type == 21 || f.gu_type == 22) && iq512_reference_ok(f.gu_type)) {
                 iq512_reference_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
+                return;
+            }
+            // STRATA_IQ256_GEMM: the packed rows, ggml's one-token bits as well, and for IQ4_XS too
+            if (gemm && flavour_avx2() && !flavour_avx512()) {
+                iq256_gemm_gu_rows(f.gu_type, true, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
                 return;
             }
             if (avx2 && flavour_avx2() && !flavour_avx512() && f.tail_off == 0 && iq256x_supported(f.gu_type)) {
@@ -846,6 +869,17 @@ void native_gu_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* co
         } else {
             if (avx512 && iq512_supported(f.gu_type)) {
                 iq512_gu_rows(f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
+                return;
+            }
+#if defined(__x86_64__) || defined(_M_X64)
+            if (gemm) {   // the same bits as iq256_gu_rows
+                iq256_gemm_gu_rows(f.gu_type, false, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
+                return;
+            }
+#endif
+            // STRATA_CPU_IQ3S_MULTIROW=1|2: the groups the AVX-2 multi-token rows serve, on the decode-once kernel (the same bits)
+            if (mr_mode >= 1 && nt <= 8 && f.tail_off == 0 && iq3s_mr_supported(f.gu_type)) {
+                iq3s_mr_gu_rows(false, f.gu_type, blob, f.gu_row, f.up_off, (int) f.n_embd, act, nt, ff, r0, r1);
                 return;
             }
             if (avx2 && iq256_supported(f.gu_type)) {
@@ -1111,6 +1145,15 @@ void native_down_rows_impl(const NativeFmt& f, const uint8_t* blob, const void* 
         }
     }
     static const bool avx2_iq_down = cpu_avx2_ok() && std::getenv("STRATA_NO_IQ256") == nullptr;
+#if defined(__x86_64__) || defined(_M_X64)
+    // STRATA_IQ256_GEMM: IQ4_XS down rows decoded once for all the tokens, the same bits.  (IQ2_XS has the rows above, faster up to 4 tokens.)
+    static const int gemm_min = iq256_gemm_min();
+    if (gemm_min > 0 && avx2_iq_down && nt >= 2 && nt >= gemm_min && f.tail_off == 0 && f.d_type == 23 && !cpu_vnni_ok() &&
+        flavour_avx2() && !flavour_avx512()) {
+        iq256_gemm_rows(f.d_type, true, blob + f.down_off, f.d_row, n, hq, nt, out, r0, r1);
+        return;
+    }
+#endif
     if (avx2_iq_down && nt >= 2 && f.tail_off == 0 &&
         (Arithmetic == NativeArithmetic::Default || (flavour_avx2() && !flavour_avx512())) &&
         iq256x_supported(f.d_type)) {

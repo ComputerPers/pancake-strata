@@ -455,7 +455,19 @@ struct GpuPlanSink {
     /// prompt, batch and pipelined window): off.  Verifier::run sets it around its own pool call only.
     int ecap = -1;
     int ecap_first = 1;
+    /// STRATA_MISS_BUDGET=<b> (verify.cpp, opt-in, changes the output; core/miss_budget.hpp): this call's published routing
+    /// weights, [n_tok][k]; null (the default): off.  A token's missed experts are then skipped like a tail expert (kind -2),
+    /// lightest first, up to the share miss_budget of its weight.  miss_marks: [layers * experts], only the experts marked 1
+    /// are candidates; null: every missed one.
+    const float* skip_w = nullptr;
+    float miss_budget = 0.0f;
+    const uint8_t* miss_marks = nullptr;
+    /// STRATA_ROUTE_MEM: the window this call belongs to (Verifier::run only; 0 rows everywhere else): its position, its rows, this
+    /// group's first row, and whether the group is the window's last one.
+    int64_t win_pos = 0, win_rows = 0, win_row0 = 0;
+    bool win_last = true;
     int32_t* ahead_ids = nullptr;    ///< Verifier::set_router_ahead: the next layer's likely experts, [n_tok][k] in mapped memory (null: none)
+    bool no_pcie = false;            ///< STRATA_PCIE_SKIP_EMPTY=1: the window's graph has no PCIe part, so the pool must plan no PCIe group (any share)
 };
 
 /// Verifier::set_pcie_balance: a verify window's costs, fitted to each layer's measured times (ms, least squares with
@@ -686,6 +698,10 @@ struct ExpertDispatch {
     /// distinct experts behind them (neither copied nor computed; not in tail_skipped / tail_experts)
     int64_t ecap_entries = 0;
     int64_t ecap_experts = 0;
+    /// STRATA_MISS_BUDGET=<b>: entries skipped to stay within the weight budget, and the distinct experts behind them (neither
+    /// copied nor computed; not in the counters above)
+    int64_t mbudget_entries = 0;
+    int64_t mbudget_experts = 0;
     double ms_plan = 0, ms_actq = 0, ms_jobs = 0, ms_run = 0;   ///< verify-window dispatch sections
     /// 149-cold STRATA_COLD_OVERLAP: 0 off (the CPU starts once every blob of the layer is read), 1 the blobs that
     /// must be read are read in the background while the pool computes the ready experts, each landed one computed

@@ -16,6 +16,9 @@
 #include "strata/core/doorbell_res.hpp"
 #include "strata/kernels/gfx_arch.hpp"
 #include "strata/kernels/mmvq_wide_exact.hpp"
+#if defined(STRATA_HAVE_Q5K_HEAD)
+#include "strata/kernels/head_fmt.hpp"
+#endif
 #include "strata/core/verify.hpp"
 #if defined(STRATA_Q4_LITE) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
 #include "strata/core/tp2_comm.hpp"
@@ -30,7 +33,10 @@
 #include "strata/core/p2p_safe.hpp"
 #include "strata/core/pending_cuda_error.hpp"
 #include "strata/core/verify_ecap.hpp"   // pancake STRATA_VERIFY_ECAP
+#include "strata/core/miss_budget.hpp"   // STRATA_MISS_BUDGET
+#include "strata/program/tier_miss_budget.hpp"   // (its optional candidate table)
 #include "strata/core/window_evict.hpp"
+#include "strata/core/capture_beat.hpp"
 #include "strata/core/expert_nibble.hpp"
 #include "strata/core/pin_budget.hpp"
 #include "strata/core/token_mask.hpp"
@@ -337,6 +343,27 @@ inline bool g_sh_q8_reuse() {
 // fork F4 (Eddoursul): 2-4 token dense projections read an interleaved copy of the q8_1 activations (bitwise the same
 // outputs); STRATA_MMVQ_IL=0 keeps native_mmvq's multi-column kernels
 inline bool g_mmvq_il() { static const bool on = [] { const char* v = std::getenv("STRATA_MMVQ_IL"); return v == nullptr || v[0] != '0'; }(); return on; }
+#if defined(STRATA_HAVE_Q5K_HEAD)
+// STRATA_Q5K_HEAD=1 (NVIDIA builds, off by default): the window's head on the kernel of its format (head_fmt.hpp: Q5_K from basalt; IQ4_XS,
+// Q6_K and Q4_K on the same design), 1 to 8 columns, with the bits of native_mmvq's one-column kernel.  False: the kernels below run.  At 3 and
+// 4 columns those three formats stay on native_mmvq_il, which measured faster there (RTX 3060)
+bool q5k_head_window(int type, const void* weights, const void* xq, float* y, int n_in, int n_vocab, int cols, cudaStream_t cs) {
+    static const bool on = [] { const char* v = std::getenv("STRATA_Q5K_HEAD"); return v != nullptr && v[0] == '1'; }();
+    if (!on) return false;
+    const strata::kernels::HeadFmt* const f = strata::kernels::head_fmt(type);
+    static const bool said = [&] {
+        if (f != nullptr) std::fprintf(stderr, "strata verify: STRATA_Q5K_HEAD=1: the output head (ggml type %d) runs on its format's own kernel (the bits of the one-column kernel)\n", type);
+        else std::fprintf(stderr, "strata verify: STRATA_Q5K_HEAD=1 ignored (it serves Q5_K, IQ4_XS, Q6_K and Q4_K heads, not ggml type %d)\n", type);
+        return true;
+    }();
+    (void) said;
+    if (f == nullptr) return false;
+    if (type != 13 && (cols == 3 || cols == 4) && g_mmvq_il() && strata::kernels::native_mmvq_il_supported(type, cols, n_vocab)) return false;
+    if (!f->gemv(weights, xq, y, n_in, n_vocab, cols, cs)) return false;
+    strata::dispatch::kernel(strata::dispatch::kDense, 0, type, n_in, n_vocab, cols);
+    return true;
+}
+#endif
 // STRATA_SELECT_LONG=1 (opt-in): a window graph past select_long_at() cells takes the long-context QSA select
 // (qsa_block_topk_long's multi-CTA top-k through topk_scratch_, qsa_block_scores_long's shuffle-free decode scorer;
 // both compute capability 6.x by default, the same ids and score bits).  Each costs ~6 more kernels a call, which only
@@ -1635,6 +1662,21 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
                                  "(rows 1..T-1, never row 0) reads at most %d CPU expert(s) that row 0 and the rows before it do "
                                  "not read anyway, by routing rank; the rest add zero.  Not in a prompt read, a merged first "
                                  "window, or a batch or pipelined window\n", ecap_, ecap_);
+        // STRATA_WINDOW_POLICY=N[,margin[,cap]] (opt-in, changes the output; spec/window_policy.hpp)
+        const char* wv = std::getenv("STRATA_WINDOW_POLICY");
+        const strata::spec::WindowPolicyCfg wc = strata::spec::window_policy_parse(wv);
+        wpol_ = strata::spec::WindowPolicy();
+        const char* woff = wc.n < 0                 ? "not N[,margin[,cap]] with N 1..64, margin 0..16, cap 0..63"
+                           : remote_opt_ != nullptr ? "not taken with --remote-expert-opt"
+                           : route_tail_renorm_env_on(std::getenv("STRATA_ROUTE_TAIL_RENORM")) ? "not taken with STRATA_ROUTE_TAIL_RENORM" : nullptr;
+        if (wc.n != 0 && woff != nullptr) std::fprintf(stderr, "strata verify: STRATA_WINDOW_POLICY=%s: off: %s\n", wv, woff);
+        else if (wc.n != 0) {
+            wpol_ = strata::spec::WindowPolicy(wc);
+            std::fprintf(stderr, "strata verify: STRATA_WINDOW_POLICY=%d,%d,%d (lossy: changes the output): a decode window keeps ceil(mean "
+                                 "accepted drafts of the last %d windows) + 1 + %d rows as they are; each later draft row reads at most %d CPU "
+                                 "expert(s) of its own%s.  The windows of STRATA_VERIFY_ECAP\n", wc.n, wc.margin, wc.cap, wc.n, wc.margin, wc.cap,
+                         ecap_ >= 0 ? " (in place of STRATA_VERIFY_ECAP)" : "");
+        }
     }
 
     // ---- mapped staging
@@ -2338,6 +2380,35 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     }
     if (layer_ar_env_on_) refresh_ar();
 #endif
+    {   // STRATA_MISS_BUDGET=<b> (opt-in, changes the output; core/miss_budget.hpp)
+        const char* v = std::getenv("STRATA_MISS_BUDGET");
+        miss_budget_ = strata::core::miss_budget_parse(v);
+        sink_.miss_marks = nullptr;
+        const char* off = v == nullptr || v[0] == '\0'                              ? ""
+                          : miss_budget_ <= 0.0f                                    ? "not a share in (0, 1)"
+                          : all_resident_                                           ? "every expert is in the GPU cache"
+                          : remote_opt_ != nullptr                                  ? "not taken with --remote-expert-opt"
+                          : route_tail_renorm_env_on(std::getenv("STRATA_ROUTE_TAIL_RENORM")) ? "not taken with STRATA_ROUTE_TAIL_RENORM" : nullptr;
+        if (off != nullptr) {
+            miss_budget_ = 0.0f;
+            if (off[0] != '\0') std::fprintf(stderr, "strata verify: STRATA_MISS_BUDGET=%s: off: %s\n", v, off);
+        } else {
+            // STRATA_TIER_MISS_FILE with STRATA_TIER_MISS_BUDGET: only the experts the table marks are candidates
+            static strata::program::TierMissBudget table;
+            const char* f = std::getenv("STRATA_TIER_MISS_FILE");
+            const double tb = strata::program::TierMissBudget::parse_budget(std::getenv("STRATA_TIER_MISS_BUDGET"));
+            if (f != nullptr && f[0] != '\0' && tb > 0.0) {
+                if (!table.on() && table.load_file(f)) table.build(tb);
+                if (table.shape_matches(g.n_layers, g.n_expert)) sink_.miss_marks = table.marks();
+            }
+            std::fprintf(stderr, "strata verify: STRATA_MISS_BUDGET=%g (lossy: changes the output): per token the missed experts with the "
+                                 "smallest routing weights are neither copied nor computed, up to %.1f%% of the token's weight; %s.  Not with "
+                                 "--peer-device or STRATA_DEVICE_PCIE_FILL\n", (double) miss_budget_, 100.0 * (double) miss_budget_,
+                         sink_.miss_marks != nullptr ? "only the experts STRATA_TIER_MISS_FILE marks" : "every missed expert may go");
+        }
+        sink_.miss_budget = miss_budget_;
+    }
+    if (!standin_init(g, T, err)) return false;   // STRATA_STANDIN_LEARN / _APPLY
     std::fprintf(stderr, "strata verify: window up to %d tokens, %.1f MiB of device buffers%s\n", max_t,
                  (double) count.used / 1048576.0,
                  all_resident_ ? " (100% VRAM resident: zero-doorbell graph)" : "");
@@ -2530,8 +2601,93 @@ void Verifier::set_loop_cd_in_thinking(bool in_thinking) {
 
 #endif
 
+const float* Verifier::skip_weights(int first_row) const {
+    return miss_budget_ > 0.0f ? h_w_ + (size_t) first_row * ss_->k : nullptr;
+}
+
+Verifier::Standin::~Standin() {
+    learner.reset();
+    if (h_was) cudaFreeHost(h_was);
+    if (h_scale) cudaFreeHost(h_scale);
+}
+
+// STRATA_STANDIN_LEARN=n (every n-th stand-in of STRATA_ROUTE_RESIDENT is a sample) and STRATA_STANDIN_APPLY=1 (the learned scale
+// goes on the stand-in's weight; without a STRATA_STANDIN_LEARN it learns from every 64th)
+bool Verifier::standin_init(const ModelGeometry& g, int64_t T, std::string& err) {
+    const char* v = std::getenv("STRATA_STANDIN_LEARN");
+    const char* a = std::getenv("STRATA_STANDIN_APPLY");
+    const bool apply = a != nullptr && std::atoi(a) != 0;
+    const int every = v != nullptr && std::atoi(v) > 0 ? std::atoi(v) : apply ? 64 : 0;
+    standin_.reset();
+    if (every == 0) return true;
+    const char* off = !(route_resident_cfg().margin > 0.0f)     ? "it needs STRATA_ROUTE_RESIDENT=<margin in logits> above 0; without it no expert is replaced"
+                      : g.n_expert != 512 || ss_->k != 10       ? "it needs a model with 512 experts, 10 a token"
+                      : hits_.d_res == nullptr || all_resident_ ? "no expert is ever missed" : nullptr;
+#if defined(STRATA_GPU_METAL)
+    if (off == nullptr) off = "not on Metal";
+#endif
+    if (off != nullptr) {
+        std::fprintf(stderr, "strata verify: STRATA_STANDIN_LEARN / _APPLY: off: %s\n", off);
+        return true;
+    }
+    auto s = std::make_unique<Standin>();
+    const size_t n = (size_t) (g.n_layers * g.n_expert);
+    if (!mapped((size_t) (T * ss_->k) * 4, (void**) &s->h_was, (void**) &s->m_was) ||
+        (apply && !mapped(n * 4, (void**) &s->h_scale, (void**) &s->m_scale))) {
+        (void) cudaGetLastError();
+        err = "verify: the buffers of STRATA_STANDIN_LEARN could not be allocated " + strata::core::pin_exhausted_hint();
+        return false;
+    }
+    std::fill(s->h_was, s->h_was + T * ss_->k, -1);
+    if (apply) std::fill(s->h_scale, s->h_scale + n, 1.0f);
+    standin_ = std::move(s);
+    std::fprintf(stderr, "strata verify: STRATA_STANDIN_LEARN=%d%s: every %d%s expert that STRATA_ROUTE_RESIDENT replaced is computed on a CPU "
+                         "thread beside its stand-in, %s\n", every, apply ? ", STRATA_STANDIN_APPLY=1 (lossy: changes the output)" : "", every,
+                 every == 1 ? "st" : every == 2 ? "nd" : every == 3 ? "rd" : "th",
+                 apply ? "and the scale that brings the two closest goes on the stand-in's weight" : "to measure how far apart they are");
+    const int64_t E = g.n_expert, N = g.n_embd;
+    Standin* const p = standin_.get();
+    p->learner = std::make_unique<StandinLearner>(g.n_layers, E, N, every, [p, N](int64_t l, int32_t e, const float* x, float* y) {
+        using namespace strata::kernels::cpu;
+        const auto& lay = expert_layout();
+        if (p->src == nullptr || !lay.native || (size_t) l >= lay.fmt.size()) return false;
+        const NativeFmt& f = lay.fmt[(size_t) l];
+        if (f.tail_off != 0 || f.bytes == 0 || f.n_embd != N) return false;
+        thread_local std::vector<uint8_t> blob, act, hq;
+        thread_local std::vector<float> ff;
+        blob.resize(std::max((size_t) lay.blob_bytes(l), f.bytes));
+        act.resize(std::max<size_t>(f.act_bytes, 1));
+        hq.resize(std::max<size_t>(f.h_bytes, 1));
+        ff.resize((size_t) f.n_ff);
+        if (!p->src->copy_blob(l, e, blob.data())) return false;
+        native_quant_act(f, x, act.data());
+        const void* in[1] = {act.data()};
+        float* mid[1] = {ff.data()};
+        native_gu_rows(f, blob.data(), in, 1, mid, 0, (int) f.n_ff);
+        native_quant_h(f, ff.data(), hq.data());
+        in[0] = hq.data();
+        float* out[1] = {y};
+        native_down_rows(f, blob.data(), in, 1, out, 0, (int) N);
+        return true;
+    });
+    return true;
+}
+
+void Verifier::set_standin_source(ExpertSource* src) {
+    for (Verifier* v = this; v != nullptr; v = v->next_)
+        if (v->standin_ != nullptr) v->standin_->src = src;
+}
+
+std::string Verifier::standin_report() const {
+    std::string r;
+    for (const Verifier* v = this; v != nullptr; v = v->next_)
+        if (v->standin_ != nullptr && v->standin_->learner)
+            r += "strata serve: STRATA_STANDIN_LEARN since the start: " + v->standin_->learner->report() + "\n";
+    return r;
+}
+
 void Verifier::init_res_check() {
-    const int32_t* res = remote_opt_ || always_publish_ ? nullptr : hits_.d_res;
+    const int32_t* res = remote_opt_ || always_publish_ || publish_all() ? nullptr : hits_.d_res;
 #if defined(STRATA_USE_HIP)
     if (g_doorbell_store) res = nullptr;
 #endif
@@ -2766,12 +2922,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     const int dev_pcie_max_m = dev_pcie
         ? strata::core::device_pcie_fill_max_m_env(std::getenv("STRATA_DEVICE_PCIE_FILL_MAX_M"), dev_pcie_per)
         : 0;
+    const bool no_pcie_part = pcie_part_skipped();   // STRATA_PCIE_SKIP_EMPTY=1 (never with dev_pcie, which needs a share of 1)
 #if defined(STRATA_GPU_METAL)
     constexpr bool pcie_ov_metal = true;
 #else
     constexpr bool pcie_ov_metal = false;
 #endif
-    const bool pcie_fetch_ov = strata::core::pcie_fetch_overlap_active(
+    const bool pcie_fetch_ov = !no_pcie_part && strata::core::pcie_fetch_overlap_active(
         pcie_fetch_overlap_, pcie_ov_metal, ar_on(), dev_hits, sink_.pcie_mode,
         pcie_cs_ != nullptr && pcie_fork_ != nullptr && pcie_join_ != nullptr,
         m_bal_ != nullptr, prof_on_);
@@ -2807,6 +2964,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                 (long) (layer_ar_pdl_env_on_ && G == 1 && pdl_supported()));
     if (dev_pcie)
         strata::dispatch::notef("win device_pcie_fill=1 max_m=%ld per=%ld", (long) dev_pcie_max_m, (long) dev_pcie_per);
+    if (no_pcie_part) strata::dispatch::note("win pcie_skip_empty=1");
     strata::dispatch::notef("win pdl=%ld side_mixer=%ld side_proj=%ld", (long) pdl_on, (long) side_mixer_mode, (long) side_proj);
     strata::dispatch::notef("win df_branch=%ld sh_stream=%ld prof=%ld", (long) (df_branch_ && G == 1 && !batch_rec_ && !prof_on_ && !side_mixer), (long) sh_stream_on(), (long) prof_on_);
     if (pcie_fetch_ov)
@@ -2816,20 +2974,36 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
     // makes side i depend on everything captured on `cs` so far, join(i) makes `cs` depend on everything captured on
     // side i: a branch never races with what came before its fork or after its join.  Not in a split or batch window,
     // nor under the stage profiler (whose stamps are on `cs`).
-    // BW-5 (STRATA_L2_PF=1, default off; CUDA only): while the graph waits for the CPU experts' rows, a low-priority side
+    // BW-5 (STRATA_L2_PF=1, default off): while the graph waits for the CPU experts' rows, a low-priority side
     // stream pulls the NEXT layer's dense weights (the GGUF-form projections, the hyper-connection and router weights,
     // the shared expert's) into the L2 cache with prefetch hints.  The hints read and write nothing: the window's values
     // are the same bits.  STRATA_L2_PF_MIB=n keeps only the first n MiB of a layer's weights (in the order the layer
     // reads them), STRATA_L2_PF_BLOCKS the grid size.  One-token and all-resident windows are left alone.
+    // HIP (RDNA, opt-in; the idea is Gufo's MALL read-ahead, MIT): there is no hint instruction, so a small kernel reads the
+    // bytes and drops them, which leaves them in the L2 and the Infinity Cache.  =1: the same places as on CUDA.  =2: also a
+    // layer whose experts are all resident: the read starts after its experts, beside the combine, and the next layer's
+    // shared expert on the same stream joins it; with =2 the cap is 2 MiB unless STRATA_L2_PF_MIB is set.  Both need the side
+    // stream (STRATA_SH_STREAM=1, off by default on HIP).
     static const int l2pf_env = [] { const char* e = std::getenv("STRATA_L2_PF"); return e != nullptr ? std::atoi(e) : 0; }();
     std::vector<strata::kernels::L2PrefetchSet> l2pf;
-#if defined(STRATA_USE_HIP)
-    constexpr bool l2pf_cuda = false;   // the prefetch hint kernel is CUDA only
+    bool l2pf_open = false;   // a read-ahead on sh_cs_ that no recorded ev_join_ covers yet (STRATA_L2_PF=2)
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    const bool l2pf_ar = l2pf_env >= 2;                       // also the all-resident layers
+    const bool l2pf_ok = sh_stream_on() && (l2pf_ar || !ar_on());
+    if (l2pf_env != 0 && !sh_stream_on()) {
+        static const bool said = std::fprintf(stderr, "strata: STRATA_L2_PF=%d does nothing without the side stream (STRATA_SH_STREAM=1)\n", l2pf_env) > 0;
+        (void) said;
+    }
+#elif defined(STRATA_USE_HIP)
+    constexpr bool l2pf_ar = false, l2pf_ok = false;          // gfx906: no kernel
 #else
-    constexpr bool l2pf_cuda = true;
+    constexpr bool l2pf_ar = false;
+    const bool l2pf_ok = !ar_on();
 #endif
-    if (l2pf_cuda && l2pf_env != 0 && G == 1 && !batch_rec_ && !prof_on_ && !ar_on()) {
-        static const long l2pf_mib = [] { const char* e = std::getenv("STRATA_L2_PF_MIB"); return e != nullptr ? std::atol(e) : 0L; }();
+    if (l2pf_ok && l2pf_env != 0 && G == 1 && !batch_rec_ && !prof_on_) {
+        static const long l2pf_mib_env = [] { const char* e = std::getenv("STRATA_L2_PF_MIB"); return e != nullptr ? std::atol(e) : -1L; }();
+        const long l2pf_mib = l2pf_mib_env >= 0 ? l2pf_mib_env : l2pf_ar ? 2 : 0;
+        long l2pf_left_out = 0;
         l2pf.resize((size_t) g.n_layers);
         std::vector<std::vector<std::pair<int, std::pair<const void*, uint64_t>>>> per((size_t) g.n_layers);
         for (const auto& kv : wt.all()) {
@@ -2845,12 +3019,32 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             else if (w.native_data != nullptr) { p = w.native_data; b = w.native_bytes; }
             else if (w.data != nullptr && w.resident) { p = w.data; b = w.bytes; }
             if (p == nullptr || b == 0) continue;
+#if defined(STRATA_USE_HIP)
+            // the bytes the decode kernel reads: a Q8_0 matrix's packed copy (its two planes have the GGUF blocks' size);
+            // a Q6_K matrix with a packed copy is left out
+            const int8_t* qs = nullptr;
+            if (p == w.native_data && w.native_type == 8 && strata::kernels::native_q8_0_packed_lookup(p, &qs, nullptr, nullptr, nullptr)) p = qs;
+            if (p == w.native_data && w.native_type == 14 && strata::kernels::native_q6_k_packed_enabled() && w.ne0 >= 1024 && w.ne1 >= 512) continue;
+            // these are real loads, not hints: only ranges inside one device allocation.  Checking at capture is enough: the
+            // ranges are weights of `wt` and their packed copies, which are freed only as a whole (NativeDense::release, the
+            // arena), and the window's own mat-vecs replay with the same raw pointers.  Whoever frees single weights while
+            // graphs live has to drop the graphs first, with or without the read-ahead.
+            hipDeviceptr_t base = nullptr;
+            size_t size = 0;
+            if (hipMemGetAddressRange(&base, &size, (hipDeviceptr_t) p) != hipSuccess || base == nullptr ||
+                (uintptr_t) p + b > (uintptr_t) base + size) { (void) cudaGetLastError(); ++l2pf_left_out; continue; }
+#endif
             // the order the layer reads them: the attention-side hyper-connection, the mixer / projections, the FFN side
             const int rank = nm.find("hc_attn_") != std::string::npos ? 0
                              : (nm.find("attn_") != std::string::npos || nm.find("ssm_") != std::string::npos || nm.find("indexer") != std::string::npos) ? 1
                              : nm.find("hc_ffn_") != std::string::npos ? 2
                              : nm.find("gate_inp") != std::string::npos ? 3 : 4;
+#if defined(STRATA_USE_HIP)
+            const int late = rank == 1 && nm.find("attn_qkv") == std::string::npos ? 1 : 0;   // a small cap: the first projection first
+            per[(size_t) li].push_back({2 * rank + late, {p, b}});
+#else
             per[(size_t) li].push_back({rank, {p, b}});
+#endif
         }
         uint64_t max_layer = 0;
         for (int64_t li = 0; li < g.n_layers; ++li) {
@@ -2869,8 +3063,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         static bool l2pf_said = false;
         if (!l2pf_said) {
             l2pf_said = true;
-            std::fprintf(stderr, "strata: STRATA_L2_PF=%d: next-layer dense-weight L2 prefetch while the window waits for CPU experts (largest layer %.1f MiB%s)\n",
-                         l2pf_env, (double) max_layer / 1048576.0, l2pf_mib > 0 ? ", capped" : "");
+            std::fprintf(stderr, "strata: STRATA_L2_PF=%d: next-layer dense-weight L2 prefetch while the window waits for CPU experts%s (largest layer %.1f MiB%s)\n",
+                         l2pf_env, l2pf_ar ? " and after the experts of an all-resident layer" : "", (double) max_layer / 1048576.0,
+                         l2pf_mib > 0 ? ", capped" : "");
+            if (l2pf_left_out > 0) std::fprintf(stderr, "strata: STRATA_L2_PF: %ld tensors left out (not inside one device allocation)\n", l2pf_left_out);
         }
     }
     const bool br = df_branch_ && G == 1 && !batch_rec_ && !prof_on_ && !side_mixer;   // STRATA_SIDE_MIXER wins
@@ -5574,6 +5770,12 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         if (route_resident_cfg().margin > 0.0f && NE == 512 && K == 10 && hits_.d_res != nullptr) {
             // STRATA_ROUTE_RESIDENT: after the router, before the plan/doorbell read ids_/w_ (opt-in, changes the output)
             try {
+                if (standin_ != nullptr)   // STRATA_STANDIN_LEARN / _APPLY: the same picks, and which experts they replaced
+                    native_route_resident_learn(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, hits_.d_res + l * g.n_expert, n,
+                                                route_resident_cfg().margin, route_resident_cfg().lo, route_resident_cfg().hi,
+                                                rr_stats_ != nullptr ? rr_stats_ + (n <= 8 ? 4 : 0) : nullptr,
+                                                standin_->m_scale != nullptr ? standin_->m_scale + l * NE : nullptr, standin_->m_was + tb * K, cs);
+                else
                 native_route_resident(logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, hits_.d_res + l * g.n_expert, n,
                                       route_resident_cfg().margin, route_resident_cfg().lo, route_resident_cfg().hi,
                                       rr_stats_ != nullptr ? rr_stats_ + (n <= 8 ? 4 : 0) : nullptr, cs);
@@ -5619,7 +5821,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
 #endif
             bool rung = false;   // STRATA_XTX_FUSE & 128: the plan's launch published the ids and rang as well
 #if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
-            if (dev_hits && (xtx_fuse() & 128) != 0 && layer_res != nullptr && !g_doorbell_store && remote_opt_ == nullptr && !always_publish_)
+            if (dev_hits && (xtx_fuse() & 128) != 0 && layer_res != nullptr && !g_doorbell_store && remote_opt_ == nullptr && !always_publish_ && !publish_all())
                 rung = plan_and_ring(ids_ + tb * K, n * (int) K, (int) K, layer_res, (int) g.n_expert, hits_.cache_base,
                                      slot_off_d_, (long long) hits_.blob, plan_ + (size_t) grp * (size_t) (plan_i32_ + 16),
                                      (long long) max_t_ * K, xm, (int64_t) n * N, m_x_ + tb * N, m_ids_ + tb * K, m_seq_, cs);
@@ -5649,11 +5851,12 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             else
 #endif
             // #578: the helper GPUs reduce with the routing weights - publish them; set_always_publish: the rows
-            // whatever the device's residency table says (pipelined windows)
+            // whatever the device's residency table says (pipelined windows); STRATA_MISS_BUDGET: the pool reads the weights;
+            // STRATA_STANDIN_LEARN: a row whose misses all got a stand-in is read too
             if (dev_pcie) {
                 doorbell_publish_skip(xm, ids_ + tb * K, (int64_t) n * N, (int64_t) n * K,
                                       m_x_ + tb * N, m_ids_ + tb * K, m_seq_, skip_ + grp, ring, cs);
-            } else if (remote_opt_ || always_publish_)
+            } else if (remote_opt_ || always_publish_ || publish_all())
                 doorbell_publish(xm, ids_ + tb * K, w_ + tb * K, (int64_t) n * N, (int64_t) n * K, m_x_ + tb * N,
                                  m_ids_ + tb * K, m_w_ + tb * K, m_seq_, cs);
             else {
@@ -5841,6 +6044,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             if (sh_fork) {
                 note_prio_tail(sh_cs_, -1);
                 cudaEventRecord(ev_join_, sh_cs_);
+                l2pf_open = false;   // sh_cs_ is in order: this record covers a read-ahead started before it
             }
         }
         if (strata::kernels::cpu::expert_layout().native) {
@@ -6050,6 +6254,22 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                      true);
             }
             stamp(l, 20, grp);
+            if (l2pf_ar && !l2pf.empty() && sh_cs_ != nullptr && ev_fork_ != nullptr && ev_join_ != nullptr) {
+#ifdef STRATA_WITH_LOOP
+                const int64_t next_l = sidx + 1 < loop_plan.size() ? loop_plan[sidx + 1].layer : -1;   // a looped plan goes back
+#else
+                const int64_t next_l = l + 1 < le_ ? l + 1 : -1;
+#endif
+                if (next_l >= 0 && l2pf[(size_t) next_l].n > 0) {
+                    // HIP, STRATA_L2_PF=2: not joined here (ev_join_ keeps the shared expert's record, so the combine does not wait
+                    // for the read); the next layer's shared expert runs behind it on sh_cs_ and records the join
+                    cudaEventRecord(ev_fork_, cs);
+                    cudaStreamWaitEvent(sh_cs_, ev_fork_, 0);
+                    strata::kernels::l2_prefetch_ranges(l2pf[(size_t) next_l], sh_cs_);
+                    l2pf_open = true;
+                    strata::dispatch::note("next-layer read-ahead after resident experts");
+                }
+            }
         } else if (dev_hits) {
             strata::dispatch::note("experts layer: partial residency, device_hits_plan (--pcie-frac 0: no flagA/flagB spins, no PCIe staging)");
             stamp(l, 19, grp);
@@ -6128,8 +6348,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             }
             // STRATA_PCIE_SIDE=1: the PCIe share (disjoint entries and hit_out rows after the VRAM ones)
             // runs on pc_cs_ beside the hit experts instead of serially after them; cs joins before combine.
-            const bool pc_side = pc_cs_ != nullptr && !pcie_fetch_ov && !prof_on_ && !device_plan_ && !use_skip && m_bal_ == nullptr && !remote_opt_;
+            const bool pc_side = pc_cs_ != nullptr && !pcie_fetch_ov && !no_pcie_part && !prof_on_ && !device_plan_ && !use_skip && m_bal_ == nullptr && !remote_opt_;
             auto pcie_share = [&] {
+                if (no_pcie_part) {   // nothing to wait for, stage or compute: the pool still raises flag B, and nobody else waits for it
+                    stamp(l, 21, grp);
+                    stamp(l, 22, grp);
+                    return;
+                }
                 if (use_skip) wait_flag_ge_or(m_flagB_, ring, skip_ + grp, cs);
                 else if (m_bal_ != nullptr)   // set_pcie_balance: the PCIe part starts
 #ifdef STRATA_WITH_LOOP
@@ -6459,6 +6684,11 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             if (l + 1 < le_ && !pre(l + 1, grp)) return false;
 #endif
         }
+    if (l2pf_open) {   // no later layer's shared expert joined the last read-ahead: a capture may not end with an open branch
+        cudaEventRecord(ev_join_, sh_cs_);
+        cudaStreamWaitEvent(cs, ev_join_, 0);
+        strata::dispatch::note("next-layer read-ahead joined at the end of the window");
+    }
 #ifdef STRATA_WITH_LOOP
     if (cyc && !cvis->head) {   // a cyclic visit before the last: the materialized residual (and m_prev) on
         float* hout = cyc_out_[(size_t) cyc_visit_];
@@ -6665,6 +6895,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     } else if (use_bitplane && strata::kernels::vhead_bitplane_argmax(head_->bitplane(), xq_, HT, m_out_ + h0, cs,
                                                                                nf_dst, strata::kernels::kNonfiniteBlocks)) {
                         rec_bitplane = true;
+#if defined(STRATA_HAVE_Q5K_HEAD)
+                    } else if (q5k_head_window(head_->type(), head_->weights(), xq_, hl, (int) N, (int) n_vocab_, (int) HT, cs)) {
+#endif
                     } else if (g_mmvq_il() && strata::kernels::native_mmvq_il_supported(head_->type(), (int) HT, (int) n_vocab_)) {
                         if (HT >= 2) strata::kernels::native_q8_1_interleave(xq_, xil_, (int) N, (int) HT, cs);
                         strata::kernels::native_mmvq_il(head_->type(), head_->weights(), xq_, xil_, hl, (int) N,
@@ -7175,6 +7408,7 @@ bool Verifier::capture(int T, std::string& err) {
     std::fprintf(stderr, "strata verify: captured the %d-token window (upload %s, sync %s) in %.1f ms\n", T,
                  cudaGetErrorString(ue), cudaGetErrorString(us),
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cap_t0).count());
+    if (capture_beats(capture_beat_on(), ue == cudaSuccess, us == cudaSuccess)) progress_beat();   // STRATA_CAPTURE_BEAT
     // The upload only warms the graph; the first launch does it otherwise. A failed one (out of memory on a full card)
     // must not stay pending: the next kernel wrapper's cudaGetLastError would read it and end the engine (#3702).
     if (ue != cudaSuccess || us != cudaSuccess) {
@@ -7663,12 +7897,14 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         const int n = v != nullptr ? std::atoi(v) : 2;
         return n < 2 ? 2 : n;
     }();
-    const bool ecap_win = ecap_next_ && ecap_ >= 0 && T >= ecap_min_rows && head_sampling_;
+    const bool ecap_win = ecap_next_ && ecap() >= 0 && T >= ecap_min_rows && head_sampling_;
     ecap_next_ = false;
+    const int ecap_kept = ecap_win && wpol_.on() ? wpol_.kept_rows(T) : 1;   // the rows no cap touches (row 0 alone; STRATA_WINDOW_POLICY: more)
     if (ss_ == nullptr || ss_->meta_only) {
         err = "verify: solo run() cannot execute on a metadata-only session (use run_slot_rows)";
         return false;
     }
+    if (standin_ != nullptr && standin_->learner && standin_->h_scale != nullptr) (void) standin_->learner->scales(standin_->h_scale);   // STRATA_STANDIN_APPLY
     const bool measure = spec_measure_;
     // Clear this borrow and propagated stage borrows on every exit.
     struct ProposalBorrow {
@@ -8182,6 +8418,10 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         cur_layer_ = want - 1;
         set_plan_slot(grp);
         if (h_ahead_ != nullptr && G == 1 && !has_active_tree()) sink_.ahead_ids = h_ahead_ + (size_t) l * max_t_ * ss.k;
+        sink_.win_pos = pos0;
+        sink_.win_rows = has_active_tree() ? 0 : T;
+        sink_.win_row0 = gtb[grp];
+        sink_.win_last = grp == G - 1;
         sink_.host_zeroes_hits = dev_pcie_run;
         sink_.want_flag = (k == 0 && do_ple && !dev_pcie_run && !layer_ar_ple) ? 0u : want;
         sink_.peer_signals_flag = false;
@@ -8190,8 +8430,11 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
         if (remote_opt_) remote_opt_->begin(h_w_ + (size_t) tb * ss.k, tb, n);
         // pancake STRATA_VERIFY_ECAP: this group's draft rows (the window's row 0 leads the group at tb 0); the pool call is
         // synchronous, so the sink carries the cap for this call only and every other pool call sees -1
-        sink_.ecap = ecap_win ? ecap_ : -1;
-        sink_.ecap_first = tb == 0 ? 1 : 0;
+        sink_.ecap = ecap_win ? ecap() : -1;
+        sink_.ecap_first = std::max(0, ecap_kept - tb);
+        sink_.skip_w = dev_pcie_run ? nullptr : skip_weights(tb);   // STRATA_MISS_BUDGET
+        if (standin_ != nullptr && standin_->learner)   // STRATA_STANDIN_LEARN: before the plan lets the GPU go on (it writes these rows again)
+            standin_->learner->moved(l, standin_->h_was + (size_t) tb * ss.k, h_ids_ + (size_t) tb * ss.k, h_x_ + (size_t) tb * g.n_embd, n, ss.k);
         if (pool != nullptr)
             pool(user, h_x_ + (size_t) tb * g.n_embd, h_ids_ + (size_t) tb * ss.k, n, ss.k,
                  h_ymiss_ + (size_t) tb * ss.k * g.n_embd, l);
@@ -8522,6 +8765,11 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
             }
     }
     for (int t = 0; t < T; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
+    if (ecap_win && wpol_.on()) {   // STRATA_WINDOW_POLICY: the drafts this window accepted (the prefix that matches)
+        int acc = 0;
+        while (acc < T - 1 && out[acc] == tokens[acc + 1]) ++acc;
+        wpol_.observe(acc);
+    }
     if (tap_file_ != nullptr && !batch_rec_) tap_write(T, tokens, pos0);
     note_nonfinite(T, nullptr);
 #if defined(STRATA_Q4_LITE) && !defined(STRATA_GPU_METAL)
@@ -8679,8 +8927,11 @@ void Verifier::set_plan_slot(int grp) {
     const int64_t per = G == 2 ? staging_blobs_ / 2 : staging_blobs_;
     sink_.staging = (unsigned long long) (staging_ + (size_t) (grp * per) * strata::kernels::cpu::expert_layout().max_blob);
     sink_.device_hits_only = !last_batch_ && device_hits_active();
+    sink_.no_pcie = pcie_part_skipped();
     sink_.host_zeroes_hits = false;
     sink_.ahead_ids = nullptr;
+    sink_.win_rows = 0;
+    sink_.win_last = true;
     sink_.staging_cap = per;
     const int tb = G == 2 && grp == 1 ? (last_t_ + 1) / 2 : 0;
     // STRATA_P2P_DECODE_SCATTER=1 (opt-in; #6023 had it always on): the decode peer writes its experts' outputs straight into this
@@ -10981,6 +11232,7 @@ bool Verifier::run_slot_rows(const int* rows, int S, const int32_t* tokens, cons
         // the solo graph does. Reset both and supply this layer's routing weights.
         if (remote_opt_) remote_opt_->begin(h_w_, 0, S);
         sink_.ecap = -1;   // (pancake STRATA_VERIFY_ECAP: a batch window's rows are every slot's committed row)
+        sink_.skip_w = dev_pcie_batch ? nullptr : skip_weights(0);   // STRATA_MISS_BUDGET
         if (pool != nullptr) pool(user, h_x_, h_ids_, S, ss_->k, h_ymiss_, l);
         if (remote_opt_) remote_opt_->end();
         progress_tick();
@@ -11507,6 +11759,7 @@ int Verifier::batch_serve(PoolMultiFn pool, void* user) {
         sink_.host_zeroes_hits = dev_pcie_batch;
         if (remote_opt_) remote_opt_->begin(h_w_, 0, S);
         sink_.ecap = -1;   // (pancake STRATA_VERIFY_ECAP: never in a batch window)
+        sink_.skip_w = dev_pcie_batch ? nullptr : skip_weights(0);   // STRATA_MISS_BUDGET
         if (pool != nullptr) pool(user, h_x_, h_ids_, S, ss_->k, h_ymiss_, l);
         if (remote_opt_) remote_opt_->end();
         progress_tick();
@@ -12054,6 +12307,9 @@ int Verifier::service(PoolMultiFn pool, void* user, std::string& err) {
         const int tb = gtb[grp], n = gte[grp] - gtb[grp];
         progress_at("verify window (pipelined): the CPU experts of layer", l);
         sink_.ecap = -1;   // (pancake STRATA_VERIFY_ECAP: no decode loop opts a pipelined window in)
+        sink_.skip_w = skip_weights(tb);   // STRATA_MISS_BUDGET
+        if (standin_ != nullptr && standin_->learner)   // STRATA_STANDIN_LEARN
+            standin_->learner->moved(l, standin_->h_was + (size_t) tb * ss.k, h_ids_ + (size_t) tb * ss.k, h_x_ + (size_t) tb * g.n_embd, n, ss.k);
         if (pool != nullptr)
             pool(user, h_x_ + (size_t) tb * g.n_embd, h_ids_ + (size_t) tb * ss.k, n, ss.k,
                  h_ymiss_ + (size_t) tb * ss.k * g.n_embd, l);

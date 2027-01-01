@@ -234,6 +234,7 @@
   "model.unloadingTitle": "O modelo está sendo descarregado",
   "model.unsupported": "Descarregar não está disponível",
   "model.waiting": "Esperando o servidor",
+  "prefill.notice": "O que você digita aqui é enviado ao servidor antes de você pressionar Enviar, para ser lido com antecedência.",
   "pending.afterTool": "Esperando a ferramenta terminar, depois envia: “{text}”",
   "pending.cutting": "Parando a resposta, depois envia: “{text}”",
   "pending.one": "Já há uma mensagem esperando",

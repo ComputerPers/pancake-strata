@@ -28,4 +28,8 @@ void native_router_topk_logits(const float* logits, int32_t* ids, float* weights
 /// `stats` is nullptr or 4 device uint64 counters: tail entries seen, swaps, non-resident before, non-resident after.
 void native_route_resident(const float* logits, int32_t* ids, float* weights, const int32_t* res_layer, int n_tok, float margin,
                            int rank_lo, int rank_hi, unsigned long long* stats, void* stream);
+/// STRATA_STANDIN_LEARN: the same picks; `was` [n_tok,10] gets the expert each stand-in replaced, -1 for a kept pick, and with
+/// `scale` [512] (STRATA_STANDIN_APPLY, else nullptr) a stand-in's weight is multiplied by scale[replaced expert].
+void native_route_resident_learn(const float* logits, int32_t* ids, float* weights, const int32_t* res_layer, int n_tok, float margin,
+                                 int rank_lo, int rank_hi, unsigned long long* stats, const float* scale, int32_t* was, void* stream);
 }

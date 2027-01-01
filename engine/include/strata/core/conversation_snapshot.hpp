@@ -23,6 +23,13 @@ bool conversation_kv_capture_bytes(const ConversationKv& image, const QsaState& 
 // No CUDA calls or destination writes. Used for whole-session prevalidation.
 bool conversation_kv_validate(const ConversationKv& image, const QsaState& state, const ModelGeometry& g,
                               int64_t upto, bool include_index, std::string& error);
+// The same for a layer whose bytes are still in a session file (STRATA_SESSION_STREAMED): `sizes` instead of the buffers' own.
+bool conversation_kv_validate(const ConversationKv& image, const std::array<uint64_t, 5>& sizes, const QsaState& state,
+                              const ModelGeometry& g, int64_t upto, bool include_index, std::string& error);
+// Bytes [offset, offset + n) of part 0..4 (k, v, k_scale, v_scale, pooled) of such a layer into the state's authoritative pool, and what
+// follows the last of them.  Validated before; not for paged (shared) K/V.
+bool conversation_kv_write_part(const QsaState& state, size_t part, uint64_t offset, const uint8_t* p, size_t n, std::string& error);
+bool conversation_kv_written(const ConversationKv& image, const QsaState& state, const ModelGeometry& g, int64_t upto, std::string& error);
 bool conversation_kv_restore(const ConversationKv& image, const QsaState& state, const ModelGeometry& g,
                              int64_t upto, bool include_index, std::string& error);
 // conversation_kv_save(from) + conversation_kv_restore(to) without a host image, for two states of the same layout.
@@ -164,6 +171,12 @@ bool conversation_snapshot_sources(SavedConversation& meta, std::vector<SessionK
 bool conversation_snapshot_sources(SavedConversation& meta, std::vector<SessionKvSource>& sources,
                                    const ConversationView& view, const SessionState& session,
                                    const ModelGeometry& g, const QsaState* draft, std::string& error);
+// The same; `live_gdn` (STRATA_SESSION_TWO_PASS, may be null) gets the source of the running state's gdn, which is not copied
+// then: meta.live.gdn stays empty (SessionWriteOptions::live_gdn).
+bool conversation_snapshot_sources(SavedConversation& meta, std::vector<SessionKvSource>& sources,
+                                   const ConversationView& view, const SessionState& session,
+                                   const ModelGeometry& g, const QsaState* draft, std::string& error,
+                                   SessionKvSource* live_gdn);
 bool conversation_snapshot_validate(const SavedConversation& image, const SessionState& session,
                                     const ModelGeometry& g, const QsaState& draft, std::string& error);
 /// #2409: true when a restore (or a copy) on CUDA device `device` from the calling thread creates no copy stream: this
@@ -226,6 +239,18 @@ enum class ConversationRestore { restored, invalid, transfer_failed };
 ConversationRestore conversation_snapshot_restore(const SavedConversation& image, SessionState& session,
                                                    const ModelGeometry& g, const QsaState& draft,
                                                    std::string& error);
+// STRATA_SESSION_STREAMED: `image` and `file` come from session_file_read_streamed.  The first call checks them against the session
+// without a write; the second one reads the file again and places its K/V, then the running state.  Same failure contract:
+// invalid when nothing was written (the session is as it was).  One whole session with K/V of its own only (session_stream_fits).
+bool session_stream_fits(const SessionState& session, const QsaState* draft);
+// STRATA_SESSION_TWO_PASS: the running state's gdn can go between its buffer and a file (not on Metal, which keeps it elsewhere)
+bool session_state_streams();
+bool conversation_snapshot_validate(const SavedConversation& image, const SessionStream& file, const SessionState& session,
+                                    const ModelGeometry& g, const QsaState* draft, std::string& error);
+ConversationRestore conversation_snapshot_restore(const SavedConversation& image, SessionStream& file, const std::string& path,
+                                                  const SessionFileIdentity& id, const SessionReadLimits& limits, SessionState& session,
+                                                  const ModelGeometry& g, const QsaState* draft, std::string& error,
+                                                  SessionStatus* status = nullptr);
 // The K/V of the image's first `upto` tokens (main layers and the draft layer), not its running state: the caller
 // mounts a checkpoint taken at `upto`.  For a checkpoint of a parked conversation that a new conversation starts
 // with, while the parked one stays where it is (ConversationCache::borrows).  Same failure contract as above.

@@ -27,7 +27,7 @@ import time
 
 from pathlib import Path
 
-from serve import winjob
+from serve import aux_placement, winjob
 from strata_control import procs
 
 _REAL_POPEN = subprocess.Popen                  # tests replace subprocess.Popen; isinstance needs the class
@@ -285,6 +285,8 @@ def popen(args, role: str = "engine", **kw) -> subprocess.Popen:
     find this process by PID, start time and command line and end it."""
     how = mechanism()
     isolate = role in ISOLATED_ROLES
+    if aux_placement.engine_cpus():                      # STRATA_SERVER_CPUS moved this server: a child gets the CPUs back
+        kw["preexec_fn"] = aux_placement.give_back(kw.pop("preexec_fn", None))
     if isolate and os.name == "nt":
         kw["creationflags"] = kw.get("creationflags", 0) | subprocess.CREATE_NEW_PROCESS_GROUP
     if isolate and os.name != "nt" and "start_new_session" not in kw:

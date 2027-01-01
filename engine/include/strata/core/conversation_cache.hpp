@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -50,6 +51,14 @@ inline bool conv_cache_gdsf_flag(const char* v) noexcept {
 inline bool conv_cache_gdsf_env() noexcept {
     const char* v = std::getenv("STRATA_CONV_CACHE_GDSF");
     return v != nullptr && v[0] == '1' && v[1] == '\0';
+}
+
+/// STRATA_CLASS_POLICY (off by default): what the server's class of a conversation (GEN key cls=, serve/class_profile.py: 0 = its
+/// prompt family never came back, 1 = unknown, 2 = it does) decides here.  1: a conversation of class 0 is not parked (the park
+/// path in generate.cpp).  2: also, a full cache gives up the lowest class first, the oldest within a class.  With
+/// STRATA_CONV_CACHE_GDSF=1 that policy orders the evictions and level 2 adds nothing.  Idea from TwoAnts/Strata ab6e6edfe8 (MIT).
+inline int conversation_class_policy(const char* v) noexcept {
+    return v != nullptr && (v[0] == '1' || v[0] == '2') && v[1] == '\0' ? v[0] - '0' : 0;
 }
 
 struct ConversationImageKey {
@@ -243,9 +252,11 @@ struct SavedConversation {
 #ifdef STRATA_WITH_LOOP
     uint64_t loop_key = 0; // looped adapter execution mode key (0 = stock, 1 = T=1 bypass, >=2 = looped config hash)
 #endif
+    int64_t parked_ms = 0;   // STRATA_PARK_TTL_S: when it was parked (0 while that is off)
     // STRATA_CONV_CACHE_GDSF metadata (only read/updated when GDSF is enabled; placed before pending/live_pending).
     uint64_t gdsf_touched = 0;
     uint32_t gdsf_hits = 0;
+    int cls = 1;   // STRATA_CLASS_POLICY: 0 never came back, 1 unknown, 2 comes back
     // with a layer split, the later stages' own images, one per stage, in stage order
     std::vector<SavedConversation> stage_images;
     // STRATA_PARK_ASYNC: set while a background copy fills this image's K/V; its deleter waits for that copy, and as
@@ -384,6 +395,15 @@ bool conversation_rewritten_tail_held(const E& e, const std::vector<int32_t>& id
     return false;
 }
 
+/// How many tokens two token lists share from the start.
+template<class A, class B>
+int64_t common_tokens(const std::vector<A>& a, const std::vector<B>& b) {
+    const size_t n = std::min(a.size(), b.size());
+    size_t i = 0;
+    while (i < n && (int64_t) a[i] == (int64_t) b[i]) ++i;
+    return (int64_t) i;
+}
+
 class ConversationCache {
 public:
     struct Match {
@@ -394,7 +414,12 @@ public:
     };
 
     ConversationCache(size_t budget, size_t slots, int64_t min_tokens = 0)
-        : budget_(budget), slots_(slots), min_tokens_(min_tokens), gdsf_(conv_cache_gdsf_env()) {
+        : budget_(budget), slots_(slots), min_tokens_(min_tokens), gdsf_(conv_cache_gdsf_env()),
+          class_policy_(conversation_class_policy(std::getenv("STRATA_CLASS_POLICY"))) {
+        if (enabled() && class_policy_ > 0)
+            std::fprintf(stderr, "strata serve: conversation cache: STRATA_CLASS_POLICY=%d: conversations of a family that never came "
+                                 "back are not parked%s\n", class_policy_,
+                         class_policy_ >= 2 ? ", and a full cache gives up the lowest class first" : "");
         if (enabled() && gdsf_) {
             static std::atomic<bool> logged{false};
             if (!logged.exchange(true, std::memory_order_relaxed)) {
@@ -405,6 +430,8 @@ public:
         }
     }
     void set_gdsf(bool on) { gdsf_ = on; }
+    void set_class_policy(int level) { class_policy_ = level; }
+    int class_policy() const { return class_policy_; }
     bool gdsf_enabled() const { return gdsf_; }
     bool enabled() const { return budget_ != 0 && slots_ != 0; }
     /// `--conversation-cache-min-tokens`: whether a conversation of this length is worth one of `slots`.  Every
@@ -422,6 +449,35 @@ public:
     /// instead of being destroyed (its RAM is freed when the sink returns).  Not for the copies drop_superseded() drops (the
     /// outgoing chain holds them) or for clear() (#879: after non-finite logits nothing is kept).  Empty: as before.
     void set_evict_sink(std::function<void(SavedConversation&&)> sink) { sink_ = std::move(sink); }
+    /// STRATA_PARK_TTL_S (off by default; the idea is Continuum's, arXiv 2511.02230): which parked conversation leaves first when
+    /// the cache needs room, for an agent with sub-agents.  Only the order changes: what an entry holds and what a restore reads do
+    /// not.  Among the entries that hold no pinned shared prefix (and are not the guarded donor) the lowest rank goes first, the
+    /// oldest within a rank:
+    ///   0  a sub-agent branch, parked `ttl_ms` ago or longer;
+    ///   1  a sub-agent branch parked more recently;
+    ///   2  any other conversation (the main agent's);
+    ///   3  a conversation whose last reply ended in a tool call (`tool_pending`), parked less than `hold_ms` ago: the client
+    ///      comes back with the tool's result.
+    /// A branch shares at least min(`share_min`, half its length) leading tokens with a longer parked entry and is at most
+    /// `sub_ratio` times as long.  `clock`: milliseconds on a monotonic scale (default: steady_clock).  ttl_ms <= 0: off.  With
+    /// STRATA_CONV_CACHE_GDSF=1 that policy orders the evictions and this one does nothing.
+    struct ParkTtl {
+        int64_t ttl_ms = 0, hold_ms = 0, share_min = 512;
+        double sub_ratio = 0.5;
+        bool enabled() const { return ttl_ms > 0; }
+    };
+    void set_park_ttl(ParkTtl ttl, std::function<bool(const SavedConversation&)> tool_pending = {},
+                      std::function<int64_t()> clock = {}) {
+        ttl.hold_ms = std::max<int64_t>(0, ttl.hold_ms);
+        ttl.share_min = std::max<int64_t>(1, ttl.share_min);
+        ttl.sub_ratio = ttl.sub_ratio > 0.0 && ttl.sub_ratio <= 1.0 ? ttl.sub_ratio : 0.5;
+        park_ttl_ = ttl;
+        tool_pending_ = std::move(tool_pending);
+        clock_ = std::move(clock);
+        for (auto& e : entries_) stamp_parked(e);   // entries parked before: idle from now
+    }
+    const ParkTtl& park_ttl() const { return park_ttl_; }
+    size_t ttl_evictions() const { return ttl_evictions_; }   // idle sub-agent branches (rank 0) evicted
     size_t pool_idle_bytes() const { return pool_ != nullptr ? pool_->idle_bytes() : 0; }
     /// What the cache holds in RAM: its images, the retained K/V and the pool's idle bytes
     size_t resident_bytes() const { return bytes() + pool_idle_bytes(); }
@@ -523,6 +579,24 @@ public:
             };
             consider(e.live, true);
             for (const auto& c : e.checkpoints) consider(c, false);
+        }
+        return best;
+    }
+
+    /// How many tokens `prompt` shares from the start with the parked conversation nearest to it, whether or not a state is
+    /// kept there.  Read-only; no LRU effect.
+    template<class Token>
+#ifdef STRATA_WITH_LOOP
+    int64_t longest_shared(const std::vector<Token>& prompt, bool cvec, uint64_t loop_key = 0) const {
+#else
+    int64_t longest_shared(const std::vector<Token>& prompt, bool cvec) const {
+#endif
+        int64_t best = 0;
+        for (const auto& e : entries_) {
+#ifdef STRATA_WITH_LOOP
+            if (e.loop_key != loop_key) continue;
+#endif
+            if (e.cvec == cvec) best = std::max(best, common_tokens(prompt, e.live.ids));
         }
         return best;
     }
@@ -883,6 +957,7 @@ public:
         ++next_serial_;
         bytes_ += n;
         if (gdsf_) stamp_gdsf(entries_.back(), had_sup, sup_hits);
+        stamp_parked(entries_.back());
         return true;
     }
 
@@ -915,6 +990,7 @@ public:
                              &had_sup, &sup_hits);
 #endif
         if (gdsf_) stamp_gdsf(staged, had_sup, sup_hits);
+        stamp_parked(staged);
         entries_.back() = std::move(staged);
         ++next_serial_;
         bytes_ += n;
@@ -1061,13 +1137,56 @@ private:
         return score;
     }
 
+    // STRATA_PARK_TTL_S (see set_park_ttl)
+    int64_t now_ms() const {
+        if (clock_) return clock_();
+        return (int64_t) std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    void stamp_parked(SavedConversation& e) const { if (park_ttl_.enabled()) e.parked_ms = now_ms(); }
+    bool is_branch(size_t i) const noexcept {
+        const auto& e = entries_[i];
+        const size_t n = e.live.ids.size();
+        if (n == 0) return false;
+        const size_t need = std::min((size_t) park_ttl_.share_min, std::max<size_t>(1, n / 2));
+        for (size_t j = 0; j < entries_.size(); ++j) {
+            const auto& o = entries_[j];
+            if (j == i || o.cvec != e.cvec || o.live.ids.size() <= n || (double) n > park_ttl_.sub_ratio * (double) o.live.ids.size()) continue;
+#ifdef STRATA_WITH_LOOP
+            if (o.loop_key != e.loop_key) continue;
+#endif
+            if (std::equal(e.live.ids.begin(), e.live.ids.begin() + (std::ptrdiff_t) need, o.live.ids.begin())) return true;
+        }
+        return false;
+    }
+    int ttl_rank(size_t i, int64_t now) const {
+        const int64_t idle = now - entries_[i].parked_ms;
+        if (idle < park_ttl_.hold_ms && tool_pending_ && tool_pending_(entries_[i])) return 3;
+        return !is_branch(i) ? 2 : idle >= park_ttl_.ttl_ms ? 0 : 1;
+    }
+    size_t pick_victim_ttl() const {
+        const int64_t now = now_ms();
+        size_t best = SIZE_MAX;
+        int best_rank = 4;
+        for (size_t i = 0; i < entries_.size() && best_rank > 0; ++i) {
+            if (entries_[i].pinned() || sticky(i)) continue;
+            if (const int rank = ttl_rank(i, now); rank < best_rank) { best_rank = rank; best = i; }   // (the oldest within a rank)
+        }
+        return best;
+    }
+
     size_t pick_victim(bool by_bytes) const noexcept {
+        if (park_ttl_.enabled() && !gdsf_)
+            if (const size_t i = pick_victim_ttl(); i != SIZE_MAX) return i;
         size_t best_idx = SIZE_MAX;
         double best_score = 0.0;
         uint64_t best_touched = 0;
         for (size_t i = 0; i < entries_.size(); ++i) {
             if (entries_[i].pinned() || sticky(i)) continue;
-            if (!gdsf_) return i;
+            if (!gdsf_) {
+                if (class_policy_ < 2) return i;
+                if (best_idx == SIZE_MAX || entries_[i].cls < entries_[best_idx].cls) best_idx = i;
+                continue;
+            }
             const double score = gdsf_score(i, by_bytes);
             if (best_idx == SIZE_MAX || score < best_score ||
                 (score == best_score && entries_[i].gdsf_touched < best_touched)) {
@@ -1150,6 +1269,7 @@ private:
         // one nor the donor (#2255)
         const size_t i = pick_victim(by_bytes);
         if (i == SIZE_MAX) return false;
+        if (park_ttl_.enabled() && !gdsf_ && !entries_[i].pinned() && ttl_rank(i, now_ms()) == 0) ++ttl_evictions_;
         bytes_ -= entries_[i].bytes();
         SavedConversation victim = sink_ ? std::move(entries_[i]) : SavedConversation{};
         erase(i);
@@ -1179,12 +1299,17 @@ private:
     uint64_t next_serial_ = 1, guarded_ = 0, last_guarded_ = 0;
     bool guard_blocked_ = false;
     bool gdsf_ = false;                     // STRATA_CONV_CACHE_GDSF=1 (opt-in constraint-aware GDSF eviction)
+    int class_policy_ = 0;                  // STRATA_CLASS_POLICY
     uint64_t tick_ = 0;
     size_t taken_head_ = 0;
     std::array<TakenHint, 16> taken_ring_{};
     ConversationKvReuse reuse_;
     SegmentPoolBudget* pool_ = nullptr;   // STRATA_PARK_SEGPOOL_MIB (not owned)
     std::function<void(SavedConversation&&)> sink_;   // P2: where an evicted conversation goes (set_evict_sink)
+    ParkTtl park_ttl_;                    // STRATA_PARK_TTL_S (off by default)
+    size_t ttl_evictions_ = 0;
+    std::function<bool(const SavedConversation&)> tool_pending_;
+    std::function<int64_t()> clock_;
 };
 
 #if defined(STRATA_Q4_LITE)
