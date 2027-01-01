@@ -107,6 +107,7 @@ export function mendLibrary(paths, old = new DatabaseSync(paths.database)) {
     ensureSpace(paths.home, file(paths.database).size);
     rmSync(mendedOf(paths), { force: true });
     db = openDatabase(mendedOf(paths), true);
+    old.enableDefensive?.(false);            // Node 26: on by default, and it ignores the pragma below
     old.exec('PRAGMA writable_schema=ON');   // else a file that was cut off is refused as a whole
     transaction(db, () => {
       for (const table of ['chats', 'messages', 'filters', 'versions', 'deleted']) copyRows(old, db, table);
