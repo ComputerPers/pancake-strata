@@ -33,29 +33,37 @@ jobs:
           nvcc -V
           where cmake
           where ninja
-          where cl
-          where py
-          python --version
+          dir "%CUDA_PATH%\bin\cublas*.dll"
           echo CUDA_PATH=%CUDA_PATH%
 
-      - name: Build agnes31 Windows CUDA sm75
+      - name: Configure and build agnes31 strata.exe (sm75)
         shell: cmd
         env:
-          SHAPE: agnes31
-          ARCHS: "75"
-          BUILD_JOBS: "3"
-          STRATA_KEEP_SYMBOLS: "0"
-          COMMIT: "30729db9a04cf8b18d428e7558582576480954ac"
           CUDA_PATH: ${{ steps.cuda.outputs.CUDA_PATH }}
         run: |
           call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          where cl
-          python tools\packaging\build_cuda_windows.py cuda13
+          cmake -G Ninja -S engine -B build-win-cuda13 -DCMAKE_BUILD_TYPE=Release -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_PORTABLE=ON -DSTRATA_BUILD_HY4_FLASH=ON "-DCMAKE_CUDA_ARCHITECTURES=75-real;75-virtual" "-DCMAKE_CUDA_COMPILER=%CUDA_PATH%/bin/nvcc.exe" "-DCUDAToolkit_ROOT=%CUDA_PATH%" -DSTRATA_GEOMETRY=agnes31 -DSTRATA_KEEP_SYMBOLS=OFF
+          if errorlevel 1 exit /b 1
+          cmake --build build-win-cuda13 -j 3 --target strata
+          if errorlevel 1 exit /b 1
+          dir build-win-cuda13\strata.exe
 
-      - name: Upload engine package
+      - name: Diagnostic geometry
+        shell: cmd
+        continue-on-error: true
+        env:
+          CUDA_PATH: ${{ steps.cuda.outputs.CUDA_PATH }}
+        run: |
+          set "PATH=%CD%\build-win-cuda13;%CUDA_PATH%\bin;%PATH%"
+          build-win-cuda13\strata.exe --geometry
+          echo EXIT=%ERRORLEVEL%
+          build-win-cuda13\strata.exe --build-info
+          echo EXIT=%ERRORLEVEL%
+
+      - name: Upload strata.exe
         uses: actions/upload-artifact@v4
         with:
           name: strata-agnes31-win-cuda13-sm75
-          path: out-engine-win-cuda13/**
+          path: build-win-cuda13/strata.exe
           retention-days: 14
           if-no-files-found: error
