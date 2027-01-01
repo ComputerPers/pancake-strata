@@ -1772,6 +1772,85 @@ int main() {
         t1d.checkpoints = {cp(root), cp(cat(root, seq(100, 140)))};
         check(f.put(std::move(t1d)) && f.drop_superseded(p2, {}, {cp(root)}, true) == 0, "a checkpoint the chain lacks keeps the snapshot");
     }
+    {   // STRATA_BOUNDARY_SUPERSEDE: the client changes its last message every turn, the engine checkpoints in front of it
+        auto cp = [](std::vector<int32_t> ids, bool boundary = false) {
+            ConversationCheckpoint c; c.ids = std::move(ids); c.gdn.assign(64, 3); c.boundary = boundary; return c;
+        };
+        auto seq = [](int32_t from, int32_t n) { std::vector<int32_t> v; for (int32_t i = 0; i < n; ++i) v.push_back(from + i); return v; };
+        auto cat = [](std::vector<int32_t> a, const std::vector<int32_t>& b) { a.insert(a.end(), b.begin(), b.end()); return a; };
+        // the history in front of turn t's last message: what earlier turns said, each in its shortened form
+        auto history = [&](int t) { auto h = seq(1, 1200); for (int k = 0; k < t; ++k) h = cat(h, seq(10000 * (k + 1), 200)); return h; };
+        auto prompt = [&](int t) { return cat(history(t), seq(500000 + 1000 * t, 110)); };
+        // turn t's conversation: one boundary checkpoint, the one at the prompt's end, and the reply
+        auto turn = [&](int t) {
+            auto s = image(cat(prompt(t), seq(900000 + 100 * t, 20)));
+            s.checkpoints = {cp(history(t), true), cp(prompt(t))};
+            return s;
+        };
+        struct Restore { bool was = boundary_supersede(); ~Restore() { boundary_supersede() = was; } } restore;
+        size_t spilled[2] = {0, 0}, parked[2] = {0, 0};
+        int64_t next_turn[2] = {0, 0}, same_turn[2] = {0, 0}, earlier[2] = {0, 0};
+        for (int on = 0; on < 2; ++on) {
+            boundary_supersede() = on != 0;
+            ConversationCache c(size_t(1) << 30, 4);
+            c.set_evict_sink([&](SavedConversation&&) { ++spilled[on]; });
+            for (int t = 0; t < 7; ++t) check(c.put(turn(t)), "boundary: a turn parks");
+            parked[on] = c.size();
+            next_turn[on] = c.best(prompt(7), {}, true).tokens;
+            same_turn[on] = c.best(cat(history(6), seq(777000, 90)), {}, true).tokens;   // the last message changed once more
+            earlier[on] = c.best(cat(history(5), seq(777000, 90)), {}, true).tokens;     // the message before it changed
+        }
+        check(spilled[0] == 3 && parked[0] == 4, "boundary: off, every turn stays parked and the fifth and later ones evict one each");
+        check(spilled[1] == 0 && parked[1] == 1, "boundary: on, the older copies go and nothing is spilled");
+        check(next_turn[0] == (int64_t) history(6).size() && next_turn[1] == next_turn[0] && same_turn[1] == same_turn[0] &&
+              same_turn[1] == (int64_t) history(6).size(), "boundary: on, the next turn resumes at the same place");
+        check(earlier[0] == (int64_t) history(5).size() && earlier[1] == 0, "boundary: on, an earlier message's boundary is what is given up");
+
+        // what keeps the older copy, each against the case above (turn 1 parked after turn 0)
+        auto drops = [&](SavedConversation older, const SavedConversation& newer) {
+            ConversationCache c(size_t(1) << 30, 4);
+            check(c.put(std::move(older)), "boundary: the older copy parks");
+            return c.drop_superseded(newer.live.ids, newer.live.imgs, newer.checkpoints, newer.cvec) == 1;
+        };
+        boundary_supersede() = true;
+        check(drops(turn(0), turn(1)), "boundary: the plain case is superseded");
+        auto root = turn(0);
+        root.checkpoints.insert(root.checkpoints.begin(), cp(seq(1, 400)));
+        check(!drops(root, turn(1)), "boundary: a root checkpoint the chain lacks keeps the copy");
+        auto with_root = turn(1);
+        with_root.checkpoints.insert(with_root.checkpoints.begin(), cp(seq(1, 400)));
+        check(drops(root, with_root), "boundary: a root checkpoint the chain has does not");
+        auto plain = turn(0);
+        plain.checkpoints[0].boundary = false;
+        check(!drops(plain, turn(1)), "boundary: an ordinary checkpoint (or one read back from a file) keeps the copy");
+        auto pin = turn(0);
+        pin.checkpoints[0].pinned = true;
+        check(!drops(pin, turn(1)), "boundary: a pinned prefix keeps the copy");
+        auto steered = turn(0);
+        steered.cvec = false;
+        check(!drops(steered, turn(1)), "boundary: steering mode is isolated");
+        auto picture = turn(0), picture_new = turn(1);
+        for (auto* s : {&picture, &picture_new}) {
+            s->live.imgs = {{100, 7}};
+            for (auto& k : s->checkpoints) k.imgs = {{100, 7}};
+        }
+        check(drops(picture, picture_new), "boundary: the same picture");
+        picture.live.imgs[0].hash = 8;
+        for (auto& k : picture.checkpoints) k.imgs[0].hash = 8;
+        check(!drops(picture, picture_new), "boundary: another picture with the same tokens keeps the copy");
+        auto shallow = turn(1);
+        shallow.checkpoints = {cp(seq(1, 400))};
+        check(!drops(turn(0), shallow), "boundary: a chain with nothing deeper keeps the copy");
+        // a branch: this conversation left the old one before its boundary, so the old one still has a future of its own
+        auto branch = turn(1);
+        for (auto* v : {&branch.live.ids, &branch.checkpoints[0].ids, &branch.checkpoints[1].ids}) (*v)[1100] = 42;
+        check(!drops(turn(0), branch), "boundary: a branch from before the boundary keeps the copy");
+        auto long_tail = image(cat(history(0), seq(600000, 900)));
+        long_tail.checkpoints = {cp(history(0), true)};
+        check(!drops(long_tail, turn(1)), "boundary: a replaced tail of more than a quarter keeps the copy");
+        boundary_supersede() = false;
+        check(!drops(turn(0), turn(1)), "boundary: without the switch the copy stays, as before");
+    }
     {
         // #4420: a batch slot's chain holds one checkpoint (its admission's): parking it must not drop (#342) the main session's copy of the
         // same conversation that also holds the root a sibling borrows from (an agent's system prompt and tools) - supersedes_richer()

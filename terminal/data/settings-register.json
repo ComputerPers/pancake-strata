@@ -6205,6 +6205,36 @@
    "retired_in": ""
   },
   {
+   "name": "STRATA_BOUNDARY_SUPERSEDE",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/include/strata/core/conversation_cache.hpp",
+     "line": 67,
+     "backend": "cuda-hip",
+     "fn": "getenv"
+    }
+   ],
+   "parse": "flag",
+   "default_state": "off",
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:983"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Same answers, other cache contents: a conversation's older parked or spilled copy goes when all it adds is the boundary checkpoint in front of an earlier last message (STRATA_CACHE_MESSAGE_BOUNDARY, --prompt-cache-tail); a later change of that message reads more. Not measured. Default: off.",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
    "name": "STRATA_BW_DEEP_SPEC",
    "backends": [
     "cuda-hip"
@@ -110718,6 +110748,36 @@
    "status": "opt-in",
    "owner": "program",
    "note": "[auto] documented for users (docs/release-notes-0.2.2.md:47)",
+   "retire_after": "",
+   "retired_in": ""
+  },
+  {
+   "name": "STRATA_SPILL_NOWAIT_MIB",
+   "backends": [
+    "cuda-hip"
+   ],
+   "reads": [
+    {
+     "file": "engine/src/program/generate.cpp",
+     "line": 22404,
+     "backend": "cuda-hip",
+     "fn": "value"
+    }
+   ],
+   "parse": "int",
+   "default_state": null,
+   "code_default": null,
+   "engine_sets": [],
+   "engine_defaults": [],
+   "launch_files": [],
+   "launch_sets": [],
+   "launch_reads": [],
+   "doc_mentions": [
+    "docs/DETAILS.md:984"
+   ],
+   "status": "opt-in",
+   "owner": "fork (pancake)",
+   "note": "Exact: a request does not wait for another conversation's SSD write while the unwritten ones hold at most N MiB and the free RAM keeps its floor; a conversation wanted back leaves the writer at once. Not measured. Default: 0 (off).",
    "retire_after": "",
    "retired_in": ""
   },

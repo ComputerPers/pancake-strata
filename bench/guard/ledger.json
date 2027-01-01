@@ -3265,6 +3265,48 @@
    "gain": null,
    "gain_note": "Older figures: T-2343: the five + GQA_SHARED + DEC_SPLITS=16 + DEC_FUSE=31 + STRATA_HIP_MOE_I8=1: prefill +74.5 / +86.6 %, decode +6.9 / +23.2 % at 4K / 32K; KL 0.00237 (T-2344).",
    "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "boundary-supersede",
+   "what": "Same answers, other cache contents: with a boundary checkpoint on (STRATA_CACHE_MESSAGE_BOUNDARY, --prompt-cache-tail) a conversation's older copy goes when all it adds is the checkpoint in front of an earlier last message, so a growing chat does not fill the cache and write to the SSD tier every turn. A later change of that earlier message reads more",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_BOUNDARY_SUPERSEDE": null
+   },
+   "where": {
+    "engine/include/strata/core/conversation_cache.hpp": "STRATA_BOUNDARY_SUPERSEDE"
+   },
+   "gain": null,
+   "gain_note": "No measurement of the switch. The fault, 2026-12-31, Qwen4, six turns of one chat, spill folder on a hard disk: with STRATA_CACHE_MESSAGE_BOUNDARY=1 turns 3 to 5 took 31 to 52 % longer, about 2 s each waiting for a write.",
+   "unprotected": "off by default and in no guarded config"
+  },
+  {
+   "id": "spill-nowait",
+   "what": "Exact: a request does not wait for the SSD write of another conversation while the unwritten ones hold at most N MiB and the free RAM keeps its floor; a conversation wanted back leaves the writer at once",
+   "status": "carried",
+   "kind": "speed",
+   "origin": "fork",
+   "models": [
+    "qwen4",
+    "flash-next"
+   ],
+   "source": "pancake",
+   "env": {
+    "STRATA_SPILL_NOWAIT_MIB": null
+   },
+   "where": {
+    "engine/src/program/generate.cpp": "STRATA_SPILL_NOWAIT_MIB"
+   },
+   "gain": null,
+   "gain_note": "No measurement of the switch. The fault, 2026-12-31, Qwen4, six turns of one chat, spill folder on a hard disk: with STRATA_CACHE_MESSAGE_BOUNDARY=1 turns 3 to 5 took 31 to 52 % longer, about 2 s each waiting for a write.",
+   "unprotected": "off by default and in no guarded config"
   }
  ]
 }

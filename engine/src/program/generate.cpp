@@ -3485,7 +3485,7 @@ public:
     }
 private:
     static void clear_marks(ConvCheckpoint& c) {
-        c.ids.clear(); c.imgs.clear(); c.used = 0; c.pinned = false; c.dev_tag = 0;
+        c.ids.clear(); c.imgs.clear(); c.used = 0; c.pinned = false; c.boundary = false; c.dev_tag = 0;
         for (ConvCheckpoint& part : c.stage_parts) clear_marks(part);
     }
     bool on_;
@@ -22219,6 +22219,7 @@ int main(int argc, char** argv) {
         // can never mask a real GPU/decode hang.
         std::atomic<bool> spill_wait_active{false};
         std::atomic<uint64_t> spill_flush_bytes{0};
+        std::function<bool()> spill_cancelled;   // STRATA_SPILL_NOWAIT_MIB: the image being written is wanted back (set before the first write)
         struct SpillWaitScope {
             std::atomic<bool>& active;
             std::atomic<uint64_t>& flush_bytes;
@@ -22255,6 +22256,7 @@ int main(int argc, char** argv) {
                 wopts.min_free_bytes = (uint64_t) std::max<int64_t>(o.session_min_free_mib, 0) << 20;   // every write, not only the start's cap
 #endif
                 const char* prev_where = foreground ? strata::core::progress().where.load(std::memory_order_relaxed) : nullptr;
+                if (!foreground) wopts.cancel = spill_cancelled;
                 wopts.progress = [&](uint64_t done, uint64_t) {
                     spill_flush_bytes.store(0, std::memory_order_release);
                     if (foreground || spill_wait_active.load(std::memory_order_acquire)) {
@@ -22289,6 +22291,9 @@ int main(int argc, char** argv) {
                     std::fprintf(stderr, "strata serve: conversation cache: spilled %zu tokens to the SSD tier (%s) in %.1f ms; "
                                          "on SSD %zu, %llu MiB\n", img.live.ids.size(), why, ms, spill.size(),
                                  (unsigned long long) (spill.bytes() >> 20));
+                } else if (wopts.cancel && wopts.cancel()) {
+                    std::fprintf(stderr, "strata serve: conversation cache: stopped writing %zu tokens to the SSD tier after %.1f ms: a request "
+                                         "wants them back\n", img.live.ids.size(), ms);
                 } else {
                     std::fprintf(stderr, "strata serve: conversation cache: could not spill %zu tokens to the SSD tier (%s): %s\n",
                                  img.live.ids.size(), why, e.c_str());
@@ -22391,9 +22396,42 @@ int main(int argc, char** argv) {
         auto start_drop = [&](strata::core::SavedConversation&&) {};
 #endif
         std::optional<strata::core::BackgroundWriter<strata::core::SavedConversation>> spill_writer;
+        // STRATA_SPILL_NOWAIT_MIB=N (off by default): a request does not wait for the write of another conversation.  An evicted one
+        // queues behind the ones not written yet while all of them together hold at most N MiB and the RAM reading keeps the
+        // cache's floor and room for one more such image; else the request waits as before, one write at a time.  And a
+        // conversation that is wanted back leaves the writer at once: its own write stops, others are not waited for.
+        const uint64_t spill_nowait = [] {
+            const char* e = ::strata::program::RuntimeConfig::value("STRATA_SPILL_NOWAIT_MIB");
+            return e != nullptr ? (uint64_t) std::max(0LL, std::atoll(e)) << 20 : uint64_t{0};
+        }();
+        auto spill_push = [&](strata::core::SavedConversation&& v) {
+            if (spill_writer->can_push()) { spill_writer->push(std::move(v)); return; }
+            // one is being written and one is queued: the request waits here, and the watchdog has to see the blocks move (#6726)
+            const SpillWaitScope wait_scope(spill_wait_active, spill_flush_bytes);
+            if (spill_nowait == 0) { spill_writer->push(std::move(v)); return; }
+            const uint64_t need = (uint64_t) v.bytes(), floor = (uint64_t) std::max<int64_t>(o.conversation_cache_min_free_mib, 0) << 20;
+            auto fits = [&] {
+                uint64_t held = need;
+                spill_writer->for_each_held([&](const strata::core::SavedConversation& s) { held += s.bytes(); });
+                if (held > spill_nowait) return false;
+                const auto mem = strata::core::sample_host_memory();
+                return mem && mem->available >= floor && mem->available - floor >= need;
+            };
+            while (!fits() && !spill_writer->can_push() && spill_writer->wait_done()) {
+                for (auto& d : spill_writer->take_done()) start_drop(std::move(d.item));   // (written: their RAM goes back)
+                strata::core::release_free_heap();
+            }
+            spill_writer->push_now(std::move(v));
+        };
         if (spill.enabled()) {
             spill_writer.emplace([&](const strata::core::SavedConversation& s) { return spill_write(s, "evicted from RAM, written in the background"); },
                                  [] { strata::core::spill_detail::lower_thread_priority(); });   // (it gives way to the serve loop)
+            if (spill_nowait > 0) {
+                spill_cancelled = [w = &*spill_writer] { return w->cancelling(); };
+                std::fprintf(stderr, "strata serve: conversation cache: STRATA_SPILL_NOWAIT_MIB=%llu: a request does not wait for another "
+                                     "conversation's SSD write while the unwritten ones hold no more than that\n",
+                             (unsigned long long) (spill_nowait >> 20));
+            }
             conversations.set_evict_sink([&](strata::core::SavedConversation&& v) {
                 if (spill_held(v)) { start_drop(std::move(v)); return; }   // the idle writer put this very conversation on the SSD tier already
                 if (spill_ready(v, "evicted from RAM")) {
@@ -22401,7 +22439,7 @@ int main(int argc, char** argv) {
                         std::fprintf(stderr, "strata serve: conversation cache: dropping evicted snapshot after failed async copy\n");
                         return;
                     }
-                    spill_writer->push(std::move(v));
+                    spill_push(std::move(v));
                     return;
                 }
                 start_drop(std::move(v));
@@ -23486,6 +23524,7 @@ int main(int argc, char** argv) {
                 if ((int64_t) c.ids.size() == L) {
                     c.used = ++check_clock;
                     if (!as_tail && L == tail_ckpt_len) tail_ckpt_len = -1;   // a periodic one lands here: a normal item now
+                    if (!as_tail) c.boundary = false;
                     return true;
                 }
             ConvCheckpoint c = parts == nullptr ? ckpt_pool.take() : ConvCheckpoint{};   // (STRATA_CKPT_POOL)
@@ -23597,6 +23636,7 @@ int main(int argc, char** argv) {
             }
             c.used = ++check_clock;
             if (seg_plan.chunk > 0 && L > seg_plan.from && L < seg_plan.to) c.plan = seg_plan;   // inside a planned segment
+            c.boundary = as_tail;
             if (as_tail) {   // only one tail checkpoint stays alive: the previous request's goes
                 const int64_t old_tail = tail_ckpt_len;
                 auto old = [&](const ConvCheckpoint& k) { return old_tail >= 0 && (int64_t) k.ids.size() == old_tail; };
@@ -28567,6 +28607,7 @@ int main(int argc, char** argv) {
             c.ids = sl.ids;
             c.imgs.clear();
             c.pinned = false;
+            c.boundary = false;
             c.plan = {};
             c.stage_parts.resize(stages.size());
             for (ConvCheckpoint& part : c.stage_parts) part.ids = c.ids;
@@ -33672,11 +33713,19 @@ int main(int argc, char** argv) {
                 });
                 if (held > floor_tokens) {
                     const auto t0 = Clock::now();
-                    {
+                    auto done = [&] {
                         const SpillWaitScope wait_scope(spill_wait_active, spill_flush_bytes);
+                        if (spill_nowait > 0)
+                            return spill_writer->take_best([&](const strata::core::SavedConversation& s) {
+#ifdef STRATA_WITH_LOOP
+                                return strata::core::conversation_image_prefix(s, ids, req_imgs, want_cvec, want_loop_key).first;
+#else
+                                return strata::core::conversation_image_prefix(s, ids, req_imgs, want_cvec).first;
+#endif
+                            });
                         spill_writer->wait_idle();
-                    }
-                    auto done = spill_writer->take_done();
+                        return spill_writer->take_done();
+                    }();
                     size_t at = SIZE_MAX;
                     std::pair<int64_t, bool> m{0, false};
                     for (size_t i = 0; i < done.size(); ++i) {
