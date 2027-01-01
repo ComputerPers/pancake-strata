@@ -1119,7 +1119,13 @@ public:
             if (hcfg.prefill_chunk > 0) guard_.max_prefill_chunk = hcfg.prefill_chunk;
             if (hcfg.wddm_flush_stride >= 0) guard_.visit_flush_stride = hcfg.wddm_flush_stride;
             if (hcfg.zen5_l3) pin_zen5_physical_core_high_qos(0);
-            if (hcfg.gfx11_fast)
+            if (hcfg.gfx11_fast && hcfg.fast_bits != fastset::kAll)
+                std::fprintf(stderr, "[ink-halo] STRATA_INK_FAST_<NAME> on %s (%s): CHUNK=%d (prefill chunk=%d) ATTN_SWA=%d ATTN_GLOBAL=%d (fp16 WMMA flash kernel) LOOPCTRL=%d (fused loop controllers) "
+                                     "FLUSH=%d; %s\n",
+                             mem_info_.device_name, mem_info_.arch_name, (int)((hcfg.fast_bits & fastset::kChunk) != 0u), guard_.max_prefill_chunk,
+                             (int)((hcfg.fast_bits & fastset::kAttnSwa) != 0u), (int)((hcfg.fast_bits & fastset::kAttnGlobal) != 0u), (int)((hcfg.fast_bits & fastset::kLoopCtrl) != 0u),
+                             (int)((hcfg.fast_bits & fastset::kFlush) != 0u), fastset::fast_bits_exact(hcfg.fast_bits) ? "the same output bits" : "lossy, not bit-exact");
+            else if (hcfg.gfx11_fast)
                 std::fprintf(stderr, "[ink-halo] STRATA_INK_GFX11_FAST=1 on %s (%s): fused SWA prefill attention (fp16 WMMA flash kernel, not bit-exact), fused loop controllers, prefill chunk=%d\n",
                              mem_info_.device_name, mem_info_.arch_name, hcfg.prefill_chunk);
             if (!hcfg.default_set) std::fprintf(stderr,
@@ -1168,11 +1174,17 @@ public:
         if (const char* e = std::getenv("STRATA_INK_GQA_SHARED"); e != nullptr && e[0] == '1' && e[1] == '\0') {
             const char* a = mem_info_.arch_name;
             const bool gfx11 = std::strncmp(a, "gfx110", 6) == 0 && a[6] >= '0' && a[6] <= '3';
-            gqa_shared_ = gfx11 && r9700_ == nullptr && halo_ == nullptr && c_.n_head == 3 * c_.n_kv && c_.head_dim == 128;
+            gqa_shared_ = gfx11 && r9700_ == nullptr && (halo_ == nullptr || halo_->cfg.gfx110x_parts()) && c_.n_head == 3 * c_.n_kv && c_.head_dim == 128;
             std::fprintf(stderr, gqa_shared_ ? "[ink-hip] STRATA_INK_GQA_SHARED=1: global-visit attention of a one-token step and of a tree-verify window reads each K/V token once "
                                                "for the 3 query heads of a group (and up to 4 rows); not bit-exact (reduction order)\n"
                                              : "[ink-hip] STRATA_INK_GQA_SHARED=1 is taken on the generic gfx1100..gfx1103 path with 24 q / 8 kv heads of 128 only: off\n");
         }
+        dec_splits_ = decsplit::dec_splits_parse(std::getenv("STRATA_INK_DEC_SPLITS"));
+        dec_splits_min_ctx_ = decsplit::dec_splits_min_ctx_parse(std::getenv("STRATA_INK_DEC_SPLITS_MIN_CTX"));
+        if (dec_splits_ > decsplit::kDecSplitsBase)
+            std::fprintf(stderr, "[ink-hip] STRATA_INK_DEC_SPLITS=%d: decode attention of the global visits uses %d K/V splits from position %d on (4 below it and on every sliding-window visit); "
+                                 "not bit-exact (reduction order)%s\n", dec_splits_, dec_splits_, dec_splits_min_ctx_,
+                         gqa_shared_ ? "; STRATA_INK_GQA_SHARED keeps the one-token steps" : "");
         dec_fuse_ = strata::inkling2::decfuse::dec_fuse_parse(std::getenv("STRATA_INK_DEC_FUSE"));
         if (dec_fuse_ != 0) {
             constexpr unsigned kTicketBits = strata::inkling2::decfuse::kFuseAttn | strata::inkling2::decfuse::kFuseRouter | strata::inkling2::decfuse::kFuseRouterMix;
@@ -2872,7 +2884,7 @@ public:
         if (halo_) {
             if (halo_->cfg.pld) halo_->pld.resize(max_slots_);
             halo_->slot_ewma_acc.assign(max_slots_, 2.0f);
-            if (halo_->cfg.swa_fused && c_.d_rel <= 16) {
+            if ((halo_->cfg.attn_fused(true) || halo_->cfg.attn_fused(false)) && c_.d_rel <= 16) {
                 halo_->rel_proj_f16.resize(c_.n_phys);
                 const size_t rpt_bytes = static_cast<size_t>(c_.rel_extent) * 16u * sizeof(half_t);
                 const int rpt_n = c_.rel_extent * 16;
@@ -7795,7 +7807,7 @@ private:
         const int b_qkvrg = (r97_slim && r9700_->q8_trunk_ready) ? std::min(B, 64) : B;
         const int b_ctrl  = (r97_slim && c_.gate_rank == 64 && (D & 63) == 0) ? std::min(B, 64) : B;
         const int b_rbias = ((r97_slim && (r9700_->cfg.gqa4_attn || (r9700_->cfg.fused_rel_attn && max_slots_ == 1))) ||
-                             (halo_ && halo_->cfg.swa_fused && max_slots_ == 1)) ? std::min(B, 64) : B;
+                             (halo_ && halo_->cfg.attn_fused(true) && halo_->cfg.attn_fused(false) && max_slots_ == 1)) ? std::min(B, 64) : B;
         const int b_bx16  = (r97_slim && !ep2_active_ && vram_experts_loaded_ == adj_dir_.size()) ? std::min(B, 64) : B;
         if (!re(sc_slot_ids_, B * 4) || !re(sc_pos_, B * 4) || !re(sc_tok_ids_, B * 4) || !re(sc_img_idx_, B * 4) ||
             !re(sc_want_idx_, B * 4) || !re(sc_grp_slot_, B * 4) || !re(sc_grp_off_, (B + 1) * 4) || !re(sc_grp_tok_, B * 4) ||
@@ -7814,7 +7826,7 @@ private:
             !re(sc_sinks_, static_cast<size_t>(B) * c_.n_head * 4) || !re(sc_gate_a_, static_cast<size_t>(B) * q_dim * 4) ||
             !re(sc_k_dyn_, static_cast<size_t>(B) * c_.n_kv * 4 * 4) || !re(sc_v_dyn_, static_cast<size_t>(B) * c_.n_kv * 4 * 4) ||
             !re(sc_attn_out_, static_cast<size_t>(B) * q_dim * 4) ||
-            !re(sc_splitkv_part_, static_cast<size_t>(std::max(B, 4)) * c_.n_head * 4 * 130 * 4) ||
+            !re(sc_splitkv_part_, decsplit::part_slots(B, dec_splits_) * c_.n_head * 130 * 4) ||
             (gqa_shared_ && !re(sc_gqa_part_, static_cast<size_t>(std::max(B, 4)) * c_.n_head * (gqa::kSplits + 1) * 130 * 4)) ||
             !re(sc_o_proj_, static_cast<size_t>(B) * D * 4) ||
             !re(sc_a_sconv_, static_cast<size_t>(B) * D * 4) || !re(sc_mlp_in_, static_cast<size_t>(B) * D * 4) ||
@@ -9082,7 +9094,7 @@ private:
                  ip < static_cast<int>(r9700_->q8_wo.size()) && r9700_->q8_wo[ip].ready);
             bool r9700_pf_quant_aout = false;
             const bool fuse_r9700_kv_sconv = (use_r9700_gqa4_dec && all_distinct_slots && rec_slot < 0);
-            const bool use_halo_fused_attn = (halo_ && halo_->cfg.swa_fused && is_contiguous_single_slot && B >= 64 &&
+            const bool use_halo_fused_attn = (halo_ && halo_->cfg.attn_fused(is_swa) && is_contiguous_single_slot && B >= 64 &&
                                               c_.head_dim == 128 && c_.d_rel <= 16 &&
                                               ip < static_cast<int>(halo_->rel_proj_f16.size()) &&
                                               halo_->rel_proj_f16[ip].dev_ptr != nullptr &&
@@ -9872,8 +9884,9 @@ private:
             } else if (B <= 4 || exact_rows_) {   // #6671: the one-token kernel for every verify row
                 // 2-Stage FlashDecoding Split-KV (96 blocks x 8 waves = 768 waves at B=1 -> saturates ALL CUs!)
                 float* sp_part = reinterpret_cast<float*>(sc_splitkv_part_.dev_ptr);
+                const bool split_dyn = dec_splits_ > decsplit::kDecSplitsBase && !is_swa && B <= decsplit::kDecSplitsMaxRows;   // STRATA_INK_DEC_SPLITS
                 // STRATA_INK_DEC_FUSE bit 4: part + reduce in one kernel (the last of the 4 split blocks of a head merges)
-                const bool fuse_attn = ((dec_fuse_ & strata::inkling2::decfuse::kFuseAttn) != 0 && B <= strata::inkling2::decfuse::kFuseMaxRows &&
+                const bool fuse_attn = (!split_dyn && (dec_fuse_ & strata::inkling2::decfuse::kFuseAttn) != 0 && B <= strata::inkling2::decfuse::kFuseMaxRows &&
                                         d_fuse_tickets_.dev_ptr != nullptr && c_.head_dim == 128);
                 if (fuse_attn) {
                     if (is_fp8) {
@@ -9892,6 +9905,24 @@ private:
                             sp_part, B, c_.n_head, c_.n_kv, swa_w, swa_r, c_.rel_extent,
                             gatea, aout, reinterpret_cast<int*>(d_fuse_tickets_.dev_ptr));
                     }
+                } else if (split_dyn) {
+                    // STRATA_INK_DEC_SPLITS: global visits, dec_splits_ KV splits from dec_splits_min_ctx_ on (per row, by the row's own position); below it the arithmetic of the 4-split kernel
+                    if (is_fp8) {
+                        k3_flash_splitkv_part_dyn<true><<<dim3(c_.n_head, B, dec_splits_), 256, 0, stream_>>>(
+                            q, rbias, sinks, reinterpret_cast<const int32_t*>(sc_slot_ids_.dev_ptr), pos_dev,
+                            reinterpret_cast<const int32_t*>(kvp.d_pt.dev_ptr), kvp.max_pages_per_slot,
+                            kvp.k_pool.dev_ptr, kvp.v_pool.dev_ptr,
+                            reinterpret_cast<const float*>(kvp.k_scales.dev_ptr), reinterpret_cast<const float*>(kvp.v_scales.dev_ptr),
+                            sp_part, B, c_.n_head, c_.n_kv, swa_w, swa_r, c_.rel_extent, dec_splits_, dec_splits_min_ctx_);
+                    } else {
+                        k3_flash_splitkv_part_dyn<false><<<dim3(c_.n_head, B, dec_splits_), 256, 0, stream_>>>(
+                            q, rbias, sinks, reinterpret_cast<const int32_t*>(sc_slot_ids_.dev_ptr), pos_dev,
+                            reinterpret_cast<const int32_t*>(kvp.d_pt.dev_ptr), kvp.max_pages_per_slot,
+                            kvp.k_pool.dev_ptr, kvp.v_pool.dev_ptr, nullptr, nullptr,
+                            sp_part, B, c_.n_head, c_.n_kv, swa_w, swa_r, c_.rel_extent, dec_splits_, dec_splits_min_ctx_);
+                    }
+                    k3_flash_splitkv_reduce_dyn<<<dim3(c_.n_head, B), 32, 0, stream_>>>(
+                        sp_part, gatea, aout, pos_dev, B, c_.n_head, swa_w, dec_splits_, dec_splits_min_ctx_);
                 } else if (is_fp8) {
                     k3_flash_splitkv_part<true, 4><<<dim3(c_.n_head, B, 4), 256, 0, stream_>>>(
                         q, rbias, sinks, reinterpret_cast<const int32_t*>(sc_slot_ids_.dev_ptr), pos_dev,
@@ -9906,7 +9937,7 @@ private:
                         kvp.k_pool.dev_ptr, kvp.v_pool.dev_ptr, nullptr, nullptr,
                         sp_part, B, c_.n_head, c_.n_kv, swa_w, swa_r, c_.rel_extent);
                 }
-                if (!fuse_attn) k3_flash_splitkv_reduce<4><<<dim3(c_.n_head, B), 32, 0, stream_>>>(
+                if (!fuse_attn && !split_dyn) k3_flash_splitkv_reduce<4><<<dim3(c_.n_head, B), 32, 0, stream_>>>(
                     sp_part, gatea, aout, B, c_.n_head);
             } else if (B <= 8 || (halo_ && halo_->cfg.c64_opt && !halo_->cfg.exact_mode && all_distinct_slots && B <= 64)) {
                 if (is_fp8) {
@@ -11420,7 +11451,7 @@ private:
 
             // Periodic TDR/MES flush on heavy prefill batches (skipped during HIP Graph capture!)
             if (!use_graph && B >= 32 && guard_.visit_flush_stride > 0 && (visit % guard_.visit_flush_stride == 0)) {
-                if (halo_) {
+                if (halo_ && halo_->cfg.flush_nonblocking()) {
                     halo_->tdr_slicer.kick_nonblocking(stream_);
                 } else if (!hip_ok(hipStreamSynchronize(stream_), "tdr visit flush", err)) {
                     return false;
@@ -15521,6 +15552,8 @@ private:
     GpuBuffer sc_gqa_part_;
     // STRATA_INK_TOPUP_MOE / STRATA_INK_TOPUP_MAXB: 8-wave int8 grouped MoE for prefill chunks 64 <= B <= topup_maxb_
     bool topup_moe_ = false;
+    int dec_splits_ = decsplit::kDecSplitsBase;   // STRATA_INK_DEC_SPLITS (8 / 16 / 32; 4 = the default kernels): K/V splits of the decode attention on the global visits
+    int dec_splits_min_ctx_ = decsplit::kDecSplitsMinCtxDefault;   // STRATA_INK_DEC_SPLITS_MIN_CTX: the split count applies from this position on
     unsigned dec_fuse_ = 0;              // STRATA_INK_DEC_FUSE bit set (decfuse::kFuse*), 0 = the default path
     GpuBuffer d_fuse_tickets_;           // decfuse::fuse_ticket_count(n_head) ints, zero between launches (bits 4, 8, 16)
     int topup_maxb_ = 256;

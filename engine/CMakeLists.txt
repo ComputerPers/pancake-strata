@@ -456,6 +456,14 @@ if(STRATA_BUILD_TESTS)
   add_executable(ink_hip_decfuse_test tests/core/ink_hip_decfuse_test.cpp)
   target_include_directories(ink_hip_decfuse_test PRIVATE src/inkling2/hip)
   add_test(NAME ink_hip_decfuse_test COMMAND ink_hip_decfuse_test)
+  # STRATA_INK_FAST_<NAME>: which parts of STRATA_INK_GFX11_FAST the switches select
+  add_executable(ink_hip_fast_rules_test tests/core/ink_hip_fast_rules_test.cpp)
+  target_include_directories(ink_hip_fast_rules_test PRIVATE src/inkling2/hip)
+  add_test(NAME ink_hip_fast_rules_test COMMAND ink_hip_fast_rules_test)
+  # STRATA_INK_DEC_SPLITS: the K/V splits of a row's decode attention
+  add_executable(ink_hip_splits_rules_test tests/core/ink_hip_splits_rules_test.cpp)
+  target_include_directories(ink_hip_splits_rules_test PRIVATE src/inkling2/hip)
+  add_test(NAME ink_hip_splits_rules_test COMMAND ink_hip_splits_rules_test)
   # STRATA_INK_LOOKUP: the n-gram index and the cool-off of the Inkling prompt lookup
   add_executable(ink_lookup_test tests/core/ink_lookup_test.cpp)
   target_include_directories(ink_lookup_test PRIVATE src/inkling2)
