@@ -439,6 +439,7 @@ from serve import structured  # noqa: E402  (STRATA_RF_TOPLEVEL_SCHEMA)
 from serve import tool_steps  # noqa: E402  (STRATA_TOOL_STEP_SPLIT)
 from serve import class_profile  # noqa: E402  (STRATA_CLASS_POLICY)
 from serve import trailing_reminder  # noqa: E402  (STRATA_TRAILING_REMINDER)
+from serve import side_query  # noqa: E402  (STRATA_SIDE_QUERY_ONESHOT)
 from serve import startup_warm  # noqa: E402
 from serve.domain_classify import DOMAIN_NAME, classify_domain, domain_profiles_on  # noqa: E402  (STRATA_DOMAIN_PROFILES)
 from serve.structured import StructuredOutputError, prepare_format, format_schema, validated_json, extract_json  # noqa: E402
@@ -13540,6 +13541,7 @@ def make_handler(svc: Service):
                               or req.get("reasoning_budget_tokens") is not None)
             req = svc.with_shared(req, "anthropic")
             req = {k: v for k, v in req.items() if k != "prompt_cache_key"}      # accepted and ignored on this route
+            side_query.mark(req)                           # STRATA_SIDE_QUERY_ONESHOT (off: nothing is added)
             messages, tools, kw = anthropic_to_messages(req, svc.anthropic_think_unasked)
             self._no_local_images(messages)
             callable_tools, deferred = anthropic_tools(req)     # #4663: the deferred tools are callable, unlisted
@@ -15437,6 +15439,10 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         switches, say=lambda m: print(m, flush=True),
         applies=bool(svc.effort_end and not (svc.hy4 or svc.inkling or getattr(svc, "ling32", False) or getattr(svc, "nemochonk", False)
                                              or getattr(svc, "family", None) in ("qwen4", "hy4-flash"))))
+    side_query.configure(                               # STRATA_SIDE_QUERY_ONESHOT (off by default)
+        switches, say=lambda m: print(m, flush=True),
+        applies=a.engine == "strata" and not (svc.hy4 or svc.inkling or getattr(svc, "ling32", False) or getattr(svc, "nemochonk", False)
+                                              or getattr(svc, "muse", False) or getattr(svc, "family", None) == "hy4-flash"))
     tune_api.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_TUNE (off by default)
     conv_router.configure(switches, tune_api.TUNE_ON, say=lambda m: print(m, flush=True))   # STRATA_CONV_ROUTE (off by default)
     gen_line.configure(switches, say=lambda m: print(m, flush=True))   # STRATA_GEN_LINE_CACHE (off by default)
