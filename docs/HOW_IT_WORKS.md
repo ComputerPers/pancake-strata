@@ -147,6 +147,8 @@ The [details](DETAILS.md#how-it-works) explain every part and its numbers, and t
     [bsorensen110/Strata](https://github.com/bsorensen110/Strata), commits c0d54e3aa3 and ce16a1c5f2.
   - The idle unload's thread ends at shutdown: [chynggi/Strata](https://github.com/chynggi/Strata), commit b72271d574.
   - The stage counters of pipelined windows on a layer split: [svgop/Strata](https://github.com/svgop/Strata), commit c45eeb2a17.
+  - The pipelined prompt read on a layer split, which allocated and unpinned memory under windows in flight:
+    [rpcribari/Strata](https://github.com/rpcribari/Strata), commit 7293b8590d.
 - Ideas only in the same set, no code taken: `STRATA_TIER_MISS_BUDGET` from HOBBIT ([arXiv 2411.01433](https://arxiv.org/abs/2411.01433)),
   `STRATA_XATTN` from [arXiv 2503.16428](https://arxiv.org/abs/2503.16428), `STRATA_IQ_LUT_DUP` from FLUTE
   ([arXiv 2407.10960](https://arxiv.org/abs/2407.10960)), `STRATA_PARK_TTL_S` from Continuum
