@@ -206,6 +206,7 @@ bool conversation_session_zero_prefix(SessionState& s, const ModelGeometry& g, i
 #include "strata/program/kmiss_tier.hpp"   // STRATA_ADAPT_KMISS (LEADS.md Z14, MOD_PLAN item 14)
 #include "strata/program/prompt_tail.hpp"   // STRATA_PROMPT_TAIL (LEADS.md Part Q2)
 #include "strata/program/late_refill.hpp"   // STRATA_REFILL_OVERLAP
+#include "strata/core/sdma_copy.hpp"   // STRATA_REFILL_SDMA
 #include "strata/program/swap_budget.hpp"   // STRATA_ADAPT_SWAPS_AUTO (MOD_PLAN item 53)
 #include "strata/program/batch_direct_slot.hpp"
 #if defined(STRATA_Q4_LITE)
@@ -24597,6 +24598,7 @@ int main(int argc, char** argv) {
             std::vector<strata::program::late_refill::Row> rows;
             int64_t due = 0;
             cudaEvent_t ev = nullptr;
+            strata::core::SdmaCopier::Done sdma;   // STRATA_REFILL_SDMA: the copies the event does not cover
         };
         std::vector<LatePart> late_parts;
         int64_t late_windows = 0;   // decode windows since the prompt whose slots are out
@@ -24629,12 +24631,37 @@ int main(int argc, char** argv) {
                                      "read at least %lld tokens\n", (long long) late_cfg.head, (long long) late_cfg.head_min);
             return true;
         }();
+        // STRATA_REFILL_SDMA=1 (opt-in, AMD; include/strata/core/sdma_copy.hpp): those copies go to the card's SDMA engine directly
+        const std::unique_ptr<strata::core::SdmaCopier> late_sdma = [&]() -> std::unique_ptr<strata::core::SdmaCopier> {
+            const char* v = ::strata::program::RuntimeConfig::value("STRATA_REFILL_SDMA");
+            if (v == nullptr || v[0] != '1' || v[1] != 0) return nullptr;
+            if (!late_on) {
+                std::fprintf(stderr, "strata serve: STRATA_REFILL_SDMA: off (it needs STRATA_REFILL_OVERLAP)\n");
+                return nullptr;
+            }
+            const char* ev = ::strata::program::RuntimeConfig::value("STRATA_REFILL_SDMA_ENGINE");
+            const int engine = ev != nullptr && ev[0] != 0 ? std::clamp(std::atoi(ev), -1, 15) : -1;
+            int dev = 0;
+            (void) cudaGetDevice(&dev);
+            std::string why = "the source hands out staging buffers";
+            auto c = srcp == &src && src.stages_blobs() ? nullptr : strata::core::SdmaCopier::open(dev, engine, why);
+            if (c == nullptr)
+                std::fprintf(stderr, "strata serve: STRATA_REFILL_SDMA: off (%s)\n", why.c_str());
+            else
+                std::fprintf(stderr, "strata serve: STRATA_REFILL_SDMA=1: the late refill copies through the card's SDMA engine (%s)\n",
+                             engine < 0 ? "the runtime picks it" : ("STRATA_REFILL_SDMA_ENGINE=" + std::to_string(engine)).c_str());
+            return c;
+        }();
         // the parts that are due (`all`: every one) are waited for and join the tables; the GPU reads the tables between windows only
         auto late_join = [&](bool all) -> bool {
             bool ok = true, any = false;
             while (!late_parts.empty() && (all || late_parts.front().due <= late_windows)) {
                 LatePart& t = late_parts.front();
-                if (cudaEventSynchronize(t.ev) != cudaSuccess) {
+                if (late_sdma && !late_sdma->wait(t.sdma)) {   // the rows stay out, and the counter stays: a copy may still come
+                    std::fprintf(stderr, "strata serve: STRATA_REFILL_SDMA: a copy failed or did not land in 30 s\n");
+                    t.sdma.handle = 0;
+                    ok = false;
+                } else if (cudaEventSynchronize(t.ev) != cudaSuccess) {
                     std::fprintf(stderr, "strata serve: STRATA_REFILL_OVERLAP: a refill copy failed: %s\n", cudaGetErrorString(cudaGetLastError()));
                     ok = false;
                 } else {
@@ -24642,6 +24669,7 @@ int main(int argc, char** argv) {
                     any = true;
                 }
                 cudaEventDestroy(t.ev);
+                if (late_sdma) late_sdma->destroy(t.sdma);
                 late_parts.erase(late_parts.begin());
             }
             return (!any || res_upload() == cudaSuccess) && ok;
@@ -35844,6 +35872,11 @@ int main(int argc, char** argv) {
                     LatePart t;
                     t.due = pt.due;
                     t.rows.assign(late.begin() + (std::ptrdiff_t) pt.lo, late.begin() + (std::ptrdiff_t) pt.hi);
+                    bool sdma = late_sdma != nullptr;
+#if defined(STRATA_HAVE_Q4S)
+                    sdma = sdma && !strata::kernels::cpu::expert_layout().sk;   // blobs in pieces go the usual way
+#endif
+                    sdma = sdma && late_sdma->create(t.sdma, (int64_t) t.rows.size());
                     for (const auto& [i, slot] : t.rows) {
                         const int64_t l = i / g.n_expert, x = i % g.n_expert;
 #if defined(STRATA_HAVE_Q4S)
@@ -35859,7 +35892,20 @@ int main(int argc, char** argv) {
                         const int64_t nb = (int64_t) strata::kernels::cpu::expert_layout().blob_bytes(l);
 #endif
                         const uint8_t* b = srcp->blob_stable(l, x);
-                        if (b == nullptr || !p.cache->fill_slot(slot, b, adapt_stream, e, nb)) return false;
+                        if (b == nullptr) { e = "STRATA_REFILL_OVERLAP: an expert has no blob in RAM"; return false; }
+                        if (sdma) {   // the blob by SDMA, the zeros behind it (fill_slot's) on the stream
+                            uint8_t* const dst = p.cache->device_slot(slot);
+                            const size_t cap = p.cache->slot_capacity(slot), nc = nb > 0 && (size_t) nb <= cap ? (size_t) nb : cap;
+                            if (dst != nullptr && late_sdma->copy(dst, b, nc, t.sdma)) {
+                                if (nc < cap && cudaMemsetAsync(dst + nc, 0, std::min<size_t>(512, cap - nc), adapt_stream) != cudaSuccess) {
+                                    e = std::string("STRATA_REFILL_SDMA: ") + cudaGetErrorString(cudaGetLastError());
+                                    return false;
+                                }
+                                continue;
+                            }
+                            late_sdma->skip(t.sdma);   // not taken: this one goes through HIP
+                        }
+                        if (!p.cache->fill_slot(slot, b, adapt_stream, e, nb)) return false;
                         srcp->note_async_read(b, adapt_stream);   // #1237
                     }
                     if (cudaEventCreateWithFlags(&t.ev, cudaEventDisableTiming) != cudaSuccess ||
