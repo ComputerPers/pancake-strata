@@ -4,6 +4,7 @@
 
 #include "strata/qwen35/hybrid_fit.hpp"
 
+using strata::qwen35::clamp_hybrid_t;
 using strata::qwen35::HybridIn;
 using strata::qwen35::HybridPlan;
 using strata::qwen35::hybrid_plan;
@@ -71,6 +72,14 @@ int main() {
         in.slots_forced = 2;
         const HybridPlan q = hybrid_plan(in);
         CHECK(q.fits && q.dropped_staging && q.S == 2);
+    }
+    // --hybrid-rows: never below the rows the streamed prompt path starts at (8), never above the chunk
+    {
+        for (int r : {-3, 0, 1, 7, 8}) CHECK(clamp_hybrid_t(r, 512, 8) == 8);
+        CHECK(clamp_hybrid_t(9, 512, 8) == 9);
+        CHECK(clamp_hybrid_t(32, 512, 8) == 32);
+        CHECK(clamp_hybrid_t(1000, 512, 8) == 512);
+        CHECK(clamp_hybrid_t(32, 4, 8) == 8);
     }
     if (failed) { std::fprintf(stderr, "q36_hybrid_fit_test: %d failed\n", failed); return 1; }
     std::printf("q36_hybrid_fit_test: ok\n");
