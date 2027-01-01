@@ -26,6 +26,7 @@ jobs:
         uses: Jimver/cuda-toolkit@v0.2.36
         with:
           cuda: '13.0.2'
+          sub-packages: '["cudart","nvcc","cublas","cublas_dev","crt","nvvm","nvptxcompiler"]'
 
       - name: Show tools
         shell: cmd
@@ -33,8 +34,8 @@ jobs:
           nvcc -V
           where cmake
           where ninja
-          dir "%CUDA_PATH%\bin\cublas*.dll"
           echo CUDA_PATH=%CUDA_PATH%
+          if exist "%CUDA_PATH%\bin\cublas64_13.dll" (echo cublas DLL present) else (echo cublas DLL missing)
 
       - name: Configure and build agnes31 strata.exe (sm75)
         shell: cmd
