@@ -121,3 +121,9 @@ warm-join
 window-policy
 wmma-small-t
 xattn
+cpu-iq-exact1-down
+cpu-iq-exact1-types
+refill-head
+refill-overlap
+refill-sdma
+refill-tranches

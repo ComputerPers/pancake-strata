@@ -10,7 +10,7 @@ debugging and are kept in `terminal/data/settings-register.json`.
 A number or a word is set like any environment variable, for example `STRATA_KVA=1`. In the Terminal, `strata launch --set NAME=value`
 puts it in the model's run configuration.
 
-## Switches you can turn on (1172)
+## Switches you can turn on (1180)
 
 Off unless you set them. The last column says where each one is described.
 
@@ -97,6 +97,8 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_COPY_LANE` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_CPU_GOVERNOR` | on / off | NVIDIA and AMD, Intel Arc, CPU | - |
 | `STRATA_CPU_IQ3S_MULTIROW` | number | CPU | - |
+| `STRATA_CPU_IQ_EXACT1_DOWN` | on / off | CPU | [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
+| `STRATA_CPU_IQ_EXACT1_TYPES` | text | CPU | [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_CUDA_PEER_P2P` | number | NVIDIA and AMD | - |
 | `STRATA_CUDA_PEER_PINNED` | number | NVIDIA and AMD | - |
 | `STRATA_CUDA_STACK_BYTES` | on / off | NVIDIA | - |
@@ -1008,6 +1010,12 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_RDNA_Q6K` | on / off | NVIDIA and AMD | - |
 | `STRATA_RDNA_Q80_WMMA` | on / off | NVIDIA and AMD | - |
 | `STRATA_RDNA_UNR` | number | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md) |
+| `STRATA_REFILL_HEAD` | number | NVIDIA and AMD | [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
+| `STRATA_REFILL_HEAD_MIN` | number | NVIDIA and AMD | [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
+| `STRATA_REFILL_OVERLAP` | number | NVIDIA and AMD | [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
+| `STRATA_REFILL_SDMA` | on / off | NVIDIA and AMD | [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
+| `STRATA_REFILL_SDMA_ENGINE` | number | NVIDIA and AMD | [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
+| `STRATA_REFILL_TRANCHES` | number | NVIDIA and AMD | [HOW_IT_WORKS.md](HOW_IT_WORKS.md) |
 | `STRATA_REPEATABLE` | number | NVIDIA and AMD | [BATCHING.md](BATCHING.md), [DETERMINISM.md](DETERMINISM.md) |
 | `STRATA_RESIDENT_HEADROOM_GIB` | number | NVIDIA and AMD, Intel Arc | [AMD_HIP.md](AMD_HIP.md), [DETAILS.md](DETAILS.md), [TROUBLESHOOTING.md](TROUBLESHOOTING.md) |
 | `STRATA_RESIDENT_PLAN_FAST` | on / off | NVIDIA and AMD | - |
