@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "strata/kernels/cpu/iq_avx2.hpp"
+
 namespace strata::metal_engine { void missing(const char* name); }
 
 namespace strata::kernels::cpu {
@@ -28,6 +30,18 @@ void iq512_reference_gu_rows(int, const uint8_t*, size_t, size_t, int, const voi
 }
 void q50_512_down_rows(const uint8_t*, size_t, int, const void* const*, int, float* const*, int, int) {
     strata::metal_engine::missing("strata::kernels::cpu::q50_512_down_rows");
+}
+
+// STRATA_CPU_IQ3S_MULTIROW: AVX2 rows (src/kernels/cpu/iq_avx2.cpp); off here, so the row function is never reached.
+int iq3s_mr_mode() noexcept { return 0; }
+bool iq3s_mr_supported(int) noexcept { return false; }
+void iq3s_mr_gu_rows(bool, int, const uint8_t*, size_t, size_t, int, const void* const*, int, float* const*, int, int) {
+    strata::metal_engine::missing("strata::kernels::cpu::iq3s_mr_gu_rows");
+}
+Iq3sMrCounters iq3s_mr_counters() noexcept { return {}; }
+int iq3s_mr_line(char* buf, size_t cap, const Iq3sMrCounters&) noexcept {
+    if (cap > 0) buf[0] = '\0';
+    return 0;
 }
 
 }  // namespace strata::kernels::cpu
