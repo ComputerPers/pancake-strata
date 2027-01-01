@@ -135,22 +135,27 @@ class TelemetryFollowsTheBackend(unittest.TestCase):
             telemetry.gpu_reader = orig
 
 
-class ReaderWithoutABackendName(unittest.TestCase):
-    """gpu_reader() for a config that names no backend: the amdgpu files when neither NVML nor an Intel card answers."""
+class MonitorWithoutABackendName(unittest.TestCase):
+    """#3157: a HIP run config that names no backend, on Linux: the Monitor's tiles were empty although the amdgpu files answer."""
 
-    def pick(self, nvml=False, intel=False, amd=False, platform="linux"):
-        readers = {n: mock.Mock(**{"ok.return_value": v}) for n, v in (("_Nvml", nvml), ("_Intel", intel), ("_Amd", amd))}
-        with mock.patch.multiple(telemetry, **{n: mock.Mock(return_value=r) for n, r in readers.items()}), \
-                mock.patch.object(telemetry.sys, "platform", platform):
-            got = telemetry.gpu_reader(0)
-        return next(n for n, r in readers.items() if r is got)
+    def pick(self, make, nvml=False, arc=False, platform="linux", **kw):
+        with tempfile.TemporaryDirectory() as d:
+            amd_tree(d)
+            with mock.patch.object(telemetry, "SYSFS", d), mock.patch.object(telemetry.sys, "platform", platform), \
+                    mock.patch.object(telemetry, "_Nvml", return_value=mock.Mock(ok=mock.Mock(return_value=nvml))) as nv, \
+                    mock.patch.object(telemetry, "_Intel", return_value=mock.Mock(ok=mock.Mock(return_value=arc))) as intel:
+                got = make(0, **kw)
+                return "nvml" if got is nv.return_value else "intel" if got is intel.return_value else got.name()
 
-    def test_the_order(self):
-        self.assertEqual(self.pick(amd=True), "_Amd")
-        self.assertEqual(self.pick(amd=True, intel=True), "_Intel")
-        self.assertEqual(self.pick(amd=True, nvml=True), "_Nvml")
-        self.assertEqual(self.pick(), "_Nvml")                      # no card found: the reader that reads nothing, as before
-        self.assertEqual(self.pick(amd=True, platform="freebsd"), "_Nvml")
+    def test_the_monitor_reads_the_amd_card_when_no_other_answers(self):
+        self.assertEqual(self.pick(telemetry.monitor_reader), "AMD Radeon Instinct MI50")
+        self.assertEqual(self.pick(telemetry.monitor_reader, nvml=True), "nvml")
+        self.assertEqual(self.pick(telemetry.monitor_reader, arc=True), "intel")
+        self.assertEqual(self.pick(telemetry.monitor_reader, intel=True), "nvml", "the SYCL backend's card is never an AMD one")
+        self.assertEqual(self.pick(telemetry.monitor_reader, platform="freebsd"), "nvml")
+
+    def test_the_server_s_vram_checks_are_unchanged(self):
+        self.assertEqual(self.pick(telemetry.gpu_reader), "nvml")
 
 
 if __name__ == "__main__":
