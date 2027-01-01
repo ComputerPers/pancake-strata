@@ -1,13 +1,17 @@
 """serve/test_tool_guard.py - STRATA_TOOL_GUARD=1 without a GPU: the engine's request line, and which requests carry it."""
 import json
 import os
+import sys
+import tempfile
+import threading
 import unittest
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
-from serve import tool_guard as G
-from serve.frontend import ChatTemplate
+from serve import grammar as grammar_api, server, tool_guard as G
+from serve.frontend import ChatTemplate, OutputParser
 from serve.server import ByteTokenizer, MockEngine, Service, serve
 
 TEMPLATE = ChatTemplate(Path(__file__).resolve().parents[1] / "serve/chat_template.jinja")
@@ -84,6 +88,67 @@ class Schemas(unittest.TestCase):
         for name in ("a>b", "a;b", "a b", "", None):
             self.assertIsNone(G.functions([WEATHER, {"name": name}]))
         self.assertEqual(G.engine_key({G.KEY: "a client's own value\nGEN 1"}), "")
+
+    def test_an_engine_that_does_not_know_the_key_is_not_sent_it(self):
+        sampling = {G.KEY: G.Spec("7:-1!f")}
+        for info, split, sent in (({"tool_guard": "1"}, False, True), ({"tool_guard": "0"}, False, False), ({}, False, False),
+                                  (None, False, False), ({"tool_guard": "1"}, True, False)):
+            with self.subTest(info=info, split=split):
+                self.assertEqual(G.engine_key(sampling, SimpleNamespace(info=info, split_engine=split)), " tool_guard=7:-1!f" if sent else "")
+        self.assertEqual(G.engine_key({}, SimpleNamespace(info={"tool_guard": "1"})), "")
+
+    def test_a_call_that_goes_on_in_the_same_pass(self):
+        """The loop guard's further engine calls: 7 opens a call, 9 ends the thinking."""
+        for spec, out, want in (("7:9!f", [], "7:9!f"), ("7:9!f", [1, 7, 2], "7:9!f"), ("7:9!f", [1, 7, 9, 2], "7:-1!f"),
+                                ("7:9!f", [1, 9, 7, 2], "7:-1:2!f"), ("7:-1!f!x", [1, 2], "7:-1!f!x"), ("7:-1!f!x", [1, 7, 2, 3, 7], "7:-1:4!f!x"),
+                                ("7:-1:5!f", [1, 2], "7:-1:7!f")):
+            with self.subTest(spec=spec, out=out):
+                self.assertEqual(G.carry({G.KEY: G.Spec(spec), "seed": 3}, out), {G.KEY: want, "seed": 3})
+        for sampling in (None, {}, {G.KEY: None}, {G.KEY: "a client's own"}):
+            self.assertIs(G.carry(sampling, [7]), sampling)
+
+    def test_the_engines_own_grammar_comes_first(self):
+        svc = SimpleNamespace(engine=SimpleNamespace(info={"tool_guard": "1"}), tok=TagTokenizer(), family=None, parser_cls=OutputParser, think_end="</think>")
+        with mock.patch.dict(os.environ, {"STRATA_TOOL_GUARD": "1"}):
+            self.assertIsNotNone(G.for_request(svc, {}, [WEATHER], [], False))
+            self.assertIsNone(G.for_request(svc, {grammar_api.REQUEST_KEY: "{}"}, [WEATHER], [], False))
+
+
+# an engine that writes every request line to the file named by its environment, then ends the reply
+ECHO = """import os, sys
+print('READY 4096 stop', flush=True)
+for line in sys.stdin:
+    if line.startswith('QUIT'):
+        break
+    if line.startswith('GEN'):
+        open(os.environ['ECHO_TO'], 'a').write(line)
+        print('T 90\\nDONE 1 1 0 1 stop', flush=True)
+"""
+
+
+class RequestLine(unittest.TestCase):
+    def test_the_key_stands_before_a_pictures_path_and_the_ids(self):
+        with tempfile.TemporaryDirectory() as d:
+            script, lines = Path(d) / "echo_engine.py", Path(d) / "lines.txt"
+            script.write_text(ECHO, encoding="utf-8")
+            real = server.subprocess.Popen
+
+            def popen(cmd, **kw):
+                return real([sys.executable, str(script), *cmd[2:]], **kw)
+            with mock.patch.dict(os.environ, {"ECHO_TO": str(lines)}), mock.patch.object(server.subprocess, "Popen", popen), \
+                    mock.patch.object(server, "narrate_start", lambda *a, **k: None), mock.patch.object(server, "end_leftover_engines", lambda *a, **k: None):
+                eng = server.StrataEngine("strata", [])
+                try:
+                    for known in ("1", "0"):
+                        eng.info = {**(getattr(eng, "info", None) or {}), "tool_guard": known}
+                        for picture in (None, "x.bin"):
+                            list(eng.generate([1, 2, 3], 4, {G.KEY: G.Spec("7:-1!f")}, threading.Event(), embeddings=picture))
+                finally:
+                    eng.close()
+            text, picture, plain_text, plain_picture = lines.read_text(encoding="utf-8").splitlines()
+        self.assertRegex(text, r"^GEN 4 .*tool_guard=7:-1!f 1,2,3$")
+        self.assertRegex(picture, r"^GENI 4 .*tool_guard=7:-1!f x\.bin 1,2,3$")
+        self.assertEqual((plain_text, plain_picture), (text.replace(" tool_guard=7:-1!f", ""), picture.replace(" tool_guard=7:-1!f", "")))
 
 
 class Engine(MockEngine):

@@ -15,7 +15,7 @@ import re
 from typing import NamedTuple
 from urllib.parse import quote, unquote
 
-from serve import constrain
+from serve import constrain, grammar as grammar_api
 from serve.frontend import CALL_START, OutputParser
 
 KEY = "_strata_tool_guard"          # the sampling dict's key (a Spec: a client's own value under it is never one)
@@ -230,6 +230,8 @@ def for_request(svc, sampling, tools, declared, any_name) -> Guard | None:
         return None
     if str((getattr(svc.engine, "info", None) or {}).get("tool_guard")) != "1":
         return constrain.note_once("STRATA_TOOL_GUARD=1: this engine has no tool guard (INFO tool_guard=1); calls are not checked")
+    if (sampling or {}).get(grammar_api.REQUEST_KEY):
+        return constrain.note_once("STRATA_TOOL_GUARD=1: a request that the engine holds to a grammar (--grammar on) goes without the tool guard")
     mask = (sampling or {}).get(constrain.KEY)
     if svc.family not in (None, "qwen4") or svc.parser_cls is not OutputParser or (mask and (mask.name_enum or mask.custom_calls)):
         return None
@@ -244,6 +246,30 @@ def for_request(svc, sampling, tools, declared, any_name) -> Guard | None:
     return Guard(call, one(svc.think_end), text) if call is not None and text else None
 
 
-def engine_key(sampling) -> str:
+def carry(sampling, out):
+    """The sampling of an engine call that goes on in the same pass behind the ids `out` (the loop guard's, loop_guard_api.py):
+    the thinking may have ended in them and a call may have opened, which the key made for the pass's own prompt does not say."""
     spec = (sampling or {}).get(KEY)
-    return f" tool_guard={spec}" if isinstance(spec, Spec) else ""
+    if not out or not isinstance(spec, Spec):
+        return sampling
+    head, text = spec.split("!", 1)
+    call, think, was_open = ([int(x) for x in head.split(":")] + [0])[:3]
+    rest = list(out)
+    if think >= 0:
+        if think not in rest:
+            return sampling                                 # still thinking
+        rest = rest[rest.index(think) + 1:]
+    at = was_open + len(rest) if was_open else len(rest) - rest.index(call) if call in rest else 0
+    return {**sampling, KEY: Spec(f"{call}:-1{f':{at}' if at else ''}!{text}")}
+
+
+def engine_key(sampling, engine=None) -> str:
+    """The GEN key.  `engine`: the one that gets the line; one whose own INFO line does not say tool_guard=1 is not sent it (a
+    replica of another build; the all-cards split engine would end the request at a key it does not know)."""
+    spec = (sampling or {}).get(KEY)
+    if not isinstance(spec, Spec):
+        return ""
+    if engine is not None and (getattr(engine, "split_engine", False) or str((getattr(engine, "info", None) or {}).get("tool_guard")) != "1"):
+        constrain.note_once("STRATA_TOOL_GUARD=1: the engine that answers has no tool guard (INFO tool_guard=1); its calls are not checked")
+        return ""
+    return f" tool_guard={spec}"

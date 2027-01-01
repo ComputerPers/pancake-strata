@@ -24,7 +24,7 @@ import os
 import sys
 import time
 
-from serve import agent_loop, constrain, grammar as grammar_api, loop_behaviour, loop_guard
+from serve import agent_loop, constrain, grammar as grammar_api, loop_behaviour, loop_guard, tool_guard
 from serve.frontend import CALL_END
 from serve.server_parts.base import CTX_SLACK, HOLD_KEY, KEEPALIVE_S
 from serve.server_parts.core import Detokenizer
@@ -448,6 +448,7 @@ class GuardedRun:
                 smp = {k: v for k, v in smp.items() if k != HOLD_KEY}
                 if guard.in_think:
                     smp[HOLD_KEY] = (max(1, sampling[HOLD_KEY][0] - len(out)), sampling[HOLD_KEY][1])
+            smp = tool_guard.carry(smp, out)            # (STRATA_TOOL_GUARD: where this call stands in the reply)
             before, act, wrote, last_out = getattr(svc.engine, "last", None), None, 0, time.perf_counter()
             gen = svc.engine.generate(prompt + out, n_call, smp, cancel, **extra)
             try:

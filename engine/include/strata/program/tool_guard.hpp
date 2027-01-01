@@ -101,6 +101,9 @@ public:
     /// The token drawn under mask(); false if it is refused after all.
     bool take(int32_t token) { ++redraws; return scan(&token, 1) < 0; }
 
+    /// The walk stands inside a call (STRATA_VERIFY_ECAP does not cap the experts of such a window).
+    bool inside() const { return st_.at != At::Idle; }
+
     int64_t open = 0;   ///< the prompt's last tokens to scan() before the reply's
     int64_t calls = 0, redraws = 0;
 private:

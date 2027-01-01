@@ -4401,12 +4401,12 @@ class StrataEngine:
         carry = NO_LINE                  # a line read for a token's LP line, held until it is used
         # an image request takes the same sampling keys as text (#75: it used to decode greedily whatever was asked)
         pen = self.pen_from_key(reply_from(sampling, len(ids)), len(ids))   # ("" unless the loop guard goes on with a reply)
-        head = f"GENI {int(max_new)}{self._gen_keys(sampling)}{pen}{self.draft_file_key(cancel)} {embeddings}" if embeddings else \
-            f"GEN {int(max_new)}{self._gen_keys(sampling)}{pen}{self.draft_file_key(cancel)}{class_profile.key(getattr(self, 'info', None), ids)}"
+        held = tool_guard.engine_key(sampling, self)     # ("" unless STRATA_TOOL_GUARD=1; before a GENI's path, behind which the engine reads ids)
+        head = f"GENI {int(max_new)}{self._gen_keys(sampling)}{pen}{self.draft_file_key(cancel)}{held} {embeddings}" if embeddings else \
+            f"GEN {int(max_new)}{self._gen_keys(sampling)}{pen}{self.draft_file_key(cancel)}{class_profile.key(getattr(self, 'info', None), ids)}{held}"
         c = (sampling or {}).get(constrain.KEY) if self.supports_mask and not embeddings else None
         if c is not None:
             head += " mask=1"                               # the engine asks MQ before every window
-        head += tool_guard.engine_key(sampling)
         if prefill_only:                                 # split serving (serve/split.py): read the prompt, make no token
             if embeddings or int(max_new) != 0:
                 raise ValueError("prefill_only is a text prompt and max_new 0")

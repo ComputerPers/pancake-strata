@@ -162,7 +162,8 @@ int main() {
     {   // a call that is open in the prompt: read first, then held like any other
         ToolGuard g = guard("256:-1:7!long_name_and_more,x:r;long_name");
         const std::string opening = "<tool_call>\n<function=long_name_and_more>\n";
-        check(g.open == 7 && kept(g, opening) == opening && g.calls == 1, "the opening is read");
+        check(!g.inside(), "nothing is read yet");
+        check(g.open == 7 && kept(g, opening) == opening && g.calls == 1 && g.inside(), "the opening is read");
         check(kept(g, "</function>") == "<", "`x` is still required");
     }
     std::string err;

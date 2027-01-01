@@ -32820,7 +32820,14 @@ int main(int argc, char** argv) {
             // tool_guard= (serve/tool_guard.py): a guard that cannot be built leaves the request as it is without one
             std::unique_ptr<strata::program::ToolGuard> tguard;
             std::vector<uint32_t> tguard_words;
-            if (!req_guard.empty() && o.batch == 0 && !linear_on) {
+            if (!req_guard.empty() && (gguard != nullptr || o.batch != 0 || linear_on)) {
+                // the server asks for none of these (INFO tool_guard=0, or a request that has a grammar): a client of its own might
+                static bool said = false;
+                if (!said)
+                    std::fprintf(stderr, "strata tool guard: ignored %s (said once)\n", gguard != nullptr ? "for a request with a grammar (--grammar on)"
+                                 : o.batch != 0 ? "with --batch: a slot's windows are not checked" : "with linear windows, which are not checked");
+                said = true;
+            } else if (!req_guard.empty()) {
                 static std::vector<std::string> pieces;   // every token's bytes, read at the first guarded request
                 std::string why;
                 if (pieces.empty()) {
@@ -41726,8 +41733,8 @@ int main(int argc, char** argv) {
                 else if (strata::spec::mtp_q_applies(use_mtp, req_df2, use_mtp && active_mtp().prob(), from_sfx, first_window, T_mtp)) ver.set_spec_q(active_mtp().spec_q(), T_mtp - 1);   // only candidates the MTP drew
                 const auto decode_pool_fn = use_mtp && active_mtp().prob() ? invariant_win_pool_fn : win_pool_fn;
                 // STRATA_VERIFY_ECAP (opt-in, changes the output): rows 1..T-1 are drafts unless this is a merged first window (its
-                // rows are prompt tokens).  A tool call or JSON reply the grammar guard enforces is never capped.
-                const bool ecap_grammar_hold = gguard != nullptr && gguard->enforcing();
+                // rows are prompt tokens).  A tool call or JSON reply that the grammar guard or the tool guard holds is never capped.
+                const bool ecap_grammar_hold = (gguard != nullptr && gguard->enforcing()) || (tguard != nullptr && tguard->inside());
                 if (ver.ecap() >= 0) ver.set_ecap_window(!merged && !srv_round_tree && T >= 2 && !ecap_grammar_hold);
                 exit_if_gpu_fatal("");   // (the test hook counts windows here)
                 if (any_shared_kv() && shared_kv_min_free_pages() < (int64_t) T)
